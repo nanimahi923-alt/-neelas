@@ -1,0 +1,9 @@
+{
+  "db_path": "inventory.db",
+  "app_file": "",
+  "host": "0.0.0.0",
+  "port": 8800,
+  "allow_write": true,
+  "session_hours": 12,
+  "photos_dir": "invoice_photos"
+}

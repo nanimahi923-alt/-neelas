@@ -1,0 +1,702 @@
+import React, { useMemo, useState } from 'react';
+import { Download, Printer, Search, X } from 'lucide-react';
+import { resolveStaffDepartments, type StaffSession, type WorkspaceData } from '../types/inventory';
+import {
+  computeAllStockLedgersForPeriod,
+  computeAllVendorPeriodSummaries,
+  formatINR,
+  formatQty,
+  normKey,
+  todayStr,
+  vendorInvoiceGroups,
+} from '../utils/fifo';
+import { exportRowsToExcel } from '../utils/sqliteBridge';
+import { btnPrimaryCls, btnSecondaryCls, inputCls, labelCls, SectionHeader, selectCls } from './UiPrimitives';
+
+type ReportType =
+  | 'STOCK_LEDGER'
+  | 'POS_SALES'
+  | 'PURCHASE_REGISTER'
+  | 'PURCHASE_ITEM_WISE'
+  | 'STOCK_OUT_DEPT'
+  | 'VENDOR_OUTSTANDING'
+  | 'WASTAGE'
+  | 'EXPENSES';
+
+export function ReportsView({
+  data,
+  staffSession,
+}: {
+  data: WorkspaceData;
+  staffSession?: StaffSession;
+}) {
+  const today = todayStr();
+  const [reportType, setReportType] = useState<ReportType>('STOCK_LEDGER');
+  const [fromDt, setFromDt] = useState(`${today.slice(0, 7)}-01`);
+  const [toDt, setToDt] = useState(today);
+  const [deptFilter, setDeptFilter] = useState('ALL');
+  const [catFilter, setCatFilter] = useState('ALL');
+  const [vendorFilter, setVendorFilter] = useState('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const assignedDepts = useMemo(
+    () => resolveStaffDepartments(staffSession),
+    [staffSession]
+  );
+  const isDeptScoped =
+    assignedDepts.length > 0 &&
+    staffSession?.role !== 'ADMIN' &&
+    staffSession?.role !== 'STORE';
+  const assignedDeptKeys = useMemo(
+    () => new Set(assignedDepts.map((d) => normKey(d))),
+    [assignedDepts]
+  );
+  const visibleDepts = useMemo(
+    () =>
+      isDeptScoped
+        ? data.departments.filter((d) => assignedDeptKeys.has(normKey(d.name)))
+        : data.departments,
+    [data.departments, isDeptScoped, assignedDeptKeys]
+  );
+  const effectiveDeptFilter =
+    isDeptScoped && deptFilter !== 'ALL' && !assignedDeptKeys.has(normKey(deptFilter))
+      ? 'ALL'
+      : deptFilter;
+  const matchesDept = (deptVal?: string) => {
+    const dk = normKey(deptVal);
+    if (effectiveDeptFilter !== 'ALL') return dk === normKey(effectiveDeptFilter);
+    if (isDeptScoped) return Boolean(dk) && assignedDeptKeys.has(dk);
+    return true;
+  };
+
+  const vendorOptions = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const s of data.suppliers) {
+      if (s.name) names.set(normKey(s.name), s.name.trim());
+    }
+    for (const p of data.purchases) {
+      if (p.supplier && !names.has(normKey(p.supplier))) {
+        names.set(normKey(p.supplier), p.supplier.trim());
+      }
+    }
+    return Array.from(names.values()).sort((a, b) => a.localeCompare(b));
+  }, [data.suppliers, data.purchases]);
+
+  const itemVendorMap = useMemo(() => {
+    const map = new Map<string, { primary: string; all: Set<string> }>();
+    const ensure = (itemName: string) => {
+      const k = normKey(itemName);
+      let entry = map.get(k);
+      if (!entry) {
+        entry = { primary: '', all: new Set<string>() };
+        map.set(k, entry);
+      }
+      return entry;
+    };
+
+    const sortedPurchases = [...data.purchases].sort((a, b) => (a.dt > b.dt ? -1 : a.dt < b.dt ? 1 : 0));
+    for (const p of sortedPurchases) {
+      if (!p.item || !p.supplier) continue;
+      const entry = ensure(p.item);
+      if (!entry.primary) entry.primary = p.supplier.trim();
+      entry.all.add(normKey(p.supplier));
+    }
+    for (const iv of data.itemVendors) {
+      if (!iv.item || !iv.vendor) continue;
+      const entry = ensure(iv.item);
+      if (!entry.primary) entry.primary = iv.vendor.trim();
+      entry.all.add(normKey(iv.vendor));
+    }
+    for (const vc of data.vendorContracts) {
+      if (!vc.item || !vc.vendor) continue;
+      const entry = ensure(vc.item);
+      if (!entry.primary) entry.primary = vc.vendor.trim();
+      entry.all.add(normKey(vc.vendor));
+    }
+    return map;
+  }, [data.purchases, data.itemVendors, data.vendorContracts]);
+
+  const itemCatMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const i of data.items) {
+      if (i.name) map.set(normKey(i.name), i.category || '');
+    }
+    return map;
+  }, [data.items]);
+
+  const itemHsnMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const i of data.items) {
+      if (i.name && i.hsnCode) map.set(normKey(i.name), i.hsnCode);
+    }
+    return map;
+  }, [data.items]);
+
+  const inRange = (dt: string) => {
+    const s = String(dt || '').slice(0, 10);
+    return (!fromDt || s >= fromDt) && (!toDt || s <= toDt);
+  };
+
+  const report = useMemo<{ columns: string[]; rows: (string | number)[][] }>(() => {
+    if (reportType === 'STOCK_LEDGER') {
+      const summaryMap = computeAllStockLedgersForPeriod(data, fromDt || undefined, toDt || undefined);
+      const cols = ['Item', 'Category', 'Vendor', 'UOM', 'Opening', 'Purchased', 'Issued', 'Wastage', 'Closing', 'Value (₹)'];
+      const rows = [...data.items]
+        .filter((i) => {
+          if (catFilter !== 'ALL' && normKey(i.category) !== normKey(catFilter)) return false;
+          if (effectiveDeptFilter !== 'ALL' && normKey(i.department) !== normKey(effectiveDeptFilter)) return false;
+          if (isDeptScoped && i.department && !assignedDeptKeys.has(normKey(i.department))) return false;
+          if (vendorFilter !== 'ALL') {
+            const vInfo = itemVendorMap.get(normKey(i.name));
+            if (!vInfo || !vInfo.all.has(normKey(vendorFilter))) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((i) => {
+          const s = summaryMap.get(normKey(i.name)) || {
+            opening: 0,
+            purchased: 0,
+            issued: 0,
+            wastage: 0,
+            closing: 0,
+            value: 0,
+          };
+          const vInfo = itemVendorMap.get(normKey(i.name));
+          const displayVendor = vendorFilter !== 'ALL' ? vendorFilter : vInfo?.primary || '-';
+          return [
+            i.name,
+            i.category,
+            displayVendor,
+            i.uom,
+            Number(s.opening.toFixed(3)),
+            Number(s.purchased.toFixed(3)),
+            Number(s.issued.toFixed(3)),
+            Number(s.wastage.toFixed(3)),
+            Number(s.closing.toFixed(3)),
+            Number(s.value.toFixed(2)),
+          ];
+        });
+      return { columns: cols, rows };
+    }
+
+    if (reportType === 'POS_SALES') {
+      const cols = [
+        'Date',
+        'Bill No',
+        'Type',
+        'Table / Customer',
+        'Payment',
+        'Subtotal (₹)',
+        'Discount (₹)',
+        'GST (₹)',
+        'Grand Total (₹)',
+      ];
+      const rows = data.posBills
+        .filter(
+          (b) =>
+            b.status === 'PAID' &&
+            inRange(b.dt) &&
+            matchesDept(b.department)
+        )
+        .sort((a, b) => (a.dt !== b.dt ? (a.dt > b.dt ? -1 : 1) : (b.billNo || '').localeCompare(a.billNo || '')))
+        .map((b) => [
+          `${b.dt}${b.billTime ? ` ${b.billTime}` : ''}`,
+          b.billNo,
+          b.orderType,
+          `${b.tableNo || '-'}${b.customerName ? ` · ${b.customerName}` : ''}`,
+          b.paymentMode,
+          Number((b.subtotal || 0).toFixed(2)),
+          Number((b.discountAmount || 0).toFixed(2)),
+          Number((b.gstAmount || 0).toFixed(2)),
+          Number((b.grandTotal || 0).toFixed(2)),
+        ]);
+      return { columns: cols, rows };
+    }
+
+    if (reportType === 'PURCHASE_REGISTER') {
+      const cols = ['Date', 'GRN No', 'Invoice', 'Vendor', 'Mode', 'Lines', 'Taxable (₹)', 'GST Input (₹)', 'Invoice Total (₹)'];
+      const groups = vendorInvoiceGroups(data)
+        .filter((g) => {
+          if (!inRange(g.dt)) return false;
+          if (vendorFilter !== 'ALL' && normKey(g.supplier) !== normKey(vendorFilter)) return false;
+          if (
+            effectiveDeptFilter !== 'ALL' &&
+            !g.lines.some((l) => normKey(l.purchaseDepartment) === normKey(effectiveDeptFilter))
+          ) {
+            return false;
+          }
+          if (
+            catFilter !== 'ALL' &&
+            !g.lines.some((l) => normKey(l.category || itemCatMap.get(normKey(l.item))) === normKey(catFilter))
+          ) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => (a.dt > b.dt ? -1 : 1));
+      const rows = groups.map((g) => {
+        const taxable = g.lines.reduce((s, l) => s + Number(l.qty || 0) * Number(l.rate || 0), 0);
+        const gstAmt = g.lines.reduce(
+          (s, l) => s + (Number(l.qty || 0) * Number(l.rate || 0) * Number(l.gst || 0)) / 100,
+          0
+        );
+        return [
+          g.dt,
+          g.grnNo || '-',
+          g.invoice,
+          g.supplier,
+          g.purchaseType,
+          g.lines.length,
+          Number(taxable.toFixed(2)),
+          Number(gstAmt.toFixed(2)),
+          Number(g.total.toFixed(2)),
+        ];
+      });
+      return { columns: cols, rows };
+    }
+
+    if (reportType === 'PURCHASE_ITEM_WISE') {
+      const cols = ['Date', 'GRN No', 'Invoice', 'Vendor', 'Item', 'HSN', 'Category', 'Qty', 'UOM', 'Rate (₹)', 'GST %', 'Line Total (₹)'];
+      const rows = data.purchases
+        .filter((p) => {
+          if (!inRange(p.dt)) return false;
+          if (vendorFilter !== 'ALL' && normKey(p.supplier) !== normKey(vendorFilter)) return false;
+          if (effectiveDeptFilter !== 'ALL' && normKey(p.purchaseDepartment) !== normKey(effectiveDeptFilter)) return false;
+          const cat = p.category || itemCatMap.get(normKey(p.item)) || '';
+          if (catFilter !== 'ALL' && normKey(cat) !== normKey(catFilter)) return false;
+          return true;
+        })
+        .sort((a, b) => (a.dt > b.dt ? -1 : a.dt < b.dt ? 1 : (b.invoice || '').localeCompare(a.invoice || '')))
+        .map((p) => {
+          const base = Number(p.qty || 0) * Number(p.rate || 0);
+          const tot = base * (1 + Number(p.gst || 0) / 100);
+          return [
+            p.dt,
+            p.grnNo || '-',
+            p.invoice,
+            p.supplier,
+            p.item,
+            p.hsnCode || itemHsnMap.get(normKey(p.item)) || '-',
+            p.category || itemCatMap.get(normKey(p.item)) || '-',
+            Number(Number(p.qty || 0).toFixed(3)),
+            p.uom || p.packSize || '',
+            Number(Number(p.rate || 0).toFixed(2)),
+            Number(Number(p.gst || 0).toFixed(2)),
+            Number(tot.toFixed(2)),
+          ];
+        });
+      return { columns: cols, rows };
+    }
+
+    if (reportType === 'STOCK_OUT_DEPT') {
+      const summaryMap = computeAllStockLedgersForPeriod(data, fromDt || undefined, toDt || undefined);
+      const cols = [
+        'Date',
+        'Slip No',
+        'Department / Store',
+        'Item',
+        'Vendor',
+        'Slip Qty',
+        'UOM',
+        'Opening',
+        'Purchase',
+        'Stock Out',
+        'Closing',
+        'FIFO Cost (₹)',
+      ];
+      const rows = data.issues
+        .filter((i) => {
+          if (!inRange(i.dt)) return false;
+          if (!matchesDept(i.department)) return false;
+          if (catFilter !== 'ALL' && normKey(itemCatMap.get(normKey(i.item))) !== normKey(catFilter)) return false;
+          if (vendorFilter !== 'ALL') {
+            const vInfo = itemVendorMap.get(normKey(i.item));
+            if (!vInfo || !vInfo.all.has(normKey(vendorFilter))) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => (a.dt > b.dt ? -1 : 1))
+        .map((i) => {
+          const vInfo = itemVendorMap.get(normKey(i.item));
+          const s = summaryMap.get(normKey(i.item));
+          return [
+            i.dt,
+            i.issueNo || '-',
+            i.department,
+            i.item,
+            vendorFilter !== 'ALL' ? vendorFilter : vInfo?.primary || '-',
+            Number(i.qty.toFixed(3)),
+            i.issueUom || i.uom || '',
+            Number((s?.opening || 0).toFixed(3)),
+            Number((s?.purchased || 0).toFixed(3)),
+            Number((s?.issued || 0).toFixed(3)),
+            Number((s?.closing || 0).toFixed(3)),
+            Number((i.issueCost || 0).toFixed(2)),
+          ];
+        });
+      return { columns: cols, rows };
+    }
+
+    if (reportType === 'VENDOR_OUTSTANDING') {
+      const hasRange = Boolean(fromDt || toDt);
+      const periodMap = computeAllVendorPeriodSummaries(
+        data,
+        fromDt || undefined,
+        toDt || undefined
+      );
+      const overallMap = hasRange ? computeAllVendorPeriodSummaries(data) : periodMap;
+      const supplierByKey = new Map(data.suppliers.map((s) => [normKey(s.name), s]));
+      const cols = hasRange
+        ? [
+            'Vendor',
+            'Phone',
+            'Overall Balance (₹)',
+            'Credit GRNs (₹)',
+            'Settled / Paid (₹)',
+            'Period Outstanding (₹)',
+          ]
+        : [
+            'Vendor',
+            'Phone',
+            'Opening Balance (₹)',
+            'Credit GRNs (₹)',
+            'Settled / Paid (₹)',
+            'Overall Outstanding (₹)',
+          ];
+
+      const entries = Array.from(periodMap.entries())
+        .map(([vk, summary]) => ({
+          vk,
+          sup: supplierByKey.get(vk),
+          summary,
+          overall: overallMap.get(vk)?.netOutstanding ?? summary.netOutstanding,
+        }))
+        .filter(
+          ({ vk, summary }) =>
+            (vendorFilter === 'ALL' || vk === normKey(vendorFilter)) &&
+            (!hasRange ||
+              Math.abs(summary.creditGrns) > 0.005 ||
+              Math.abs(summary.settlements) > 0.005 ||
+              vendorFilter !== 'ALL')
+        )
+        .sort((a, b) => a.summary.vendorName.localeCompare(b.summary.vendorName));
+
+      const rows = entries.map(({ sup, summary, overall }) =>
+        hasRange
+          ? [
+              summary.vendorName,
+              sup?.phone || '',
+              Number(overall.toFixed(2)),
+              Number(summary.creditGrns.toFixed(2)),
+              Number(summary.settlements.toFixed(2)),
+              Number(summary.netOutstanding.toFixed(2)),
+            ]
+          : [
+              summary.vendorName,
+              sup?.phone || '',
+              Number(summary.opening.toFixed(2)),
+              Number(summary.creditGrns.toFixed(2)),
+              Number(summary.settlements.toFixed(2)),
+              Number(summary.netOutstanding.toFixed(2)),
+            ]
+      );
+      return { columns: cols, rows };
+    }
+
+    if (reportType === 'WASTAGE') {
+      const cols = ['Date', 'Item', 'Vendor', 'Qty', 'Unit', 'Reason', 'Loss Value (₹)'];
+      const rows = data.wastage
+        .filter((w) => {
+          if (!inRange(w.dt)) return false;
+          if (catFilter !== 'ALL' && normKey(itemCatMap.get(normKey(w.item))) !== normKey(catFilter)) return false;
+          if (vendorFilter !== 'ALL') {
+            const vInfo = itemVendorMap.get(normKey(w.item));
+            if (!vInfo || !vInfo.all.has(normKey(vendorFilter))) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => (a.dt > b.dt ? -1 : 1))
+        .map((w) => {
+          const vInfo = itemVendorMap.get(normKey(w.item));
+          return [
+            w.dt,
+            w.item,
+            vendorFilter !== 'ALL' ? vendorFilter : vInfo?.primary || '-',
+            Number(w.qty.toFixed(3)),
+            w.unit,
+            w.reason || '',
+            Number(w.amount.toFixed(2)),
+          ];
+        });
+      return { columns: cols, rows };
+    }
+
+    const cols = ['Date', 'Category', 'Department', 'Description', 'Amount (₹)'];
+    const rows = data.expenses
+      .filter((e) => inRange(e.dt) && matchesDept(e.department))
+      .sort((a, b) => (a.dt > b.dt ? -1 : 1))
+      .map((e) => [e.dt, e.category, e.department || '', e.description || '', Number(e.amount.toFixed(2))]);
+    return { columns: cols, rows };
+  }, [reportType, data, fromDt, toDt, effectiveDeptFilter, isDeptScoped, assignedDeptKeys, catFilter, vendorFilter, itemVendorMap, itemCatMap, itemHsnMap]);
+
+  const filteredRows = useMemo(() => {
+    const tokens = searchQuery
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (tokens.length === 0) return report.rows;
+    return report.rows.filter((row) => {
+      const rowText = row.map((cell) => String(cell ?? '')).join(' ').toLowerCase();
+      return tokens.every((t) => rowText.includes(t));
+    });
+  }, [report.rows, searchQuery]);
+
+  const numericTotal = useMemo(() => {
+    const lastIdx = report.columns.length - 1;
+    if (!report.columns[lastIdx]?.includes('₹')) return null;
+    return filteredRows.reduce((s, r) => s + Number(r[lastIdx] || 0), 0);
+  }, [report.columns, filteredRows]);
+
+  const closingColIdx = useMemo(
+    () => report.columns.findIndex((c) => c.toLowerCase().includes('closing')),
+    [report.columns]
+  );
+
+  const negativeLedgerCount = useMemo(() => {
+    if (reportType !== 'STOCK_LEDGER' || closingColIdx < 0) return 0;
+    return filteredRows.filter((r) => Number(r[closingColIdx] || 0) < -1e-6).length;
+  }, [reportType, closingColIdx, filteredRows]);
+
+  return (
+    <div className="space-y-4">
+      <SectionHeader
+        title="Reports & Registers"
+        subtitle="Generate Stock Ledgers, Purchase Registers, Dispatch Costs, Vendor Outstanding, and Export to Excel or Print."
+        actions={
+          <div className="flex gap-2 no-print">
+            <button
+              type="button"
+              onClick={() => exportRowsToExcel(`${reportType}_${todayStr()}.xlsx`, report.columns, filteredRows)}
+              className={btnSecondaryCls}
+            >
+              <Download className="w-4 h-4" /> Export Excel
+            </button>
+            <button type="button" onClick={() => window.print()} className={btnPrimaryCls}>
+              <Printer className="w-4 h-4" /> Print Report
+            </button>
+          </div>
+        }
+      />
+
+      <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3 no-print">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+          <div>
+            <label className={labelCls}>Report Type</label>
+            <select className={selectCls} value={reportType} onChange={(e) => setReportType(e.target.value as ReportType)}>
+              <option value="STOCK_LEDGER">Stock Ledger (Opening + Purchase - Issue)</option>
+              <option value="POS_SALES">Customer POS Sales &amp; GST Register</option>
+              <option value="PURCHASE_REGISTER">Purchase Register (Invoice-Wise)</option>
+              <option value="PURCHASE_ITEM_WISE">Purchase Register (Item-Wise)</option>
+              <option value="STOCK_OUT_DEPT">Stock Out / Dispatch Cost</option>
+              <option value="VENDOR_OUTSTANDING">Vendor Outstanding</option>
+              <option value="WASTAGE">Wastage Report</option>
+              <option value="EXPENSES">Expenses Report</option>
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>From Date</label>
+            <input type="date" className={inputCls} value={fromDt} onChange={(e) => setFromDt(e.target.value)} />
+          </div>
+          <div>
+            <label className={labelCls}>To Date</label>
+            <input type="date" className={inputCls} value={toDt} onChange={(e) => setToDt(e.target.value)} />
+          </div>
+          <div>
+            <label className={labelCls}>Department</label>
+            <select className={selectCls} value={effectiveDeptFilter} onChange={(e) => setDeptFilter(e.target.value)}>
+              <option value="ALL">
+                {isDeptScoped ? 'All Assigned Departments' : 'All Departments'}
+              </option>
+              {visibleDepts.map((d) => <option key={d.id} value={d.name}>{d.name}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Category</label>
+            <select className={selectCls} value={catFilter} onChange={(e) => setCatFilter(e.target.value)}>
+              <option value="ALL">All Categories</option>
+              {data.categories.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>Vendor</label>
+            <select className={selectCls} value={vendorFilter} onChange={(e) => setVendorFilter(e.target.value)}>
+              <option value="ALL">All Vendors</option>
+              {vendorOptions.map((v) => <option key={v} value={v}>{v}</option>)}
+            </select>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-slate-500 font-medium mr-1">Date Scope:</span>
+            <button
+              type="button"
+              onClick={() => {
+                setFromDt('');
+                setToDt('');
+              }}
+              className={`px-2.5 py-1 rounded border font-medium cursor-pointer transition-colors ${
+                !fromDt && !toDt
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              Overall (All Dates)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setFromDt(`${today.slice(0, 7)}-01`);
+                setToDt(today);
+              }}
+              className={`px-2.5 py-1 rounded border font-medium cursor-pointer transition-colors ${
+                fromDt === `${today.slice(0, 7)}-01` && toDt === today
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              This Month
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setFromDt(today);
+                setToDt(today);
+              }}
+              className={`px-2.5 py-1 rounded border font-medium cursor-pointer transition-colors ${
+                fromDt === today && toDt === today
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              Today
+            </button>
+          </div>
+          <span className="text-slate-500">
+            {reportType === 'STOCK_LEDGER'
+              ? !fromDt && !toDt
+                ? 'Showing Overall Stock Ledger (Opening + All Purchases - All Issues)'
+                : `Period Stock Ledger (${fromDt || 'Start'} to ${toDt || 'Today'})`
+              : !fromDt && !toDt
+              ? 'Showing Overall Books (Opening + All GRNs - All Settlements)'
+              : `Showing ${fromDt || 'Start'} to ${toDt || 'Today'}`}
+          </span>
+        </div>
+      </div>
+
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-4 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 bg-slate-50/70">
+          <span>
+            {data.workspace.restaurantName} · {reportType.replace(/_/g, ' ')} ({filteredRows.length}
+            {filteredRows.length !== report.rows.length ? ` of ${report.rows.length}` : ''} rows)
+          </span>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative w-64 sm:w-72 no-print">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-teal-600"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search item, vendor, invoice, GRN, bill..."
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              ) : null}
+            </div>
+            {reportType === 'VENDOR_OUTSTANDING' && Boolean(fromDt || toDt) ? (
+              <span>
+                Overall:{' '}
+                <strong className="num text-slate-700">
+                  {formatINR(filteredRows.reduce((s, r) => s + Number(r[2] || 0), 0))}
+                </strong>
+              </span>
+            ) : null}
+            {numericTotal !== null ? (
+              <span>
+                {reportType === 'VENDOR_OUTSTANDING' && Boolean(fromDt || toDt)
+                  ? 'Period Total:'
+                  : 'Total:'}{' '}
+                <strong className="num text-slate-900">{formatINR(numericTotal)}</strong>
+              </span>
+            ) : null}
+          </div>
+        </div>
+        {negativeLedgerCount > 0 ? (
+          <div className="px-4 py-2 bg-red-50 border-b border-red-200 text-xs text-red-900">
+            <strong>
+              {negativeLedgerCount} item{negativeLedgerCount > 1 ? 's' : ''} with Negative Closing Stock:
+            </strong>{' '}
+            Issued + Wastage up to To-Date exceeded Opening + Purchases (from earlier imports or missing Opening Stock / Purchase GRNs). Open <strong>Current Stock &rarr; Negative Stock Only</strong> to reconcile, or delete duplicate Stock Out entries.
+          </div>
+        ) : null}
+        <div className="overflow-x-auto max-h-[580px]">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 sticky top-0">
+              <tr>
+                {report.columns.map((c) => (
+                  <th key={c} className={`px-3.5 py-2.5 font-semibold ${typeof filteredRows[0]?.[report.columns.indexOf(c)] === 'number' ? 'text-right' : ''}`}>
+                    {c}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredRows.map((r, ridx) => (
+                <tr key={ridx} className="hover:bg-slate-50/70">
+                  {r.map((cell, cidx) => {
+                    const isNegClosing =
+                      cidx === closingColIdx && typeof cell === 'number' && cell < -1e-6;
+                    return (
+                      <td
+                        key={cidx}
+                        className={`px-3.5 py-2 ${
+                          typeof cell === 'number'
+                            ? `text-right num font-medium ${
+                                isNegClosing ? 'text-red-700 font-bold bg-red-50/70' : 'text-slate-800'
+                              }`
+                            : 'text-slate-700'
+                        }`}
+                      >
+                        {typeof cell === 'number'
+                          ? report.columns[cidx]?.includes('₹')
+                            ? formatINR(cell)
+                            : formatQty(cell)
+                          : cell}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+              {!filteredRows.length ? (
+                <tr>
+                  <td colSpan={report.columns.length} className="px-4 py-8 text-center text-slate-400">
+                    No records match your filters.
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

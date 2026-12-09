@@ -1,0 +1,598 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Restaurant or Central Store tenant workspace holding organization metadata and authorized staff Google emails.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "restaurantName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "mode": { "type": "string", "enum": ["RESTAURANT", "CENTRAL_STORE"] },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
+        "allowedEmails": { "type": "array", "description": "Authorized Gmail addresses allowed to access this workspace (max 25)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "restaurantName", "mode", "ownerUid", "ownerEmail", "allowedEmails", "createdAt", "updatedAt"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Department or Internal Store master record.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "name", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Item category master record.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "name", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Vendor master with opening balance, as-on date, and supplied categories.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "openingBalance": { "type": "number" },
+        "openingDate": { "type": "string", "maxLength": 20 },
+        "categories": { "type": "array", "description": "List of supplied categories (max 50)." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "name", "openingBalance", "updatedAt"]
+    },
+    "Item": {
+      "title": "Item",
+      "description": "Item master with brand, category, purchase UOM, conversion qty, stock UOM, GST %, and min stock.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "department": { "type": "string", "maxLength": 120 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "hsnCode": { "type": "string", "maxLength": 30 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "packSize": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "packQty": { "type": "number" },
+        "packCapacityUom": { "type": "string", "maxLength": 40 },
+        "uom": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "unit": { "type": "string", "maxLength": 40 },
+        "gst": { "type": "number" },
+        "minStock": { "type": "number" },
+        "minStockUnit": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "name", "category", "packSize", "packQty", "uom", "gst", "minStock", "updatedAt"]
+    },
+    "ItemVendor": {
+      "title": "ItemVendor",
+      "description": "Item-vendor-brand variation mapping.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "item": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "vendor": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "variation": { "type": "string", "maxLength": 160 },
+        "vendorItemCode": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "item", "vendor", "updatedAt"]
+    },
+    "VendorContract": {
+      "title": "VendorContract",
+      "description": "Fixed contract rate per vendor and item with optional validity window.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "vendor": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "item": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "rate": { "type": "number" },
+        "validFrom": { "type": "string", "maxLength": 20 },
+        "validTo": { "type": "string", "maxLength": 20 },
+        "active": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "vendor", "item", "rate", "active", "updatedAt"]
+    },
+    "Recipe": {
+      "title": "Recipe",
+      "description": "MENU or SUB recipe with ingredient lines.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "department": { "type": "string", "maxLength": 120 },
+        "sellingPrice": { "type": "number" },
+        "recipeType": { "type": "string", "enum": ["MENU", "SUB"] },
+        "yieldQty": { "type": "number" },
+        "yieldUom": { "type": "string", "maxLength": 40 },
+        "lines": { "type": "array", "description": "Bounded list of recipe ingredient lines (max 100)." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "name", "recipeType", "lines", "updatedAt"]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Purchase Order header and line items.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "poNo": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "dt": { "type": "string", "minLength": 8, "maxLength": 25 },
+        "supplier": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "expectedDate": { "type": "string", "maxLength": 25 },
+        "status": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "lines": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "poNo", "dt", "supplier", "status", "lines", "updatedAt"]
+    },
+    "PurchaseLine": {
+      "title": "PurchaseLine",
+      "description": "Individual purchase line row linked to invoice and GRN.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "dt": { "type": "string", "minLength": 8, "maxLength": 25 },
+        "supplier": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "invoice": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "grnNo": { "type": "string", "maxLength": 60 },
+        "item": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "hsnCode": { "type": "string", "maxLength": 30 },
+        "category": { "type": "string", "maxLength": 120 },
+        "packSize": { "type": "string", "maxLength": 40 },
+        "packQty": { "type": "number" },
+        "packCapacityUom": { "type": "string", "maxLength": 40 },
+        "uom": { "type": "string", "maxLength": 40 },
+        "qty": { "type": "number" },
+        "rate": { "type": "number" },
+        "gst": { "type": "number" },
+        "expiryDate": { "type": "string", "maxLength": 25 },
+        "purchaseType": { "type": "string", "enum": ["CREDIT", "CASH"] },
+        "purchaseDepartment": { "type": "string", "maxLength": 120 },
+        "directIssue": { "type": "string", "enum": ["YES", "NO"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "dt", "supplier", "invoice", "item", "qty", "rate", "purchaseType", "updatedAt"]
+    },
+    "PurchaseCharge": {
+      "title": "PurchaseCharge",
+      "description": "Invoice-level discount, transport, round-off, and cash payment details.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "dt": { "type": "string", "maxLength": 25 },
+        "supplier": { "type": "string", "maxLength": 160 },
+        "invoice": { "type": "string", "maxLength": 100 },
+        "discountType": { "type": "string", "maxLength": 20 },
+        "discountValue": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "discountGst": { "type": "number" },
+        "transport": { "type": "number" },
+        "transportGst": { "type": "number" },
+        "roundOff": { "type": "number" },
+        "total": { "type": "number" },
+        "payMode": { "type": "string", "maxLength": 40 },
+        "payRef": { "type": "string", "maxLength": 120 },
+        "payNote": { "type": "string", "maxLength": 240 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "dt", "supplier", "invoice", "total", "updatedAt"]
+    },
+    "IssueLine": {
+      "title": "IssueLine",
+      "description": "Stock out / transfer / dispatch item line.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "dt": { "type": "string", "minLength": 8, "maxLength": 25 },
+        "issueNo": { "type": "string", "maxLength": 60 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "item": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "qty": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 40 },
+        "packSize": { "type": "string", "maxLength": 40 },
+        "packQty": { "type": "number" },
+        "uom": { "type": "string", "maxLength": 40 },
+        "issueUom": { "type": "string", "maxLength": 40 },
+        "issueQtyBase": { "type": "number" },
+        "note": { "type": "string", "maxLength": 300 },
+        "priceBreakup": { "type": "string", "maxLength": 500 },
+        "issueCost": { "type": "number" },
+        "avgRate": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "dt", "department", "item", "qty", "issueQtyBase", "updatedAt"]
+    },
+    "Dispatch": {
+      "title": "Dispatch",
+      "description": "Central store dispatch challan header and delivery status.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "dispatchNo": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "dt": { "type": "string", "maxLength": 25 },
+        "dispatchTime": { "type": "string", "maxLength": 20 },
+        "store": { "type": "string", "maxLength": 120 },
+        "vehicleNo": { "type": "string", "maxLength": 60 },
+        "driver": { "type": "string", "maxLength": 120 },
+        "driverPhone": { "type": "string", "maxLength": 40 },
+        "remarks": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["DISPATCHED", "RECEIVED"] },
+        "receivedAt": { "type": "string", "maxLength": 40 },
+        "receivedBy": { "type": "string", "maxLength": 120 },
+        "receivedNote": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "dispatchNo", "dt", "store", "status", "updatedAt"]
+    },
+    "OpeningStock": {
+      "title": "OpeningStock",
+      "description": "Opening stock lot with UOM conversion and rate.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "dt": { "type": "string", "minLength": 8, "maxLength": 25 },
+        "item": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 120 },
+        "packSize": { "type": "string", "maxLength": 40 },
+        "packQty": { "type": "number" },
+        "packCapacityUom": { "type": "string", "maxLength": 40 },
+        "uom": { "type": "string", "maxLength": 40 },
+        "unit": { "type": "string", "maxLength": 40 },
+        "qty": { "type": "number" },
+        "rate": { "type": "number" },
+        "gst": { "type": "number" },
+        "expiryDate": { "type": "string", "maxLength": 25 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "dt", "item", "qty", "rate", "updatedAt"]
+    },
+    "StockBaseline": {
+      "title": "StockBaseline",
+      "description": "Excel snapshot baseline cutoffs preserving older transaction history.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "item": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "baselineDt": { "type": "string", "maxLength": 25 },
+        "openingCutoffId": { "type": "number" },
+        "purchaseCutoffId": { "type": "number" },
+        "issueCutoffId": { "type": "number" },
+        "wastageCutoffId": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "item", "baselineDt", "updatedAt"]
+    },
+    "Wastage": {
+      "title": "Wastage",
+      "description": "Stock wastage and auto-expiry records.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "dt": { "type": "string", "minLength": 8, "maxLength": 30 },
+        "item": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "qty": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 40 },
+        "reason": { "type": "string", "maxLength": 300 },
+        "amount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "dt", "item", "qty", "unit", "amount", "updatedAt"]
+    },
+    "VendorTransaction": {
+      "title": "VendorTransaction",
+      "description": "Vendor payments and ledger adjustments.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "dt": { "type": "string", "maxLength": 25 },
+        "vendor": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "type": { "type": "string", "maxLength": 40 },
+        "reference": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "note": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "dt", "vendor", "type", "amount", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Operating expense entry for P&L reporting.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "dt": { "type": "string", "maxLength": 25 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "department": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "amount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "dt", "category", "amount", "updatedAt"]
+    },
+    "StaffUser": {
+      "title": "StaffUser",
+      "description": "Role-based operator account preserved from app_users or created on web.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 160 },
+        "pwHash": { "type": "string", "maxLength": 300 },
+        "authUid": { "type": "string", "maxLength": 128 },
+        "authEmail": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["ADMIN", "MANAGER", "KITCHEN_HEAD", "BAR_MANAGER", "SERVICE_MANAGER", "CASHIER", "STORE", "ACCOUNTS", "DEPARTMENT", "VIEWER", "VIEW_ALL"] },
+        "department": { "type": "string", "maxLength": 120 },
+        "assignedDepartments": { "type": "array", "description": "Optional list of assigned department names for multi-department access (max 30)." },
+        "location": { "type": "string", "maxLength": 120 },
+        "allowedTabs": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "lastLogin": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "username", "pwHash", "role", "active", "updatedAt"]
+    },
+    "StaffAccess": {
+      "title": "StaffAccess",
+      "description": "Direct username/password Firebase Auth UID authorization record scoped to one outlet.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "staffDocId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["ADMIN", "MANAGER", "KITCHEN_HEAD", "BAR_MANAGER", "SERVICE_MANAGER", "CASHIER", "STORE", "ACCOUNTS", "DEPARTMENT", "VIEWER", "VIEW_ALL"] },
+        "department": { "type": "string", "maxLength": 120 },
+        "assignedDepartments": { "type": "array", "description": "Optional list of assigned department names for multi-department access (max 30)." },
+        "location": { "type": "string", "maxLength": 120 },
+        "allowedTabs": { "type": "array" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "staffDocId", "username", "role", "active", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Login and admin-approval audit trail.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["LOGIN", "APPROVAL"] },
+        "dt": { "type": "string", "maxLength": 40 },
+        "user": { "type": "string", "maxLength": 120 },
+        "approvedBy": { "type": "string", "maxLength": 120 },
+        "location": { "type": "string", "maxLength": 120 },
+        "device": { "type": "string", "maxLength": 120 },
+        "action": { "type": "string", "maxLength": 200 },
+        "detail": { "type": "string", "maxLength": 300 },
+        "result": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["workspaceId", "kind", "dt", "user"]
+    },
+    "PartyEvent": {
+      "title": "PartyEvent",
+      "description": "Banquet / Party menu costing plan and kitchen stock issue linkage for bulk events (e.g. 320 or 500 guests).",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "partyNo": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "dt": { "type": "string", "minLength": 8, "maxLength": 25 },
+        "partyName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "clientName": { "type": "string", "maxLength": 160 },
+        "department": { "type": "string", "maxLength": 120 },
+        "guestCount": { "type": "number" },
+        "sellingRatePerPlate": { "type": "number" },
+        "wastagePct": { "type": "number" },
+        "overheadCost": { "type": "number" },
+        "menuLines": { "type": "array", "description": "Bounded list of selected party dishes (max 80)." },
+        "extraItems": { "type": "array", "description": "Bounded list of ad-hoc raw ingredients (max 100)." },
+        "notes": { "type": "string", "maxLength": 400 },
+        "totalIngredientCost": { "type": "number" },
+        "totalPartyCost": { "type": "number" },
+        "costPerPlate": { "type": "number" },
+        "status": { "type": "string", "enum": ["PLANNED", "ISSUED"] },
+        "postedIssueNo": { "type": "string", "maxLength": 60 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "partyNo", "dt", "partyName", "guestCount", "menuLines", "extraItems", "status", "updatedAt"]
+    },
+    "PosBill": {
+      "title": "PosBill",
+      "description": "Restaurant customer food order, KOT, GST invoice, and payment settlement record.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "billNo": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "kotNo": { "type": "string", "maxLength": 60 },
+        "dt": { "type": "string", "minLength": 8, "maxLength": 25 },
+        "billTime": { "type": "string", "maxLength": 20 },
+        "orderType": { "type": "string", "enum": ["DINE_IN", "TAKEAWAY", "DELIVERY"] },
+        "tableNo": { "type": "string", "maxLength": 40 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "department": { "type": "string", "maxLength": 120 },
+        "lines": { "type": "array", "description": "Bounded list of ordered dish lines (max 100)." },
+        "subtotal": { "type": "number" },
+        "discountType": { "type": "string", "enum": ["PCT", "AMT"] },
+        "discountValue": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "gstAmount": { "type": "number" },
+        "serviceCharge": { "type": "number" },
+        "roundOff": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["CASH", "UPI", "CARD", "SPLIT", "DUE"] },
+        "cashAmount": { "type": "number" },
+        "upiAmount": { "type": "number" },
+        "cardAmount": { "type": "number" },
+        "amountTendered": { "type": "number" },
+        "changeDue": { "type": "number" },
+        "status": { "type": "string", "enum": ["OPEN_KOT", "PAID", "CANCELLED"] },
+        "stockDeducted": { "type": "boolean" },
+        "postedIssueNo": { "type": "string", "maxLength": 60 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "billNo", "dt", "orderType", "lines", "subtotal", "discountAmount", "gstAmount", "grandTotal", "paymentMode", "status", "updatedAt"]
+    },
+    "StockRequisition": {
+      "title": "StockRequisition",
+      "description": "Department or internal store stock requisition indent submitted to Central Store / Inventory.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "reqNo": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "dt": { "type": "string", "minLength": 8, "maxLength": 25 },
+        "neededBy": { "type": "string", "maxLength": 25 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "requestedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "priority": { "type": "string", "enum": ["NORMAL", "URGENT"] },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "PARTIAL", "ISSUED", "REJECTED"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "storeRemarks": { "type": "string", "maxLength": 400 },
+        "linkedIssueNos": { "type": "array", "description": "Linked issue/dispatch slip numbers (max 30)." },
+        "lines": { "type": "array", "description": "Requested item lines (max 120)." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "reqNo", "dt", "department", "requestedBy", "priority", "status", "lines", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Workspace configuration and member allowlist."
+    },
+    "/workspaces/{workspaceId}/departments/{docId}": {
+      "schema": { "$ref": "#/entities/Department" },
+      "description": "Departments or Internal Stores master."
+    },
+    "/workspaces/{workspaceId}/categories/{docId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Item Categories master."
+    },
+    "/workspaces/{workspaceId}/suppliers/{docId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Vendor Master with opening balance and categories."
+    },
+    "/workspaces/{workspaceId}/items/{docId}": {
+      "schema": { "$ref": "#/entities/Item" },
+      "description": "Item Master."
+    },
+    "/workspaces/{workspaceId}/itemVendors/{docId}": {
+      "schema": { "$ref": "#/entities/ItemVendor" },
+      "description": "Item-vendor-brand variations."
+    },
+    "/workspaces/{workspaceId}/vendorContracts/{docId}": {
+      "schema": { "$ref": "#/entities/VendorContract" },
+      "description": "Vendor contract rates."
+    },
+    "/workspaces/{workspaceId}/recipes/{docId}": {
+      "schema": { "$ref": "#/entities/Recipe" },
+      "description": "Recipe Master (MENU & SUB recipes)."
+    },
+    "/workspaces/{workspaceId}/purchaseOrders/{docId}": {
+      "schema": { "$ref": "#/entities/PurchaseOrder" },
+      "description": "Purchase Orders."
+    },
+    "/workspaces/{workspaceId}/purchases/{docId}": {
+      "schema": { "$ref": "#/entities/PurchaseLine" },
+      "description": "Purchase GRN line entries."
+    },
+    "/workspaces/{workspaceId}/purchaseCharges/{docId}": {
+      "schema": { "$ref": "#/entities/PurchaseCharge" },
+      "description": "Purchase invoice charges & cash payment details."
+    },
+    "/workspaces/{workspaceId}/issues/{docId}": {
+      "schema": { "$ref": "#/entities/IssueLine" },
+      "description": "Stock Out / Dispatch line entries."
+    },
+    "/workspaces/{workspaceId}/dispatches/{docId}": {
+      "schema": { "$ref": "#/entities/Dispatch" },
+      "description": "Central Store dispatch challan headers."
+    },
+    "/workspaces/{workspaceId}/openingStock/{docId}": {
+      "schema": { "$ref": "#/entities/OpeningStock" },
+      "description": "Opening stock lots."
+    },
+    "/workspaces/{workspaceId}/stockBaselines/{docId}": {
+      "schema": { "$ref": "#/entities/StockBaseline" },
+      "description": "Excel baseline cutoffs."
+    },
+    "/workspaces/{workspaceId}/wastage/{docId}": {
+      "schema": { "$ref": "#/entities/Wastage" },
+      "description": "Wastage & auto-expiry logs."
+    },
+    "/workspaces/{workspaceId}/vendorTransactions/{docId}": {
+      "schema": { "$ref": "#/entities/VendorTransaction" },
+      "description": "Vendor payments."
+    },
+    "/workspaces/{workspaceId}/expenses/{docId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Operating expenses."
+    },
+    "/workspaces/{workspaceId}/staffUsers/{docId}": {
+      "schema": { "$ref": "#/entities/StaffUser" },
+      "description": "Staff operators & RBAC logins (managed by owner/admin or authorized outlet members)."
+    },
+    "/workspaces/{workspaceId}/staffAccess/{uid}": {
+      "schema": { "$ref": "#/entities/StaffAccess" },
+      "description": "Direct username/password Firebase Auth UID authorization record scoped to one workspace."
+    },
+    "/workspaces/{workspaceId}/auditLogs/{docId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Login and approval audit log."
+    },
+    "/workspaces/{workspaceId}/partyEvents/{docId}": {
+      "schema": { "$ref": "#/entities/PartyEvent" },
+      "description": "Banquet / Party menu costing plans and bulk kitchen indent records."
+    },
+    "/workspaces/{workspaceId}/posBills/{docId}": {
+      "schema": { "$ref": "#/entities/PosBill" },
+      "description": "Restaurant POS customer food orders, KOTs, GST receipts, and payment settlements."
+    },
+    "/workspaces/{workspaceId}/stockRequisitions/{docId}": {
+      "schema": { "$ref": "#/entities/StockRequisition" },
+      "description": "Department stock requisitions / indents submitted to store and fulfilled via Stock Out."
+    }
+  }
+}

@@ -1,0 +1,1943 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Check,
+  Edit3,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {
+  ItemDoc,
+  ItemVendorDoc,
+  RecipeDoc,
+  RecipeLine,
+  SupplierDoc,
+  TabKey,
+  VendorContractDoc,
+  WorkspaceData,
+} from '../types/inventory';
+import { PACK_TYPES, UOM_OPTIONS } from '../types/inventory';
+import { batchWriteSubdocs, clampStr, removeSubdoc, saveSubdoc } from '../services/firestoreService';
+import {
+  formatINR,
+  formatQty,
+  generateId,
+  nextLegacyId,
+  normKey,
+  sanitizeDocId,
+  todayStr,
+  vendorInvoiceGroups,
+  vendorOutstanding,
+} from '../utils/fifo';
+import {
+  btnDangerCls,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  ConfirmDialog,
+  inputCls,
+  labelCls,
+  SectionHeader,
+  selectCls,
+} from './UiPrimitives';
+
+interface MastersProps {
+  activeTab: TabKey;
+  data: WorkspaceData;
+  requireAdminApproval: (action: string, detail?: string) => Promise<boolean>;
+  notify: (kind: 'success' | 'error' | 'info', text: string) => void;
+  onReload: () => Promise<void>;
+}
+
+const CATEGORY_ALIASES: Record<string, string> = {
+  VEGETABLE: 'VEGETABLES',
+  FRUITS: 'FRESH FRUITS',
+  FRUIT: 'FRESH FRUITS',
+  'SEA FOOD': 'SEA FOODS',
+  'JUICE S': 'JUICES',
+  SYPUS: 'SYRUPS',
+  DAIRYPRODUCTS: 'DAIRY PRODUCTS',
+  'HERBS AND FLOWERS': 'HERBS & FLOWERS',
+  'FROZEN & CHEESE': 'CHEESE AND FROZEN ITEMS',
+  'CHEESE & FROZEN': 'CHEESE AND FROZEN ITEMS',
+};
+
+export function MastersView({
+  activeTab,
+  data,
+  requireAdminApproval,
+  notify,
+  onReload,
+}: MastersProps) {
+  const wsId = data.workspace.workspaceId;
+  const [confirmState, setConfirmState] = useState<{
+    open: boolean;
+    title: string;
+    message: string;
+    onConfirm: () => void;
+  }>({ open: false, title: '', message: '', onConfirm: () => {} });
+
+  // ==================== DEPARTMENTS / STORES ====================
+  const [deptName, setDeptName] = useState('');
+  const [editingDeptId, setEditingDeptId] = useState<string | null>(null);
+  const [savingDept, setSavingDept] = useState(false);
+
+  // ==================== CATEGORIES ====================
+  const [catName, setCatName] = useState('');
+  const [editingCatId, setEditingCatId] = useState<string | null>(null);
+  const [savingCat, setSavingCat] = useState(false);
+
+  // ==================== VENDORS ====================
+  const [vendorSearch, setVendorSearch] = useState('');
+  const [editingVendorId, setEditingVendorId] = useState<string | null>(null);
+  const [vName, setVName] = useState('');
+  const [vPhone, setVPhone] = useState('');
+  const [vOpenBal, setVOpenBal] = useState('0');
+  const [vOpenDate, setVOpenDate] = useState(todayStr());
+  const [vCats, setVCats] = useState<string[]>([]);
+  const [selectedLedgerVendor, setSelectedLedgerVendor] = useState<string>('');
+  const [savingVendor, setSavingVendor] = useState(false);
+
+  // ==================== ITEMS & VARIATIONS ====================
+  const [itemSearch, setItemSearch] = useState('');
+  const [itemCatFilter, setItemCatFilter] = useState('ALL');
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [iName, setIName] = useState('');
+  const [iCategory, setICategory] = useState('');
+  const [iDept, setIDept] = useState('');
+  const [iBrand, setIBrand] = useState('');
+  const [iHsnCode, setIHsnCode] = useState('');
+  const [iPackSize, setIPackSize] = useState('LOOSE');
+  const [iPackQty, setIPackQty] = useState('1');
+  const [iPackCapUom, setIPackCapUom] = useState('KG');
+  const [iUom, setIUom] = useState('KG');
+  const [iGst, setIGst] = useState('0');
+  const [iMinStock, setIMinStock] = useState('0');
+  const [iMinStockUnit, setIMinStockUnit] = useState('KG');
+  const [savingItem, setSavingItem] = useState(false);
+
+  const [ivItem, setIvItem] = useState('');
+  const [ivVendor, setIvVendor] = useState('');
+  const [ivBrand, setIvBrand] = useState('');
+  const [ivVariation, setIvVariation] = useState('');
+  const [ivCode, setIvCode] = useState('');
+  const [savingIv, setSavingIv] = useState(false);
+
+  // ==================== VENDOR CONTRACTS ====================
+  const [editingContractId, setEditingContractId] = useState<string | null>(null);
+  const [cVendor, setCVendor] = useState('');
+  const [cItem, setCItem] = useState('');
+  const [cRate, setCRate] = useState('');
+  const [cFrom, setCFrom] = useState(todayStr());
+  const [cTo, setCTo] = useState('');
+  const [cActive, setCActive] = useState(true);
+  const [cNotes, setCNotes] = useState('');
+  const [savingContract, setSavingContract] = useState(false);
+
+  // ==================== RECIPES ====================
+  const [editingRecipeId, setEditingRecipeId] = useState<string | null>(null);
+  const [rName, setRName] = useState('');
+  const [rType, setRType] = useState<'MENU' | 'SUB'>('MENU');
+  const [rDept, setRDept] = useState('');
+  const [rPrice, setRPrice] = useState('0');
+  const [rYieldQty, setRYieldQty] = useState('1');
+  const [rYieldUom, setRYieldUom] = useState('KG');
+  const [rLines, setRLines] = useState<RecipeLine[]>([]);
+  const [rlLineType, setRlLineType] = useState<'ITEM' | 'SUB_RECIPE'>('ITEM');
+  const [rlItem, setRlItem] = useState('');
+  const [rlQty, setRlQty] = useState('');
+  const [rlUom, setRlUom] = useState('G');
+  const [savingRecipe, setSavingRecipe] = useState(false);
+
+  const sortedDepts = useMemo(
+    () => [...data.departments].sort((a, b) => a.name.localeCompare(b.name)),
+    [data.departments]
+  );
+
+  const sortedCats = useMemo(
+    () =>
+      [...data.categories]
+        .filter((c) => normKey(c.name) !== 'UNCATEGORIZED')
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [data.categories]
+  );
+
+  const sortedVendors = useMemo(
+    () => [...data.suppliers].sort((a, b) => a.name.localeCompare(b.name)),
+    [data.suppliers]
+  );
+
+  const filteredVendors = useMemo(() => {
+    const q = vendorSearch.trim().toLowerCase();
+    return sortedVendors.filter(
+      (v) =>
+        !q ||
+        v.name.toLowerCase().includes(q) ||
+        (v.phone || '').toLowerCase().includes(q) ||
+        (v.categories || []).some((c) => c.toLowerCase().includes(q))
+    );
+  }, [sortedVendors, vendorSearch]);
+
+  const sortedItems = useMemo(
+    () => [...data.items].sort((a, b) => a.name.localeCompare(b.name)),
+    [data.items]
+  );
+
+  const filteredItems = useMemo(() => {
+    const q = itemSearch.trim().toLowerCase();
+    return sortedItems.filter((it) => {
+      if (itemCatFilter !== 'ALL' && normKey(it.category) !== normKey(itemCatFilter)) return false;
+      if (!q) return true;
+      return (
+        it.name.toLowerCase().includes(q) ||
+        (it.hsnCode || '').toLowerCase().includes(q) ||
+        (it.brand || '').toLowerCase().includes(q) ||
+        (it.category || '').toLowerCase().includes(q)
+      );
+    });
+  }, [sortedItems, itemSearch, itemCatFilter]);
+
+  // ==================== HANDLERS: DEPARTMENTS ====================
+  const handleSaveDepartment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = clampStr(deptName.toUpperCase(), 120);
+    if (!clean) {
+      notify('error', 'Enter a department or store name.');
+      return;
+    }
+    const dup = data.departments.find(
+      (d) => normKey(d.name) === normKey(clean) && d.id !== editingDeptId
+    );
+    if (dup) {
+      notify('error', `"${clean}" already exists.`);
+      return;
+    }
+    if (editingDeptId) {
+      const ok = await requireAdminApproval('Rename Department/Store', clean);
+      if (!ok) return;
+    }
+    setSavingDept(true);
+    try {
+      const docId = editingDeptId || sanitizeDocId(`dept_${normKey(clean)}`);
+      const payload: Record<string, unknown> = { name: clean };
+      if (!editingDeptId) payload.legacyId = nextLegacyId(data.departments);
+      await saveSubdoc(wsId, 'departments', docId, payload, Boolean(editingDeptId));
+      notify('success', editingDeptId ? `Updated "${clean}".` : `Created "${clean}".`);
+      setDeptName('');
+      setEditingDeptId(null);
+      await onReload();
+    } finally {
+      setSavingDept(false);
+    }
+  };
+
+  // ==================== HANDLERS: CATEGORIES ====================
+  const handleSaveCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = clampStr(catName.toUpperCase(), 120);
+    if (!clean || clean === 'UNCATEGORIZED') {
+      notify('error', 'Enter a valid category name.');
+      return;
+    }
+    const dup = data.categories.find(
+      (c) => normKey(c.name) === normKey(clean) && c.id !== editingCatId
+    );
+    if (dup) {
+      notify('error', `Category "${clean}" already exists.`);
+      return;
+    }
+    if (editingCatId) {
+      const ok = await requireAdminApproval('Rename Category', clean);
+      if (!ok) return;
+    }
+    setSavingCat(true);
+    try {
+      const docId = editingCatId || sanitizeDocId(`cat_${normKey(clean)}`);
+      const payload: Record<string, unknown> = { name: clean };
+      if (!editingCatId) payload.legacyId = nextLegacyId(data.categories);
+      await saveSubdoc(wsId, 'categories', docId, payload, Boolean(editingCatId));
+      notify('success', editingCatId ? `Updated category "${clean}".` : `Created category "${clean}".`);
+      setCatName('');
+      setEditingCatId(null);
+      await onReload();
+    } finally {
+      setSavingCat(false);
+    }
+  };
+
+  const handleCleanupCategoryAliases = async () => {
+    const updates: { sub: 'items' | 'purchases' | 'openingStock'; docId: string; data: Record<string, unknown> }[] = [];
+    for (const it of data.items) {
+      const mapped = CATEGORY_ALIASES[normKey(it.category)];
+      if (mapped && normKey(it.category) !== normKey(mapped)) {
+        updates.push({
+          sub: 'items',
+          docId: it.id,
+          data: { ...it, category: mapped },
+        });
+      }
+    }
+    if (!updates.length) {
+      notify('info', 'All item categories are already normalized.');
+      return;
+    }
+    await batchWriteSubdocs(wsId, updates);
+    notify('success', `Normalized ${updates.length} item category label(s) without changing stock or rates.`);
+    await onReload();
+  };
+
+  // ==================== HANDLERS: VENDORS ====================
+  const resetVendorForm = () => {
+    setEditingVendorId(null);
+    setVName('');
+    setVPhone('');
+    setVOpenBal('0');
+    setVOpenDate(todayStr());
+    setVCats([]);
+  };
+
+  const startEditVendor = (v: SupplierDoc) => {
+    setEditingVendorId(v.id);
+    setVName(v.name);
+    setVPhone(v.phone || '');
+    setVOpenBal(String(v.openingBalance ?? 0));
+    setVOpenDate(v.openingDate || todayStr());
+    setVCats(v.categories || []);
+  };
+
+  const handleSaveVendor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = clampStr(vName, 160);
+    if (!cleanName) {
+      notify('error', 'Vendor name is required.');
+      return;
+    }
+    const dup = data.suppliers.find(
+      (s) => normKey(s.name) === normKey(cleanName) && s.id !== editingVendorId
+    );
+    if (dup) {
+      notify('error', `Vendor "${cleanName}" already exists.`);
+      return;
+    }
+    const openBal = Number(vOpenBal || 0);
+    if (!Number.isFinite(openBal)) {
+      notify('error', 'Opening balance must be a valid number.');
+      return;
+    }
+    if (editingVendorId) {
+      const ok = await requireAdminApproval('Edit Vendor Master', cleanName);
+      if (!ok) return;
+    }
+
+    setSavingVendor(true);
+    try {
+      const docId = editingVendorId || sanitizeDocId(`sup_${normKey(cleanName)}`);
+      const payload: Record<string, unknown> = {
+        name: cleanName,
+        phone: clampStr(vPhone, 40),
+        openingBalance: openBal,
+        openingDate: clampStr(vOpenDate, 20),
+        categories: vCats.slice(0, 50),
+      };
+      if (!editingVendorId) payload.legacyId = nextLegacyId(data.suppliers);
+      await saveSubdoc(wsId, 'suppliers', docId, payload, Boolean(editingVendorId));
+      notify('success', editingVendorId ? `Updated vendor "${cleanName}".` : `Created vendor "${cleanName}".`);
+      resetVendorForm();
+      await onReload();
+    } finally {
+      setSavingVendor(false);
+    }
+  };
+
+  // ==================== HANDLERS: ITEMS ====================
+  const resetItemForm = () => {
+    setEditingItemId(null);
+    setIName('');
+    setICategory(sortedCats[0]?.name || '');
+    setIDept('');
+    setIBrand('');
+    setIHsnCode('');
+    setIPackSize('LOOSE');
+    setIPackQty('1');
+    setIPackCapUom('KG');
+    setIUom('KG');
+    setIGst('0');
+    setIMinStock('0');
+    setIMinStockUnit('KG');
+  };
+
+  const startEditItem = (it: ItemDoc) => {
+    setEditingItemId(it.id);
+    setIName(it.name);
+    setICategory(it.category);
+    setIDept(it.department || '');
+    setIBrand(it.brand || '');
+    setIHsnCode(it.hsnCode || '');
+    setIPackSize(it.packSize || 'LOOSE');
+    setIPackQty(String(it.packQty || 1));
+    setIPackCapUom(it.packCapacityUom || it.uom);
+    setIUom(it.uom);
+    setIGst(String(it.gst ?? 0));
+    setIMinStock(String(it.minStock ?? 0));
+    setIMinStockUnit(it.minStockUnit || it.uom);
+  };
+
+  const handleSaveItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = clampStr(iName, 180);
+    const cleanCat = clampStr(iCategory, 120);
+    const cleanUom = clampStr(iUom.toUpperCase(), 40);
+    const cleanPack = clampStr(iPackSize.toUpperCase() || 'LOOSE', 40);
+    const packQty = Number(iPackQty || 1);
+    const gst = Number(iGst || 0);
+    const minStock = Number(iMinStock || 0);
+
+    if (!cleanName || !cleanCat || !cleanUom) {
+      notify('error', 'Item Name, Category, and Stock UOM are required.');
+      return;
+    }
+    if (!Number.isFinite(packQty) || packQty <= 0) {
+      notify('error', 'Conversion Qty (Pack Qty) must be greater than 0.');
+      return;
+    }
+    if (!Number.isFinite(gst) || gst < 0 || gst > 100) {
+      notify('error', 'GST % must be between 0 and 100.');
+      return;
+    }
+    const dup = data.items.find(
+      (x) => normKey(x.name) === normKey(cleanName) && x.id !== editingItemId
+    );
+    if (dup) {
+      notify('error', `Item "${cleanName}" already exists in Item Master.`);
+      return;
+    }
+    if (editingItemId) {
+      const ok = await requireAdminApproval('Update Item Master', cleanName);
+      if (!ok) return;
+    }
+
+    setSavingItem(true);
+    try {
+      const docId = editingItemId || sanitizeDocId(`item_${normKey(cleanName)}`);
+      const payload: Record<string, unknown> = {
+        name: cleanName,
+        department: clampStr(iDept, 120),
+        brand: clampStr(iBrand, 120),
+        hsnCode: clampStr(iHsnCode, 30),
+        category: cleanCat,
+        packSize: cleanPack,
+        packQty,
+        packCapacityUom: clampStr(iPackCapUom || cleanUom, 40).toUpperCase(),
+        uom: cleanUom,
+        unit: cleanUom,
+        gst,
+        minStock: Math.max(0, minStock),
+        minStockUnit: clampStr(iMinStockUnit || cleanUom, 40).toUpperCase(),
+      };
+      if (!editingItemId) payload.legacyId = nextLegacyId(data.items);
+      await saveSubdoc(wsId, 'items', docId, payload, Boolean(editingItemId));
+      notify('success', editingItemId ? `Updated "${cleanName}".` : `Created item "${cleanName}".`);
+      resetItemForm();
+      await onReload();
+    } finally {
+      setSavingItem(false);
+    }
+  };
+
+  const handleSaveItemVendor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ivItem || !ivVendor) {
+      notify('error', 'Select both Item and Vendor.');
+      return;
+    }
+    setSavingIv(true);
+    try {
+      const docId = generateId('iv');
+      await saveSubdoc(wsId, 'itemVendors', docId, {
+        legacyId: nextLegacyId(data.itemVendors),
+        item: clampStr(ivItem, 180),
+        vendor: clampStr(ivVendor, 160),
+        brand: clampStr(ivBrand, 120),
+        variation: clampStr(ivVariation, 160),
+        vendorItemCode: clampStr(ivCode, 80),
+      });
+      notify('success', 'Vendor brand variation saved.');
+      setIvBrand('');
+      setIvVariation('');
+      setIvCode('');
+      await onReload();
+    } finally {
+      setSavingIv(false);
+    }
+  };
+
+  // ==================== HANDLERS: CONTRACTS ====================
+  const resetContractForm = () => {
+    setEditingContractId(null);
+    setCVendor('');
+    setCItem('');
+    setCRate('');
+    setCFrom(todayStr());
+    setCTo('');
+    setCActive(true);
+    setCNotes('');
+  };
+
+  const startEditContract = (c: VendorContractDoc) => {
+    setEditingContractId(c.id);
+    setCVendor(c.vendor);
+    setCItem(c.item);
+    setCRate(String(c.rate));
+    setCFrom(c.validFrom || '');
+    setCTo(c.validTo || '');
+    setCActive(c.active);
+    setCNotes(c.notes || '');
+  };
+
+  const handleSaveContract = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const rate = Number(cRate || 0);
+    if (!cVendor || !cItem || !Number.isFinite(rate) || rate <= 0) {
+      notify('error', 'Vendor, Item, and positive Rate are required.');
+      return;
+    }
+    if (cFrom && cTo && cTo < cFrom) {
+      notify('error', 'Valid To date cannot be earlier than Valid From.');
+      return;
+    }
+    if (editingContractId) {
+      const ok = await requireAdminApproval('Edit Vendor Contract', `${cVendor} · ${cItem}`);
+      if (!ok) return;
+    }
+    setSavingContract(true);
+    try {
+      const docId = editingContractId || generateId('vc');
+      const payload: Record<string, unknown> = {
+        vendor: clampStr(cVendor, 160),
+        item: clampStr(cItem, 180),
+        rate,
+        validFrom: clampStr(cFrom, 20),
+        validTo: clampStr(cTo, 20),
+        active: cActive,
+        notes: clampStr(cNotes, 300),
+      };
+      if (!editingContractId) payload.legacyId = nextLegacyId(data.vendorContracts);
+      await saveSubdoc(wsId, 'vendorContracts', docId, payload, Boolean(editingContractId));
+      notify('success', 'Vendor contract rate saved.');
+      resetContractForm();
+      await onReload();
+    } finally {
+      setSavingContract(false);
+    }
+  };
+
+  // ==================== HANDLERS: RECIPES ====================
+  const resetRecipeForm = () => {
+    setEditingRecipeId(null);
+    setRName('');
+    setRType('MENU');
+    setRDept('');
+    setRPrice('0');
+    setRYieldQty('1');
+    setRYieldUom('KG');
+    setRLines([]);
+    setRlItem('');
+    setRlQty('');
+  };
+
+  const startEditRecipe = (r: RecipeDoc) => {
+    setEditingRecipeId(r.id);
+    setRName(r.name);
+    setRType(r.recipeType);
+    setRDept(r.department || '');
+    setRPrice(String(r.sellingPrice ?? 0));
+    setRYieldQty(String(r.yieldQty ?? 1));
+    setRYieldUom(r.yieldUom || 'KG');
+    setRLines(r.lines || []);
+  };
+
+  const addRecipeIngredient = () => {
+    const qty = Number(rlQty || 0);
+    if (!rlItem || !Number.isFinite(qty) || qty <= 0) {
+      notify('error', 'Select ingredient and enter positive quantity.');
+      return;
+    }
+    setRLines((prev) => [
+      ...prev,
+      { item: rlItem, qty, uom: rlUom || 'G', lineType: rlLineType },
+    ]);
+    setRlItem('');
+    setRlQty('');
+  };
+
+  const handleSaveRecipe = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = clampStr(rName, 160);
+    if (!cleanName || rLines.length === 0) {
+      notify('error', 'Recipe name and at least one ingredient line are required.');
+      return;
+    }
+    if (editingRecipeId) {
+      const ok = await requireAdminApproval('Edit Recipe', cleanName);
+      if (!ok) return;
+    }
+    setSavingRecipe(true);
+    try {
+      const docId = editingRecipeId || sanitizeDocId(`rec_${normKey(cleanName)}`);
+      const payload: Record<string, unknown> = {
+        name: cleanName,
+        department: clampStr(rDept, 120),
+        sellingPrice: Number(rPrice || 0),
+        recipeType: rType,
+        yieldQty: Number(rYieldQty || 0),
+        yieldUom: clampStr(rYieldUom, 40),
+        lines: rLines.slice(0, 100),
+      };
+      if (!editingRecipeId) payload.legacyId = nextLegacyId(data.recipes);
+      await saveSubdoc(wsId, 'recipes', docId, payload, Boolean(editingRecipeId));
+      notify('success', `Recipe "${cleanName}" saved.`);
+      resetRecipeForm();
+      await onReload();
+    } finally {
+      setSavingRecipe(false);
+    }
+  };
+
+  const requestDelete = (
+    title: string,
+    sub: Parameters<typeof removeSubdoc>[1],
+    docId: string,
+    label: string
+  ) => {
+    setConfirmState({
+      open: true,
+      title,
+      message: `Are you sure you want to delete "${label}"? Historical transactions remain intact.`,
+      onConfirm: async () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        const ok = await requireAdminApproval(title, label);
+        if (!ok) return;
+        await removeSubdoc(wsId, sub, docId);
+        notify('success', `Deleted "${label}".`);
+        await onReload();
+      },
+    });
+  };
+
+  const confirmDialog = (
+    <ConfirmDialog
+      open={confirmState.open}
+      title={confirmState.title}
+      message={confirmState.message}
+      destructive
+      confirmLabel="Delete"
+      onConfirm={confirmState.onConfirm}
+      onCancel={() => setConfirmState((s) => ({ ...s, open: false }))}
+    />
+  );
+
+  // ==================== RENDER DEPARTMENTS ====================
+  if (activeTab === 'masters_departments') {
+    const isStore = data.workspace.mode === 'CENTRAL_STORE';
+    return (
+      <div>
+        {confirmDialog}
+        <SectionHeader
+          title={isStore ? 'Internal Stores Master' : 'Departments Master'}
+          subtitle="Create departments or branch stores used in Stock Out, Purchase Entry, and Recipes."
+        />
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <form
+            onSubmit={handleSaveDepartment}
+            className="bg-white border border-slate-200 rounded-lg p-5 h-fit space-y-4"
+          >
+            <h2 className="text-sm font-semibold text-slate-900">
+              {editingDeptId ? 'Edit Department / Store' : 'Create Department / Store'}
+            </h2>
+            <div>
+              <label className={labelCls}>Name *</label>
+              <input
+                type="text"
+                className={inputCls}
+                value={deptName}
+                onChange={(e) => setDeptName(e.target.value)}
+                placeholder={isStore ? 'e.g. JUBILEE HILLS BRANCH' : 'e.g. INDIAN KITCHEN'}
+                maxLength={120}
+              />
+            </div>
+            <div className="flex gap-2">
+              <button type="submit" disabled={savingDept} className={btnPrimaryCls}>
+                <Plus className="w-4 h-4" />
+                {editingDeptId ? 'Update' : 'Create'}
+              </button>
+              {editingDeptId ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingDeptId(null);
+                    setDeptName('');
+                  }}
+                  className={btnSecondaryCls}
+                >
+                  Cancel
+                </button>
+              ) : null}
+            </div>
+          </form>
+
+          <div className="lg:col-span-2 bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <span className="text-sm font-semibold text-slate-900">
+                Registered ({sortedDepts.length})
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                  <tr>
+                    <th className="px-4 py-2.5 font-semibold">Name</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sortedDepts.map((d) => (
+                    <tr key={d.id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-2.5 font-medium text-slate-800">{d.name}</td>
+                      <td className="px-4 py-2.5 text-right space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingDeptId(d.id);
+                            setDeptName(d.name);
+                          }}
+                          className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            requestDelete('Delete Department', 'departments', d.id, d.name)
+                          }
+                          className="text-xs font-medium text-red-600 hover:underline cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {!sortedDepts.length ? (
+                    <tr>
+                      <td colSpan={2} className="px-4 py-8 text-center text-slate-400">
+                        No departments yet. Create your first department on the left.
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== RENDER CATEGORIES ====================
+  if (activeTab === 'masters_categories') {
+    return (
+      <div>
+        {confirmDialog}
+        <SectionHeader
+          title="Item Categories Master"
+          subtitle="Organize items cleanly and filter vendor supplies during Purchase Entry."
+          actions={
+            <button
+              type="button"
+              onClick={() => void handleCleanupCategoryAliases()}
+              className={btnSecondaryCls}
+            >
+              <Sparkles className="w-4 h-4 text-teal-700" />
+              Normalize Duplicate Aliases
+            </button>
+          }
+        />
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <form
+            onSubmit={handleSaveCategory}
+            className="bg-white border border-slate-200 rounded-lg p-5 h-fit space-y-4"
+          >
+            <h2 className="text-sm font-semibold text-slate-900">
+              {editingCatId ? 'Rename Category' : 'Create Category'}
+            </h2>
+            <div>
+              <label className={labelCls}>Category Name *</label>
+              <input
+                type="text"
+                className={inputCls}
+                value={catName}
+                onChange={(e) => setCatName(e.target.value)}
+                placeholder="e.g. GROCERY, SPICES, DAIRY PRODUCTS"
+                maxLength={120}
+              />
+            </div>
+            <div className="flex gap-2">
+              <button type="submit" disabled={savingCat} className={btnPrimaryCls}>
+                <Plus className="w-4 h-4" />
+                {editingCatId ? 'Update' : 'Create'}
+              </button>
+              {editingCatId ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingCatId(null);
+                    setCatName('');
+                  }}
+                  className={btnSecondaryCls}
+                >
+                  Cancel
+                </button>
+              ) : null}
+            </div>
+          </form>
+
+          <div className="lg:col-span-2 bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200">
+              <span className="text-sm font-semibold text-slate-900">
+                Categories ({sortedCats.length})
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                  <tr>
+                    <th className="px-4 py-2.5 font-semibold">Category Name</th>
+                    <th className="px-4 py-2.5 font-semibold">Items Count</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sortedCats.map((c) => {
+                    const count = data.items.filter(
+                      (i) => normKey(i.category) === normKey(c.name)
+                    ).length;
+                    return (
+                      <tr key={c.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-2.5 font-medium text-slate-800">{c.name}</td>
+                        <td className="px-4 py-2.5 num text-slate-600">{count}</td>
+                        <td className="px-4 py-2.5 text-right space-x-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCatId(c.id);
+                              setCatName(c.name);
+                            }}
+                            className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              requestDelete('Delete Category', 'categories', c.id, c.name)
+                            }
+                            className="text-xs font-medium text-red-600 hover:underline cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {!sortedCats.length ? (
+                    <tr>
+                      <td colSpan={3} className="px-4 py-8 text-center text-slate-400">
+                        No categories found.
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== RENDER VENDORS ====================
+  if (activeTab === 'masters_vendors') {
+    const ledgerInvoices = selectedLedgerVendor
+      ? vendorInvoiceGroups(data, selectedLedgerVendor)
+      : [];
+    const ledgerPayments = selectedLedgerVendor
+      ? data.vendorTransactions.filter(
+          (t) => normKey(t.vendor) === normKey(selectedLedgerVendor)
+        )
+      : [];
+
+    return (
+      <div>
+        {confirmDialog}
+        <SectionHeader
+          title="Vendor Master & Ledger"
+          subtitle="Create suppliers, assign supplied categories, set opening balance as-on date, and inspect full vendor ledgers."
+        />
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+          <form
+            onSubmit={handleSaveVendor}
+            className="bg-white border border-slate-200 rounded-lg p-5 h-fit space-y-4"
+          >
+            <h2 className="text-sm font-semibold text-slate-900">
+              {editingVendorId ? 'Edit Vendor' : 'Create New Vendor'}
+            </h2>
+            <div>
+              <label className={labelCls}>Vendor Name *</label>
+              <input
+                type="text"
+                className={inputCls}
+                value={vName}
+                onChange={(e) => setVName(e.target.value)}
+                placeholder="e.g. SRI VENKATESWARA TRADERS"
+                maxLength={160}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className={labelCls}>Phone / WhatsApp</label>
+                <input
+                  type="text"
+                  className={inputCls}
+                  value={vPhone}
+                  onChange={(e) => setVPhone(e.target.value)}
+                  placeholder="98480..."
+                  maxLength={40}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Opening Balance (₹)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  className={`${inputCls} num`}
+                  value={vOpenBal}
+                  onChange={(e) => setVOpenBal(e.target.value)}
+                />
+              </div>
+            </div>
+            <div>
+              <label className={labelCls}>Opening Balance As-On Date</label>
+              <input
+                type="date"
+                className={inputCls}
+                value={vOpenDate}
+                onChange={(e) => setVOpenDate(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Supplied Categories (filters items in Purchase Entry)</label>
+              <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-md p-2 space-y-1 bg-slate-50/50">
+                {sortedCats.map((c) => {
+                  const checked = vCats.some((x) => normKey(x) === normKey(c.name));
+                  return (
+                    <label
+                      key={c.id}
+                      className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer py-0.5"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setVCats((prev) => Array.from(new Set([...prev, c.name])));
+                          } else {
+                            setVCats((prev) => prev.filter((x) => normKey(x) !== normKey(c.name)));
+                          }
+                        }}
+                      />
+                      <span>{c.name}</span>
+                    </label>
+                  );
+                })}
+                {!sortedCats.length ? (
+                  <span className="text-xs text-slate-400">Create Item Categories first.</span>
+                ) : null}
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button type="submit" disabled={savingVendor} className={btnPrimaryCls}>
+                <Plus className="w-4 h-4" />
+                {editingVendorId ? 'Save Changes' : 'Create Vendor'}
+              </button>
+              {editingVendorId ? (
+                <button type="button" onClick={resetVendorForm} className={btnSecondaryCls}>
+                  Cancel
+                </button>
+              ) : null}
+            </div>
+          </form>
+
+          <div className="xl:col-span-2 space-y-6">
+            <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-slate-900">
+                  Vendors ({filteredVendors.length})
+                </span>
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    className={`${inputCls} pl-9`}
+                    value={vendorSearch}
+                    onChange={(e) => setVendorSearch(e.target.value)}
+                    placeholder="Search vendor, phone, category..."
+                  />
+                </div>
+              </div>
+              <div className="overflow-x-auto max-h-[420px]">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 sticky top-0">
+                    <tr>
+                      <th className="px-4 py-2.5 font-semibold">Vendor</th>
+                      <th className="px-4 py-2.5 font-semibold">Categories</th>
+                      <th className="px-4 py-2.5 font-semibold text-right">Opening</th>
+                      <th className="px-4 py-2.5 font-semibold text-right">Outstanding</th>
+                      <th className="px-4 py-2.5 font-semibold text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredVendors.map((v) => {
+                      const out = vendorOutstanding(v.name, data);
+                      return (
+                        <tr key={v.id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-2.5">
+                            <div className="font-medium text-slate-900">{v.name}</div>
+                            {v.phone ? (
+                              <div className="text-xs text-slate-500 num">{v.phone}</div>
+                            ) : null}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs text-slate-600 max-w-[200px] truncate">
+                            {(v.categories || []).length ? v.categories!.join(', ') : 'All Categories'}
+                          </td>
+                          <td className="px-4 py-2.5 text-right num text-slate-600">
+                            {formatINR(v.openingBalance)}
+                          </td>
+                          <td
+                            className={`px-4 py-2.5 text-right num font-semibold ${
+                              out > 0.01 ? 'text-amber-700' : 'text-emerald-700'
+                            }`}
+                          >
+                            {formatINR(out)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedLedgerVendor(v.name)}
+                              className="text-xs font-medium text-slate-700 hover:underline cursor-pointer"
+                            >
+                              Ledger
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => startEditVendor(v)}
+                              className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                requestDelete('Delete Vendor', 'suppliers', v.id, v.name)
+                              }
+                              className="text-xs font-medium text-red-600 hover:underline cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {selectedLedgerVendor ? (
+              <div className="bg-white border border-slate-200 rounded-lg p-4">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Ledger · {selectedLedgerVendor}
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Current Outstanding:{' '}
+                      <span className="num font-semibold text-slate-900">
+                        {formatINR(vendorOutstanding(selectedLedgerVendor, data))}
+                      </span>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedLedgerVendor('')}
+                    className="text-xs text-slate-500 hover:text-slate-800"
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                  <div>
+                    <div className="font-semibold text-slate-700 mb-2">
+                      Invoices ({ledgerInvoices.length})
+                    </div>
+                    <div className="max-h-48 overflow-y-auto border border-slate-200 rounded">
+                      <table className="w-full text-left">
+                        <thead className="bg-slate-50 border-b border-slate-200">
+                          <tr>
+                            <th className="px-2.5 py-1.5">Date</th>
+                            <th className="px-2.5 py-1.5">Invoice / GRN</th>
+                            <th className="px-2.5 py-1.5">Mode</th>
+                            <th className="px-2.5 py-1.5 text-right">Total</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {ledgerInvoices.map((inv, idx) => (
+                            <tr key={idx}>
+                              <td className="px-2.5 py-1.5 num">{inv.dt}</td>
+                              <td className="px-2.5 py-1.5">
+                                {inv.invoice} {inv.grnNo ? `· ${inv.grnNo}` : ''}
+                              </td>
+                              <td className="px-2.5 py-1.5">{inv.purchaseType}</td>
+                              <td className="px-2.5 py-1.5 text-right num">
+                                {formatINR(inv.total)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-semibold text-slate-700 mb-2">
+                      Payments ({ledgerPayments.length})
+                    </div>
+                    <div className="max-h-48 overflow-y-auto border border-slate-200 rounded">
+                      <table className="w-full text-left">
+                        <thead className="bg-slate-50 border-b border-slate-200">
+                          <tr>
+                            <th className="px-2.5 py-1.5">Date</th>
+                            <th className="px-2.5 py-1.5">Reference</th>
+                            <th className="px-2.5 py-1.5 text-right">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {ledgerPayments.map((p) => (
+                            <tr key={p.id}>
+                              <td className="px-2.5 py-1.5 num">{p.dt}</td>
+                              <td className="px-2.5 py-1.5">{p.reference || p.note || 'Payment'}</td>
+                              <td className="px-2.5 py-1.5 text-right num font-medium text-emerald-700">
+                                {formatINR(p.amount)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== RENDER ITEM MASTER & VARIATIONS ====================
+  if (activeTab === 'masters_items') {
+    return (
+      <div className="space-y-6">
+        {confirmDialog}
+        <SectionHeader
+          title="Item Master & Brand Variations"
+          subtitle="Create inventory items with Purchase UOM, Conversion Qty, Stock Base UOM, GST %, and Minimum Stock alerts."
+        />
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+          <form
+            onSubmit={handleSaveItem}
+            className="bg-white border border-slate-200 rounded-lg p-5 h-fit space-y-3.5"
+          >
+            <h2 className="text-sm font-semibold text-slate-900">
+              {editingItemId ? 'Edit Item Master' : 'Create New Item'}
+            </h2>
+            <div>
+              <label className={labelCls}>Item Name *</label>
+              <input
+                type="text"
+                className={inputCls}
+                value={iName}
+                onChange={(e) => setIName(e.target.value)}
+                placeholder="e.g. BASMATI RICE"
+                maxLength={180}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className={labelCls}>Category *</label>
+                <select
+                  className={selectCls}
+                  value={iCategory}
+                  onChange={(e) => setICategory(e.target.value)}
+                >
+                  <option value="">Select Category</option>
+                  {sortedCats.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={labelCls}>Brand</label>
+                <input
+                  type="text"
+                  className={inputCls}
+                  value={iBrand}
+                  onChange={(e) => setIBrand(e.target.value)}
+                  placeholder="Optional"
+                  maxLength={120}
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className={labelCls}>Purchase UOM</label>
+                <select
+                  className={selectCls}
+                  value={iPackSize}
+                  onChange={(e) => setIPackSize(e.target.value)}
+                >
+                  {PACK_TYPES.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={labelCls}>Conv. Qty</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.0001"
+                  className={`${inputCls} num`}
+                  value={iPackQty}
+                  onChange={(e) => setIPackQty(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Stock Base UOM *</label>
+                <select
+                  className={selectCls}
+                  value={iUom}
+                  onChange={(e) => {
+                    setIUom(e.target.value);
+                    setIPackCapUom(e.target.value);
+                    setIMinStockUnit(e.target.value);
+                  }}
+                >
+                  {UOM_OPTIONS.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="text-xs text-teal-800 bg-teal-50/70 border border-teal-100 rounded px-2.5 py-1.5">
+              Conversion: <span className="font-semibold num">1 {iPackSize} = {iPackQty || 1} {iPackCapUom || iUom}</span> (Stock tracked in {iUom})
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className={labelCls}>HSN Code</label>
+                <input
+                  type="text"
+                  className={`${inputCls} num`}
+                  value={iHsnCode}
+                  onChange={(e) => setIHsnCode(e.target.value)}
+                  placeholder="e.g. 1006"
+                  maxLength={30}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>GST %</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="100"
+                  className={`${inputCls} num`}
+                  value={iGst}
+                  onChange={(e) => setIGst(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className={labelCls}>Min Stock</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  className={`${inputCls} num`}
+                  value={iMinStock}
+                  onChange={(e) => setIMinStock(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Department</label>
+                <select
+                  className={selectCls}
+                  value={iDept}
+                  onChange={(e) => setIDept(e.target.value)}
+                >
+                  <option value="">Any / Shared</option>
+                  {sortedDepts.map((d) => (
+                    <option key={d.id} value={d.name}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="flex gap-2 pt-1">
+              <button type="submit" disabled={savingItem} className={btnPrimaryCls}>
+                <Plus className="w-4 h-4" />
+                {editingItemId ? 'Update Item' : 'Create Item'}
+              </button>
+              {editingItemId ? (
+                <button type="button" onClick={resetItemForm} className={btnSecondaryCls}>
+                  Cancel
+                </button>
+              ) : null}
+            </div>
+          </form>
+
+          <div className="xl:col-span-2 bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-slate-900">
+                Items ({filteredItems.length})
+              </span>
+              <div className="flex flex-wrap gap-2">
+                <select
+                  className={`${selectCls} w-44`}
+                  value={itemCatFilter}
+                  onChange={(e) => setItemCatFilter(e.target.value)}
+                >
+                  <option value="ALL">All Categories</option>
+                  {sortedCats.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <div className="relative w-56">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    className={`${inputCls} pl-9`}
+                    value={itemSearch}
+                    onChange={(e) => setItemSearch(e.target.value)}
+                    placeholder="Search item, HSN, brand..."
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto max-h-[500px]">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 sticky top-0">
+                  <tr>
+                    <th className="px-4 py-2.5 font-semibold">Item Name</th>
+                    <th className="px-4 py-2.5 font-semibold">Category</th>
+                    <th className="px-4 py-2.5 font-semibold">HSN</th>
+                    <th className="px-4 py-2.5 font-semibold">Pack / Conversion</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">GST</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">Min Stock</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredItems.map((it) => (
+                    <tr key={it.id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-2.5">
+                        <div className="font-medium text-slate-900">{it.name}</div>
+                        {it.brand ? (
+                          <div className="text-xs text-slate-500">Brand: {it.brand}</div>
+                        ) : null}
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-600">{it.category}</td>
+                      <td className="px-4 py-2.5 text-xs text-slate-600 num">
+                        {it.hsnCode || '-'}
+                      </td>
+                      <td className="px-4 py-2.5 text-xs text-slate-700 num">
+                        1 {it.packSize} = {formatQty(it.packQty)} {it.uom}
+                      </td>
+                      <td className="px-4 py-2.5 text-right num">{it.gst}%</td>
+                      <td className="px-4 py-2.5 text-right num">
+                        {formatQty(it.minStock)} {it.minStockUnit || it.uom}
+                      </td>
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => startEditItem(it)}
+                          className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            requestDelete('Delete Item', 'items', it.id, it.name)
+                          }
+                          className="text-xs font-medium text-red-600 hover:underline cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        {/* Item-Vendor Brand Variations */}
+        <div className="bg-white border border-slate-200 rounded-lg p-5">
+          <h2 className="text-sm font-semibold text-slate-900 mb-3">
+            Item-Vendor Brand & Variation Mapping ({data.itemVendors.length})
+          </h2>
+          <form
+            onSubmit={handleSaveItemVendor}
+            className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end mb-4"
+          >
+            <div className="sm:col-span-2">
+              <label className={labelCls}>Item *</label>
+              <select className={selectCls} value={ivItem} onChange={(e) => setIvItem(e.target.value)}>
+                <option value="">Select Item</option>
+                {sortedItems.map((it) => (
+                  <option key={it.id} value={it.name}>
+                    {it.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={labelCls}>Vendor *</label>
+              <select className={selectCls} value={ivVendor} onChange={(e) => setIvVendor(e.target.value)}>
+                <option value="">Select Vendor</option>
+                {sortedVendors.map((v) => (
+                  <option key={v.id} value={v.name}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={labelCls}>Brand</label>
+              <input
+                type="text"
+                className={inputCls}
+                value={ivBrand}
+                onChange={(e) => setIvBrand(e.target.value)}
+                placeholder="e.g. Daawat"
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Variation / Code</label>
+              <input
+                type="text"
+                className={inputCls}
+                value={ivVariation}
+                onChange={(e) => setIvVariation(e.target.value)}
+                placeholder="e.g. 25KG Bag"
+              />
+            </div>
+            <button type="submit" disabled={savingIv} className={btnPrimaryCls}>
+              <Plus className="w-4 h-4" />
+              Add Mapping
+            </button>
+          </form>
+
+          {data.itemVendors.length > 0 ? (
+            <div className="overflow-x-auto max-h-64 border border-slate-200 rounded-md">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 border-b border-slate-200">
+                  <tr>
+                    <th className="px-3 py-2">Item</th>
+                    <th className="px-3 py-2">Vendor</th>
+                    <th className="px-3 py-2">Brand</th>
+                    <th className="px-3 py-2">Variation</th>
+                    <th className="px-3 py-2 text-right">Remove</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {data.itemVendors.map((iv: ItemVendorDoc) => (
+                    <tr key={iv.id}>
+                      <td className="px-3 py-2 font-medium text-slate-800">{iv.item}</td>
+                      <td className="px-3 py-2 text-slate-600">{iv.vendor}</td>
+                      <td className="px-3 py-2 text-slate-600">{iv.brand || '-'}</td>
+                      <td className="px-3 py-2 text-slate-600">{iv.variation || '-'}</td>
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            requestDelete('Remove Brand Mapping', 'itemVendors', iv.id, `${iv.item} · ${iv.vendor}`)
+                          }
+                          className="text-red-600 hover:underline cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== RENDER VENDOR CONTRACTS ====================
+  if (activeTab === 'masters_contracts') {
+    const today = todayStr();
+    return (
+      <div>
+        {confirmDialog}
+        <SectionHeader
+          title="Vendor Contract Rates"
+          subtitle="Lock agreed contract prices per vendor & item. Active contracts automatically populate Purchase Orders."
+        />
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <form
+            onSubmit={handleSaveContract}
+            className="bg-white border border-slate-200 rounded-lg p-5 h-fit space-y-3.5"
+          >
+            <h2 className="text-sm font-semibold text-slate-900">
+              {editingContractId ? 'Edit Contract' : 'Create Contract Rate'}
+            </h2>
+            <div>
+              <label className={labelCls}>Vendor *</label>
+              <select className={selectCls} value={cVendor} onChange={(e) => setCVendor(e.target.value)}>
+                <option value="">Select Vendor</option>
+                {sortedVendors.map((v) => (
+                  <option key={v.id} value={v.name}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={labelCls}>Item *</label>
+              <select className={selectCls} value={cItem} onChange={(e) => setCItem(e.target.value)}>
+                <option value="">Select Item</option>
+                {sortedItems.map((it) => (
+                  <option key={it.id} value={it.name}>
+                    {it.name} ({it.packSize})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={labelCls}>Agreed Rate per Purchase UOM (₹) *</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                className={`${inputCls} num`}
+                value={cRate}
+                onChange={(e) => setCRate(e.target.value)}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className={labelCls}>Valid From</label>
+                <input type="date" className={inputCls} value={cFrom} onChange={(e) => setCFrom(e.target.value)} />
+              </div>
+              <div>
+                <label className={labelCls}>Valid To</label>
+                <input type="date" className={inputCls} value={cTo} onChange={(e) => setCTo(e.target.value)} />
+              </div>
+            </div>
+            <div>
+              <label className={labelCls}>Notes</label>
+              <input
+                type="text"
+                className={inputCls}
+                value={cNotes}
+                onChange={(e) => setCNotes(e.target.value)}
+                maxLength={300}
+              />
+            </div>
+            <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+              <input type="checkbox" checked={cActive} onChange={(e) => setCActive(e.target.checked)} />
+              <span>Contract Active</span>
+            </label>
+            <div className="flex gap-2">
+              <button type="submit" disabled={savingContract} className={btnPrimaryCls}>
+                <Check className="w-4 h-4" />
+                {editingContractId ? 'Update' : 'Save Contract'}
+              </button>
+              {editingContractId ? (
+                <button type="button" onClick={resetContractForm} className={btnSecondaryCls}>
+                  Cancel
+                </button>
+              ) : null}
+            </div>
+          </form>
+
+          <div className="lg:col-span-2 bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200">
+              <span className="text-sm font-semibold text-slate-900">
+                Contracts ({data.vendorContracts.length})
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                  <tr>
+                    <th className="px-4 py-2.5 font-semibold">Vendor</th>
+                    <th className="px-4 py-2.5 font-semibold">Item</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">Rate</th>
+                    <th className="px-4 py-2.5 font-semibold">Validity</th>
+                    <th className="px-4 py-2.5 font-semibold">Status</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {data.vendorContracts.map((c) => {
+                    const statusLabel = !c.active
+                      ? 'PAUSED'
+                      : c.validFrom && c.validFrom > today
+                      ? 'UPCOMING'
+                      : c.validTo && c.validTo < today
+                      ? 'EXPIRED'
+                      : 'ACTIVE';
+                    return (
+                      <tr key={c.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-2.5 font-medium text-slate-800">{c.vendor}</td>
+                        <td className="px-4 py-2.5 text-slate-700">{c.item}</td>
+                        <td className="px-4 py-2.5 text-right num font-semibold">{formatINR(c.rate)}</td>
+                        <td className="px-4 py-2.5 text-xs num text-slate-500">
+                          {c.validFrom || 'Start'} → {c.validTo || 'Open'}
+                        </td>
+                        <td className="px-4 py-2.5 text-xs font-semibold">
+                          <span
+                            className={
+                              statusLabel === 'ACTIVE'
+                                ? 'text-emerald-700'
+                                : statusLabel === 'EXPIRED'
+                                ? 'text-red-600'
+                                : 'text-amber-700'
+                            }
+                          >
+                            {statusLabel}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 text-right space-x-2">
+                          <button
+                            type="button"
+                            onClick={() => startEditContract(c)}
+                            className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              requestDelete('Delete Contract', 'vendorContracts', c.id, `${c.vendor} · ${c.item}`)
+                            }
+                            className="text-xs font-medium text-red-600 hover:underline cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {!data.vendorContracts.length ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                        No vendor contracts created yet.
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== RENDER RECIPES ====================
+  return (
+    <div>
+      {confirmDialog}
+      <SectionHeader
+        title="Recipe Master (Menu & Sub-Recipes)"
+        subtitle="Define standardized dish recipes and prep sub-recipes with ingredient quantities and yields."
+      />
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        <form
+          onSubmit={handleSaveRecipe}
+          className="bg-white border border-slate-200 rounded-lg p-5 h-fit space-y-3.5"
+        >
+          <h2 className="text-sm font-semibold text-slate-900">
+            {editingRecipeId ? 'Edit Recipe' : 'Create Recipe'}
+          </h2>
+          <div>
+            <label className={labelCls}>Recipe Name *</label>
+            <input
+              type="text"
+              className={inputCls}
+              value={rName}
+              onChange={(e) => setRName(e.target.value)}
+              placeholder="e.g. CHICKEN DUM BIRYANI"
+              maxLength={160}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={labelCls}>Recipe Type</label>
+              <select
+                className={selectCls}
+                value={rType}
+                onChange={(e) => setRType(e.target.value as 'MENU' | 'SUB')}
+              >
+                <option value="MENU">MENU (Selling Dish)</option>
+                <option value="SUB">SUB (Prep Batch)</option>
+              </select>
+            </div>
+            <div>
+              <label className={labelCls}>Department</label>
+              <select className={selectCls} value={rDept} onChange={(e) => setRDept(e.target.value)}>
+                <option value="">Kitchen / Any</option>
+                {sortedDepts.map((d) => (
+                  <option key={d.id} value={d.name}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {rType === 'MENU' ? (
+            <div>
+              <label className={labelCls}>Selling Price (₹)</label>
+              <input
+                type="number"
+                step="0.01"
+                className={`${inputCls} num`}
+                value={rPrice}
+                onChange={(e) => setRPrice(e.target.value)}
+              />
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className={labelCls}>Batch Yield Qty</label>
+                <input
+                  type="number"
+                  step="any"
+                  className={`${inputCls} num`}
+                  value={rYieldQty}
+                  onChange={(e) => setRYieldQty(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Yield UOM</label>
+                <select
+                  className={selectCls}
+                  value={rYieldUom}
+                  onChange={(e) => setRYieldUom(e.target.value)}
+                >
+                  {UOM_OPTIONS.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+
+          <div className="border-t border-slate-100 pt-3">
+            <div className="text-xs font-semibold text-slate-700 mb-2">Add Ingredient</div>
+            <div className="grid grid-cols-2 gap-2 mb-2">
+              <select
+                className={selectCls}
+                value={rlLineType}
+                onChange={(e) => setRlLineType(e.target.value as 'ITEM' | 'SUB_RECIPE')}
+              >
+                <option value="ITEM">Raw Item</option>
+                <option value="SUB_RECIPE">Sub-Recipe</option>
+              </select>
+              <select className={selectCls} value={rlItem} onChange={(e) => setRlItem(e.target.value)}>
+                <option value="">Select...</option>
+                {rlLineType === 'ITEM'
+                  ? sortedItems.map((it) => (
+                      <option key={it.id} value={it.name}>
+                        {it.name}
+                      </option>
+                    ))
+                  : data.recipes
+                      .filter((r) => r.recipeType === 'SUB')
+                      .map((r) => (
+                        <option key={r.id} value={r.name}>
+                          {r.name}
+                        </option>
+                      ))}
+              </select>
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="number"
+                step="any"
+                placeholder="Qty"
+                className={`${inputCls} num`}
+                value={rlQty}
+                onChange={(e) => setRlQty(e.target.value)}
+              />
+              <select
+                className={`${selectCls} w-28`}
+                value={rlUom}
+                onChange={(e) => setRlUom(e.target.value)}
+              >
+                {UOM_OPTIONS.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+              <button type="button" onClick={addRecipeIngredient} className={btnSecondaryCls}>
+                Add
+              </button>
+            </div>
+          </div>
+
+          {rLines.length > 0 ? (
+            <div className="border border-slate-200 rounded-md divide-y divide-slate-100 max-h-44 overflow-y-auto">
+              {rLines.map((ln, idx) => (
+                <div key={idx} className="px-3 py-1.5 flex items-center justify-between text-xs">
+                  <span>
+                    <span className="font-medium text-slate-800">{ln.item}</span>{' '}
+                    <span className="text-slate-500 num">
+                      ({ln.qty} {ln.uom})
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRLines((prev) => prev.filter((_, i) => i !== idx))}
+                    className="text-red-600 hover:text-red-800"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          <div className="flex gap-2 pt-1">
+            <button type="submit" disabled={savingRecipe} className={btnPrimaryCls}>
+              <Plus className="w-4 h-4" />
+              {editingRecipeId ? 'Update Recipe' : 'Save Recipe'}
+            </button>
+            {editingRecipeId ? (
+              <button type="button" onClick={resetRecipeForm} className={btnSecondaryCls}>
+                Cancel
+              </button>
+            ) : null}
+          </div>
+        </form>
+
+        <div className="xl:col-span-2 bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200">
+            <span className="text-sm font-semibold text-slate-900">
+              Saved Recipes ({data.recipes.length})
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                <tr>
+                  <th className="px-4 py-2.5 font-semibold">Recipe</th>
+                  <th className="px-4 py-2.5 font-semibold">Type</th>
+                  <th className="px-4 py-2.5 font-semibold">Ingredients</th>
+                  <th className="px-4 py-2.5 font-semibold text-right">Price / Yield</th>
+                  <th className="px-4 py-2.5 font-semibold text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {data.recipes.map((r) => (
+                  <tr key={r.id} className="hover:bg-slate-50/70">
+                    <td className="px-4 py-2.5">
+                      <div className="font-medium text-slate-900">{r.name}</div>
+                      {r.department ? (
+                        <div className="text-xs text-slate-500">{r.department}</div>
+                      ) : null}
+                    </td>
+                    <td className="px-4 py-2.5 text-xs font-medium text-slate-700">
+                      {r.recipeType}
+                    </td>
+                    <td className="px-4 py-2.5 text-xs text-slate-600">
+                      {r.lines.length} line(s):{' '}
+                      {r.lines
+                        .slice(0, 3)
+                        .map((l) => `${l.item} ${l.qty}${l.uom}`)
+                        .join(', ')}
+                      {r.lines.length > 3 ? '...' : ''}
+                    </td>
+                    <td className="px-4 py-2.5 text-right num">
+                      {r.recipeType === 'MENU'
+                        ? formatINR(r.sellingPrice || 0)
+                        : `${r.yieldQty || 0} ${r.yieldUom || ''}`}
+                    </td>
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => startEditRecipe(r)}
+                        className="text-xs font-medium text-teal-700 hover:underline cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => requestDelete('Delete Recipe', 'recipes', r.id, r.name)}
+                        className="text-xs font-medium text-red-600 hover:underline cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Delete
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {!data.recipes.length ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
+                      No recipes saved yet.
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

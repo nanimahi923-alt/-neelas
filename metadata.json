@@ -1,0 +1,6 @@
+{
+  "name": "StockPulse Kitchen & Central Store",
+  "description": "Cloud-synced restaurant inventory, masters management, FIFO costing, dispatch challans, and lossless SQLite import for multi-device WiFi and mobile data access.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

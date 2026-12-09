@@ -1,0 +1,1225 @@
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import { auth, googleProvider } from './firebase';
+import {
+  ensureWorkspace,
+  getStaffAccessForUid,
+  listAccessibleWorkspaces,
+  loadBootMetaSync,
+  loadCachedStaffAccess,
+  loadCachedWorkspaceList,
+  loadLocalWorkspaceBackup,
+  loadLocalWorkspaceBackupAsync,
+  loadWorkspaceBootHeader,
+  loadWorkspaceData,
+  loadWorkspaceFromFirestoreCacheOnly,
+  saveSubdoc,
+  updateWorkspaceMeta,
+} from './services/firestoreService';
+import type {
+  StaffSession,
+  StaffUserDoc,
+  StockRequisitionDoc,
+  TabKey,
+  WorkspaceData,
+  WorkspaceDoc,
+  WorkspaceMode,
+} from './types/inventory';
+import {
+  ALL_TAB_LABELS,
+  DEPARTMENT_LANDING_ROLES,
+  ROLE_DEFAULT_TABS,
+} from './types/inventory';
+import {
+  deriveStaffAuthSecret,
+  STAFF_AUTH_EMAIL_DOMAIN,
+  toStaffAuthEmail,
+} from './utils/crypto';
+import { generateId, normKey, nowDateTimeStr } from './utils/fifo';
+import { AdminApprovalModal, type ApprovalRequest } from './components/AdminApprovalModal';
+import { AuthGate } from './components/AuthGate';
+import { DashboardView } from './components/DashboardView';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { OfflineIndicator } from './components/PWAInstallButton';
+import { SidebarLayout } from './components/SidebarLayout';
+import { StaffSwitchModal } from './components/StaffSwitchModal';
+import { ToastStack, type ToastMessage } from './components/UiPrimitives';
+
+const CurrentStockView = lazy(() =>
+  import('./components/CurrentStockView').then((m) => ({ default: m.CurrentStockView }))
+);
+const DataSyncUsersView = lazy(() =>
+  import('./components/DataSyncUsersView').then((m) => ({ default: m.DataSyncUsersView }))
+);
+const DispatchView = lazy(() =>
+  import('./components/DispatchView').then((m) => ({ default: m.DispatchView }))
+);
+const FinancialStatementsView = lazy(() =>
+  import('./components/FinancialStatementsView').then((m) => ({
+    default: m.FinancialStatementsView,
+  }))
+);
+const MastersView = lazy(() =>
+  import('./components/MastersView').then((m) => ({ default: m.MastersView }))
+);
+const OpeningWastageExpensesView = lazy(() =>
+  import('./components/OpeningWastageExpensesView').then((m) => ({
+    default: m.OpeningWastageExpensesView,
+  }))
+);
+const PartyCostingView = lazy(() =>
+  import('./components/PartyCostingView').then((m) => ({ default: m.PartyCostingView }))
+);
+const PosBillingView = lazy(() =>
+  import('./components/PosBillingView').then((m) => ({ default: m.PosBillingView }))
+);
+const PurchaseView = lazy(() =>
+  import('./components/PurchaseView').then((m) => ({ default: m.PurchaseView }))
+);
+const ReportsView = lazy(() =>
+  import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
+);
+const StockRequisitionView = lazy(() =>
+  import('./components/StockRequisitionView').then((m) => ({ default: m.StockRequisitionView }))
+);
+
+function resolveAllowedTabs(session: StaffSession): Set<TabKey> {
+  const allKeys = ALL_TAB_LABELS.map((t) => t.key);
+  if (session.allowedTabs && session.allowedTabs.length > 0) {
+    const valid = session.allowedTabs.filter((k): k is TabKey =>
+      allKeys.includes(k as TabKey)
+    );
+    if (valid.length > 0) return new Set(valid);
+  }
+  const rule = ROLE_DEFAULT_TABS[session.role] || 'ALL';
+  if (rule === 'ALL') return new Set(allKeys);
+  if (rule === 'ALL_EXCEPT_USERS') {
+    return new Set(allKeys.filter((k) => k !== 'users'));
+  }
+  return new Set(rule);
+}
+
+function InventoryAppInner() {
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
+  const [authLoading, setAuthLoading] = useState(() => !auth.currentUser);
+  const [authError, setAuthError] = useState('');
+
+  const [lockedSiteId, setLockedSiteId] = useState<string | null>(() => {
+    try {
+      const q = new URLSearchParams(window.location.search).get('site')?.trim();
+      return q || null;
+    } catch {
+      return null;
+    }
+  });
+  const [lockedSiteDenied, setLockedSiteDenied] = useState(false);
+
+  const [workspaces, setWorkspaces] = useState<WorkspaceDoc[]>([]);
+  const [wsLoading, setWsLoading] = useState(false);
+  const [selectedWsId, setSelectedWsId] = useState<string | null>(() => {
+    try {
+      const q = new URLSearchParams(window.location.search).get('site')?.trim();
+      if (q) return null;
+      return localStorage.getItem('sp_workspace_id');
+    } catch {
+      return null;
+    }
+  });
+  const selectedWsIdRef = useRef<string | null>(selectedWsId);
+  useEffect(() => {
+    selectedWsIdRef.current = selectedWsId;
+  }, [selectedWsId]);
+
+  const clearLockedSiteUrl = useCallback(() => {
+    setLockedSiteId(null);
+    setLockedSiteDenied(false);
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('site')) {
+        url.searchParams.delete('site');
+        window.history.replaceState({}, '', url.pathname + url.search);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const [wsData, setWsData] = useState<WorkspaceData | null>(null);
+  const [bootHeader, setBootHeader] = useState<{
+    workspace: WorkspaceDoc;
+    staffUsers: StaffUserDoc[];
+  } | null>(null);
+  const [loadingData, setLoadingData] = useState(false);
+  const [slowLoadingHint, setSlowLoadingHint] = useState(false);
+  const [syncError, setSyncError] = useState('');
+  const [activeTab, setActiveTab] = useState<TabKey>('dashboard');
+  const hydratedWsRef = useRef<string | null>(null);
+  const wasOfflineRef = useRef<boolean>(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+
+  const [operatorSession, setOperatorSession] = useState<StaffSession | null>(null);
+  const [staffSwitchOpen, setStaffSwitchOpen] = useState(false);
+  const [approvalReq, setApprovalReq] = useState<ApprovalRequest | null>(null);
+  const [pendingRequisitionForIssue, setPendingRequisitionForIssue] =
+    useState<StockRequisitionDoc | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const notify = useCallback((kind: 'success' | 'error' | 'info', text: string) => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev, { id, kind, text }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
+
+  // Dynamic canonical & og:url for SEO
+  useEffect(() => {
+    try {
+      const canonicalUrl = `${window.location.origin}${window.location.pathname}`;
+      let link = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+      if (!link) {
+        link = document.createElement('link');
+        link.rel = 'canonical';
+        document.head.appendChild(link);
+      }
+      link.href = canonicalUrl;
+      let ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+      if (!ogUrl) {
+        ogUrl = document.createElement('meta');
+        ogUrl.setAttribute('property', 'og:url');
+        document.head.appendChild(ogUrl);
+      }
+      ogUrl.content = canonicalUrl;
+    } catch {
+      // ignore DOM errors
+    }
+  }, []);
+
+  // Auth listener with 5s cold-wake safety valve so overnight token refresh can never hang boot
+  useEffect(() => {
+    let resolved = Boolean(auth.currentUser);
+    const guardTimer = setTimeout(() => {
+      if (!resolved) {
+        setAuthLoading(false);
+      }
+    }, 5000);
+
+    const unsub = onAuthStateChanged(auth, (user) => {
+      resolved = true;
+      clearTimeout(guardTimer);
+      setFirebaseUser(user);
+      setAuthLoading(false);
+      if (!user) {
+        setWorkspaces([]);
+        setWsData(null);
+        setBootHeader(null);
+        setOperatorSession(null);
+      }
+    });
+    return () => {
+      clearTimeout(guardTimer);
+      unsub();
+    };
+  }, []);
+
+  // Fetch accessible workspaces after Cloud Sign-In (cache-first so Outlets Directory opens in 0ms)
+  const refreshWorkspaces = useCallback(async (user: User) => {
+    const emailLower = (user.email || '').trim().toLowerCase();
+    const isDirectStaff = emailLower.endsWith(`@${STAFF_AUTH_EMAIL_DOMAIN}`);
+    if (isDirectStaff) {
+      const storedSite = (() => {
+        try {
+          return localStorage.getItem('sp_workspace_id');
+        } catch {
+          return null;
+        }
+      })();
+      const targetWsId = lockedSiteId || selectedWsIdRef.current || storedSite;
+      if (!targetWsId) {
+        await signOut(auth);
+        setWorkspaces([]);
+        setSelectedWsId(null);
+        return;
+      }
+
+      // Instant cache hydration for Direct Staff link before server verification finishes
+      const cachedAccess = loadCachedStaffAccess(targetWsId, user.uid);
+      if (cachedAccess && cachedAccess.active) {
+        const cachedDepts =
+          cachedAccess.assignedDepartments && cachedAccess.assignedDepartments.length > 0
+            ? cachedAccess.assignedDepartments
+            : cachedAccess.department
+            ? [cachedAccess.department]
+            : [];
+        const cachedSess: StaffSession = {
+          username: cachedAccess.username,
+          role: cachedAccess.role,
+          department: cachedAccess.department || cachedDepts[0] || '',
+          assignedDepartments: cachedDepts,
+          location: cachedAccess.location || targetWsId,
+          allowedTabs: cachedAccess.allowedTabs || [],
+        };
+        setOperatorSession((prev) => prev || cachedSess);
+        setLockedSiteDenied(false);
+        setSelectedWsId((prev) => prev || targetWsId);
+      } else {
+        setWsLoading(true);
+      }
+
+      try {
+        const access = await getStaffAccessForUid(targetWsId, user.uid);
+        if (!access || !access.active) {
+          setAuthError('This staff login is disabled or revoked by the Outlet Admin.');
+          await signOut(auth);
+          setWorkspaces([]);
+          setSelectedWsId(null);
+          setOperatorSession(null);
+          return;
+        }
+        const directDepts =
+          access.assignedDepartments && access.assignedDepartments.length > 0
+            ? access.assignedDepartments
+            : access.department
+            ? [access.department]
+            : [];
+        const directSess: StaffSession = {
+          username: access.username,
+          role: access.role,
+          department: access.department || directDepts[0] || '',
+          assignedDepartments: directDepts,
+          location: access.location || targetWsId,
+          allowedTabs: access.allowedTabs || [],
+        };
+        setOperatorSession(directSess);
+        try {
+          sessionStorage.setItem(`sp_operator_${targetWsId}`, JSON.stringify(directSess));
+          localStorage.setItem(`sp_operator_persist_${targetWsId}`, JSON.stringify(directSess));
+          localStorage.setItem('sp_workspace_id', targetWsId);
+        } catch {
+          // ignore
+        }
+        setLockedSiteDenied(false);
+        setSelectedWsId(targetWsId);
+      } catch (err) {
+        if (!cachedAccess) {
+          setAuthError(err instanceof Error ? err.message : 'Failed to verify staff login.');
+        }
+      } finally {
+        setWsLoading(false);
+      }
+      return;
+    }
+
+    // Standard Google account: hydrate immediately from cached workspace list if present
+    const cachedList = loadCachedWorkspaceList(user.uid);
+    const isPartner = emailLower === 'storekarsn@gmail.com';
+    if (lockedSiteId && (isPartner || loadBootMetaSync(lockedSiteId))) {
+      setLockedSiteDenied(false);
+      setSelectedWsId((prev) => prev || lockedSiteId);
+    }
+    if (cachedList && cachedList.length > 0) {
+      setWorkspaces(cachedList);
+      if (lockedSiteId) {
+        const match = cachedList.find((w) => w.id === lockedSiteId);
+        if (match) {
+          setLockedSiteDenied(false);
+          setSelectedWsId((prev) => prev || match.id);
+        }
+      } else if (cachedList.length === 1 && !selectedWsIdRef.current && !isPartner) {
+        setSelectedWsId(cachedList[0].id);
+      }
+    } else if (!lockedSiteId || !isPartner) {
+      setWsLoading(true);
+    }
+
+    try {
+      const list = await listAccessibleWorkspaces(user.uid, user.email || '');
+      setWorkspaces(list);
+      if (lockedSiteId) {
+        const match = list.find((w) => w.id === lockedSiteId);
+        if (match) {
+          setLockedSiteDenied(false);
+          setSelectedWsId(match.id);
+        } else {
+          setLockedSiteDenied(true);
+          setSelectedWsId(null);
+        }
+      } else if (list.length === 1 && !selectedWsIdRef.current && !isPartner) {
+        setSelectedWsId(list[0].id);
+      }
+    } catch (err) {
+      if (!cachedList || cachedList.length === 0) {
+        setAuthError(err instanceof Error ? err.message : 'Failed to load sites & outlets.');
+      }
+    } finally {
+      setWsLoading(false);
+    }
+  }, [lockedSiteId]);
+
+  useEffect(() => {
+    if (firebaseUser) {
+      void refreshWorkspaces(firebaseUser);
+    }
+  }, [firebaseUser, refreshWorkspaces]);
+
+  const hydrateOperatorFromStorage = useCallback(
+    (wsId: string, staffUsers: StaffUserDoc[]) => {
+      try {
+        const rawSess =
+          sessionStorage.getItem(`sp_operator_${wsId}`) ||
+          localStorage.getItem(`sp_operator_persist_${wsId}`);
+        if (!rawSess) return false;
+        const parsed = JSON.parse(rawSess) as StaffSession;
+        const stillActive =
+          staffUsers.length === 0 ||
+          staffUsers.some((u) => u.active && normKey(u.username) === normKey(parsed.username));
+        if (stillActive) {
+          setOperatorSession((prev) => prev || parsed);
+          return true;
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return false;
+    },
+    []
+  );
+
+  const reloadWorkspaceData = useCallback(async () => {
+    if (!selectedWsId || !firebaseUser) return;
+    const targetWsId = selectedWsId;
+    const isDirectStaff = (firebaseUser.email || '')
+      .trim()
+      .toLowerCase()
+      .endsWith(`@${STAFF_AUTH_EMAIL_DOMAIN}`);
+
+    let hasHydratedLocal = false;
+
+    // 1. Synchronous instant boot hydration (<5ms) so Stage 3 Login & legacy cache appear immediately
+    if (hydratedWsRef.current !== targetWsId) {
+      hydratedWsRef.current = targetWsId;
+      const bootMeta = loadBootMetaSync(targetWsId);
+      if (bootMeta) {
+        setBootHeader(bootMeta);
+        if (!isDirectStaff) {
+          hydrateOperatorFromStorage(targetWsId, bootMeta.staffUsers);
+        }
+      }
+      const syncCached = loadLocalWorkspaceBackup(targetWsId);
+      if (syncCached && syncCached.workspace?.workspaceId === targetWsId) {
+        hasHydratedLocal = true;
+        setWsData((prev) => (prev && prev.workspace.workspaceId === targetWsId ? prev : syncCached));
+        if (!isDirectStaff) {
+          hydrateOperatorFromStorage(targetWsId, syncCached.staffUsers);
+        }
+      }
+    }
+
+    setLoadingData(true);
+    setSlowLoadingHint(false);
+    setSyncError('');
+
+    // 2. Fast async IndexedDB + Firestore cache hydration (<150ms) so large outlets never block on network
+    if (!hasHydratedLocal && selectedWsIdRef.current === targetWsId) {
+      try {
+        const idbCached =
+          (await loadLocalWorkspaceBackupAsync(targetWsId)) ||
+          (await loadWorkspaceFromFirestoreCacheOnly(targetWsId));
+        if (
+          idbCached &&
+          idbCached.workspace?.workspaceId === targetWsId &&
+          selectedWsIdRef.current === targetWsId
+        ) {
+          hasHydratedLocal = true;
+          setWsData((prev) => (prev && prev.workspace.workspaceId === targetWsId ? prev : idbCached));
+          setBootHeader({ workspace: idbCached.workspace, staffUsers: idbCached.staffUsers });
+          if (!isDirectStaff) {
+            hydrateOperatorFromStorage(targetWsId, idbCached.staffUsers);
+          }
+        }
+      } catch {
+        // ignore cache lookup errors
+      }
+    }
+
+    // 3. On a brand-new device with zero local cache, fetch lightweight boot header (~400ms) first
+    if (!hasHydratedLocal && !isDirectStaff && selectedWsIdRef.current === targetWsId) {
+      void loadWorkspaceBootHeader(targetWsId).then((hdr) => {
+        if (hdr && selectedWsIdRef.current === targetWsId) {
+          setBootHeader(hdr);
+          hydrateOperatorFromStorage(targetWsId, hdr.staffUsers);
+        }
+      });
+    }
+
+    const slowTimer = setTimeout(() => {
+      setSlowLoadingHint(true);
+    }, 3000);
+
+    // 4. Full background Cloud Sync (uses 25s budget on cold devices, 8s when local cache is ready)
+    try {
+      const loaded = await loadWorkspaceData(targetWsId, { hasLocalCache: hasHydratedLocal });
+      if (selectedWsIdRef.current !== targetWsId) return;
+      setWsData(loaded);
+      setBootHeader({ workspace: loaded.workspace, staffUsers: loaded.staffUsers });
+
+      if (isDirectStaff) {
+        const access = await getStaffAccessForUid(targetWsId, firebaseUser.uid);
+        if (!access || !access.active) {
+          setAuthError('This staff login has been disabled by the Outlet Admin.');
+          await signOut(auth);
+          setSelectedWsId(null);
+          setWsData(null);
+          setBootHeader(null);
+          setOperatorSession(null);
+          return;
+        }
+        const forcedDepts =
+          access.assignedDepartments && access.assignedDepartments.length > 0
+            ? access.assignedDepartments
+            : access.department
+            ? [access.department]
+            : [];
+        const forcedSess: StaffSession = {
+          username: access.username,
+          role: access.role,
+          department: access.department || forcedDepts[0] || '',
+          assignedDepartments: forcedDepts,
+          location: access.location || loaded.workspace.restaurantName,
+          allowedTabs: access.allowedTabs || [],
+        };
+        setOperatorSession(forcedSess);
+        try {
+          sessionStorage.setItem(`sp_operator_${targetWsId}`, JSON.stringify(forcedSess));
+          localStorage.setItem(`sp_operator_persist_${targetWsId}`, JSON.stringify(forcedSess));
+          localStorage.setItem('sp_workspace_id', targetWsId);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      try {
+        localStorage.setItem('sp_workspace_id', targetWsId);
+        const rawSess =
+          sessionStorage.getItem(`sp_operator_${targetWsId}`) ||
+          localStorage.getItem(`sp_operator_persist_${targetWsId}`);
+        if (rawSess) {
+          const parsed = JSON.parse(rawSess) as StaffSession;
+          const stillActive =
+            loaded.staffUsers.length === 0 ||
+            loaded.staffUsers.some(
+              (u) => u.active && normKey(u.username) === normKey(parsed.username)
+            );
+          if (stillActive) {
+            setOperatorSession(parsed);
+            sessionStorage.setItem(`sp_operator_${targetWsId}`, rawSess);
+            localStorage.setItem(`sp_operator_persist_${targetWsId}`, rawSess);
+          } else {
+            sessionStorage.removeItem(`sp_operator_${targetWsId}`);
+            localStorage.removeItem(`sp_operator_persist_${targetWsId}`);
+            setOperatorSession(null);
+          }
+        } else {
+          setOperatorSession(null);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to sync workspace.';
+      if (!hasHydratedLocal) {
+        setSyncError(msg);
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        notify('info', 'Offline Mode — working from local device cache.');
+      } else {
+        notify(
+          'error',
+          hasHydratedLocal ? 'Cloud sync delayed on slow WiFi — showing local data.' : msg
+        );
+      }
+    } finally {
+      clearTimeout(slowTimer);
+      setLoadingData(false);
+      setSlowLoadingHint(false);
+    }
+  }, [selectedWsId, firebaseUser, notify, hydrateOperatorFromStorage]);
+
+  useEffect(() => {
+    if (selectedWsId && firebaseUser) {
+      void reloadWorkspaceData();
+    }
+  }, [selectedWsId, firebaseUser, reloadWorkspaceData]);
+
+  // Automatically sync pending offline Firestore queue ONLY on genuine offline -> online transitions
+  useEffect(() => {
+    if (!selectedWsId || !firebaseUser) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const handleOffline = () => {
+      wasOfflineRef.current = true;
+    };
+    const handleBackOnline = () => {
+      if (!wasOfflineRef.current) return;
+      wasOfflineRef.current = false;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void reloadWorkspaceData().then(() => {
+          notify('success', 'Internet restored — offline entries synced to Cloud.');
+        });
+      }, 1500);
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleBackOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleBackOnline);
+      if (timer) clearTimeout(timer);
+    };
+  }, [selectedWsId, firebaseUser, reloadWorkspaceData, notify]);
+
+  const staffSession: StaffSession = useMemo(
+    () =>
+      operatorSession || {
+        username: 'ADMIN',
+        role: 'ADMIN',
+        location: 'Main Store',
+        allowedTabs: [],
+      },
+    [operatorSession]
+  );
+
+  const allowedTabs = useMemo(() => resolveAllowedTabs(staffSession), [staffSession]);
+  const lastDeptLandedUserRef = useRef<string>('');
+
+  useEffect(() => {
+    if (operatorSession && DEPARTMENT_LANDING_ROLES.includes(operatorSession.role)) {
+      const deptsKey = (operatorSession.assignedDepartments || []).join('|');
+      const marker = `${operatorSession.username}:${operatorSession.role}:${deptsKey}`;
+      if (lastDeptLandedUserRef.current !== marker) {
+        lastDeptLandedUserRef.current = marker;
+        if (resolveAllowedTabs(operatorSession).has('stock_requisition')) {
+          setActiveTab('stock_requisition');
+        }
+      }
+    } else if (!operatorSession) {
+      lastDeptLandedUserRef.current = '';
+    }
+  }, [operatorSession]);
+
+  useEffect(() => {
+    if (!allowedTabs.has(activeTab)) {
+      const first = ALL_TAB_LABELS.find((t) => allowedTabs.has(t.key))?.key || 'dashboard';
+      setActiveTab(first);
+    }
+  }, [allowedTabs, activeTab]);
+
+  const handleNavigateTab = useCallback(
+    (tab: TabKey) => {
+      if (!allowedTabs.has(tab)) {
+        notify('info', 'This module is not assigned to your user access.');
+        return;
+      }
+      setActiveTab(tab);
+    },
+    [allowedTabs, notify]
+  );
+
+  const requireAdminApproval = useCallback(
+    (action: string, detail?: string): Promise<boolean> => {
+      if (staffSession.role === 'ADMIN') return Promise.resolve(true);
+      if (!wsData) return Promise.resolve(false);
+      return new Promise((resolve) => {
+        setApprovalReq({
+          action,
+          detail,
+          resolve: async (approvedBy) => {
+            if (approvedBy) {
+              try {
+                await saveSubdoc(wsData.workspace.workspaceId, 'auditLogs', generateId('appr'), {
+                  kind: 'APPROVAL',
+                  dt: nowDateTimeStr(),
+                  user: staffSession.username,
+                  approvedBy,
+                  action,
+                  detail: detail || '',
+                  result: 'APPROVED',
+                });
+              } catch {
+                // ignore audit write failure
+              }
+              resolve(true);
+            } else {
+              resolve(false);
+            }
+          },
+        });
+      });
+    },
+    [staffSession, wsData]
+  );
+
+  const handleGoogleSignIn = async (pendingCreate?: {
+    name: string;
+    mode: WorkspaceMode;
+    adminUser: string;
+    adminPass: string;
+  }) => {
+    setAuthError('');
+    try {
+      const prevUid = firebaseUser?.uid;
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (cred.user && prevUid && cred.user.uid !== prevUid) {
+        setSelectedWsId(null);
+        setWsData(null);
+        setOperatorSession(null);
+      }
+      if (pendingCreate && cred.user && cred.user.email) {
+        const wsId = `ws_${Date.now()}_${cred.user.uid.slice(0, 6)}`;
+        const created = await ensureWorkspace(
+          wsId,
+          pendingCreate.name,
+          pendingCreate.mode,
+          cred.user.uid,
+          cred.user.email,
+          pendingCreate.adminUser,
+          pendingCreate.adminPass,
+          []
+        );
+        setWorkspaces((prev) =>
+          prev.some((w) => w.id === created.id) ? prev : [...prev, created]
+        );
+        setOperatorSession(null);
+        setSelectedWsId(created.id);
+      }
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'Google sign-in popup was blocked by this browser. Please allow popups in the address bar and click Sign In again.'
+        );
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Add "${window.location.hostname}" to Firebase Console -> Authentication -> Settings -> Authorized domains for Google Sign-In.`
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('Network error while connecting to Google Sign-In. Check internet and retry.');
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Cloud login failed.');
+      }
+    }
+  };
+
+  const handleDirectStaffSignIn = async (
+    siteId: string,
+    staffUsername: string,
+    staffPassword: string
+  ): Promise<string | null> => {
+    setAuthError('');
+    try {
+      const staffEmail = await toStaffAuthEmail(siteId, staffUsername);
+      const staffSecret = await deriveStaffAuthSecret(siteId, staffUsername, staffPassword);
+      try {
+        localStorage.setItem('sp_workspace_id', siteId);
+      } catch {
+        // ignore
+      }
+      const cred = await signInWithEmailAndPassword(auth, staffEmail, staffSecret);
+      const access = await getStaffAccessForUid(siteId, cred.user.uid);
+      if (!access || !access.active) {
+        await signOut(auth);
+        return 'This staff login is disabled or not active. Contact your Outlet Admin.';
+      }
+      try {
+        await saveSubdoc(
+          siteId,
+          'staffUsers',
+          access.staffDocId,
+          { lastLogin: nowDateTimeStr() },
+          true
+        );
+        await saveSubdoc(siteId, 'auditLogs', generateId('login'), {
+          kind: 'LOGIN',
+          dt: nowDateTimeStr(),
+          user: access.username,
+          location: access.location || siteId,
+          device: 'Direct Outlet Link (No Gmail)',
+          result: 'OK',
+        });
+      } catch {
+        // non-critical log failure
+      }
+      return null;
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+        return 'Direct Username/Password login is not enabled yet in Firebase Console (Authentication -> Sign-in method -> Email/Password -> Enable).';
+      }
+      if (
+        code === 'auth/user-not-found' ||
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password'
+      ) {
+        return 'Invalid Username or Password — or Direct Login is not activated yet for this user (Admin: open Users & Access -> Edit user -> enter password -> Update Operator once).';
+      }
+      return err instanceof Error ? err.message : 'Staff login failed.';
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    if (selectedWsId) {
+      try {
+        sessionStorage.removeItem(`sp_operator_${selectedWsId}`);
+        localStorage.removeItem(`sp_operator_persist_${selectedWsId}`);
+      } catch {
+        // ignore
+      }
+    }
+    await signOut(auth);
+    hydratedWsRef.current = null;
+    setSelectedWsId(null);
+    setWsData(null);
+    setBootHeader(null);
+    setOperatorSession(null);
+    try {
+      localStorage.removeItem('sp_workspace_id');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleOperatorLogout = () => {
+    const isDirectStaff = (firebaseUser?.email || '')
+      .trim()
+      .toLowerCase()
+      .endsWith(`@${STAFF_AUTH_EMAIL_DOMAIN}`);
+    if (isDirectStaff) {
+      void handleGoogleSignOut();
+      return;
+    }
+    if (selectedWsId) {
+      try {
+        sessionStorage.removeItem(`sp_operator_${selectedWsId}`);
+        localStorage.removeItem(`sp_operator_persist_${selectedWsId}`);
+      } catch {
+        // ignore
+      }
+    }
+    setOperatorSession(null);
+    setPendingRequisitionForIssue(null);
+  };
+
+  const handleOperatorLogin = async (sess: StaffSession, matchedUserId?: string) => {
+    const targetWsId =
+      wsData?.workspace.workspaceId || bootHeader?.workspace.workspaceId || selectedWsId;
+    if (!targetWsId) return;
+    setOperatorSession(sess);
+    setPendingRequisitionForIssue(null);
+    if (
+      DEPARTMENT_LANDING_ROLES.includes(sess.role) &&
+      resolveAllowedTabs(sess).has('stock_requisition')
+    ) {
+      setActiveTab('stock_requisition');
+    }
+    try {
+      sessionStorage.setItem(`sp_operator_${targetWsId}`, JSON.stringify(sess));
+      localStorage.setItem(`sp_operator_persist_${targetWsId}`, JSON.stringify(sess));
+    } catch {
+      // ignore
+    }
+    if (matchedUserId) {
+      void saveSubdoc(
+        targetWsId,
+        'staffUsers',
+        matchedUserId,
+        { lastLogin: nowDateTimeStr() },
+        true
+      ).catch(() => {});
+    }
+    void saveSubdoc(targetWsId, 'auditLogs', generateId('login'), {
+      kind: 'LOGIN',
+      dt: nowDateTimeStr(),
+      user: sess.username,
+      location: sess.location,
+      device: 'Web Browser (Online)',
+      result: 'OK',
+    }).catch(() => {});
+  };
+
+  const handleCreateWorkspace = async (
+    name: string,
+    mode: WorkspaceMode,
+    adminUser: string,
+    adminPass: string,
+    clientEmails: string[]
+  ) => {
+    if (!firebaseUser || !firebaseUser.email) return;
+    const wsId = `ws_${Date.now()}_${firebaseUser.uid.slice(0, 6)}`;
+    const created = await ensureWorkspace(
+      wsId,
+      name,
+      mode,
+      firebaseUser.uid,
+      firebaseUser.email,
+      adminUser,
+      adminPass,
+      clientEmails
+    );
+    setWorkspaces((prev) => [...prev, created]);
+    setOperatorSession(null);
+    setSelectedWsId(created.id);
+  };
+
+  const handleRenameWorkspace = async (wsId: string, newName: string) => {
+    await updateWorkspaceMeta(wsId, { restaurantName: newName });
+    setWorkspaces((prev) =>
+      prev.map((w) => (w.id === wsId ? { ...w, restaurantName: newName } : w))
+    );
+  };
+
+  const handleUpdateWorkspaceEmails = async (wsId: string, allowedEmails: string[]) => {
+    await updateWorkspaceMeta(wsId, { allowedEmails });
+    setWorkspaces((prev) =>
+      prev.map((w) => (w.id === wsId ? { ...w, allowedEmails } : w))
+    );
+  };
+
+  const effectiveWorkspace = wsData?.workspace || bootHeader?.workspace || null;
+  const effectiveStaffUsers = wsData ? wsData.staffUsers : bootHeader?.staffUsers ?? null;
+
+  if (!firebaseUser || !selectedWsId || !wsData || !operatorSession) {
+    if (
+      firebaseUser &&
+      selectedWsId &&
+      !wsData &&
+      (loadingData || syncError) &&
+      (operatorSession !== null || !effectiveWorkspace || effectiveStaffUsers === null)
+    ) {
+      return (
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+          <div className="max-w-sm w-full bg-white border border-slate-200 rounded-xl p-6 text-center shadow-sm space-y-3">
+            {loadingData ? (
+              <div className="w-8 h-8 border-2 border-teal-700 border-t-transparent rounded-full animate-spin mx-auto" />
+            ) : null}
+            <div className="text-sm font-semibold text-slate-800">
+              {syncError ? 'Could not load outlet database' : 'Loading outlet database...'}
+            </div>
+            <p className="text-xs text-slate-500">
+              {syncError
+                ? 'Please check internet connection on this system and retry.'
+                : 'Downloading outlet records & preparing local offline store.'}
+            </p>
+            {syncError || slowLoadingHint ? (
+              <div className="pt-2 space-y-2.5">
+                {syncError ? (
+                  <p className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded-md px-2.5 py-1.5 break-words">
+                    {syncError}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                    First-time sync on a new computer may take a few seconds.
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void reloadWorkspaceData()}
+                    className="px-3 py-1.5 rounded-md bg-teal-700 text-white text-xs font-medium hover:bg-teal-800 cursor-pointer"
+                  >
+                    Retry Sync
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearLockedSiteUrl();
+                      hydratedWsRef.current = null;
+                      setSelectedWsId(null);
+                      setWsData(null);
+                      setBootHeader(null);
+                      setOperatorSession(null);
+                      setSyncError('');
+                      setLoadingData(false);
+                      try {
+                        localStorage.removeItem('sp_workspace_id');
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                  >
+                    All Outlets
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleGoogleSignOut()}
+                    className="px-3 py-1.5 rounded-md border border-slate-300 bg-white text-slate-600 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                  >
+                    Sign Out
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      );
+    }
+    return (
+      <>
+        <OfflineIndicator />
+        <AuthGate
+          firebaseUser={firebaseUser}
+          authLoading={authLoading}
+          workspaces={workspaces}
+          wsLoading={wsLoading}
+          selectedWorkspace={effectiveWorkspace}
+          staffUsers={effectiveStaffUsers}
+          onGoogleSignIn={handleGoogleSignIn}
+          onDirectStaffSignIn={handleDirectStaffSignIn}
+          onGoogleSignOut={handleGoogleSignOut}
+          onSelectWorkspace={(id) => {
+            setOperatorSession(null);
+            setBootHeader(null);
+            setSelectedWsId(id);
+          }}
+          onBackToWorkspaces={() => {
+            clearLockedSiteUrl();
+            if (selectedWsId) {
+              try {
+                localStorage.removeItem(`sp_operator_persist_${selectedWsId}`);
+              } catch {
+                // ignore
+              }
+            }
+            hydratedWsRef.current = null;
+            setSelectedWsId(null);
+            setWsData(null);
+            setBootHeader(null);
+            setOperatorSession(null);
+            try {
+              localStorage.removeItem('sp_workspace_id');
+            } catch {
+              // ignore
+            }
+          }}
+          onCreateWorkspace={handleCreateWorkspace}
+          onRenameWorkspace={handleRenameWorkspace}
+          onUpdateWorkspaceEmails={handleUpdateWorkspaceEmails}
+          onOperatorLogin={handleOperatorLogin}
+          authError={authError}
+          lockedSiteId={lockedSiteId}
+          lockedSiteDenied={lockedSiteDenied}
+          onClearLockedSite={clearLockedSiteUrl}
+        />
+      </>
+    );
+  }
+
+  const isDirectStaffAccount = (firebaseUser.email || '')
+    .trim()
+    .toLowerCase()
+    .endsWith(`@${STAFF_AUTH_EMAIL_DOMAIN}`);
+  const isPartnerAccount =
+    (firebaseUser.email || '').trim().toLowerCase() === 'storekarsn@gmail.com';
+  const canSwitchWorkspace =
+    !isDirectStaffAccount && (!lockedSiteId || isPartnerAccount || workspaces.length > 1);
+
+  return (
+    <>
+      <OfflineIndicator />
+      <ToastStack
+        toasts={toasts}
+        onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))}
+      />
+
+      <AdminApprovalModal
+        request={approvalReq}
+        staffUsers={wsData.staffUsers}
+        currentUser={staffSession.username}
+        onClose={() => setApprovalReq(null)}
+      />
+
+      <StaffSwitchModal
+        open={staffSwitchOpen}
+        staffUsers={wsData.staffUsers}
+        onSwitch={async (newSess) => {
+          setOperatorSession(newSess);
+          try {
+            sessionStorage.setItem(
+              `sp_operator_${wsData.workspace.workspaceId}`,
+              JSON.stringify(newSess)
+            );
+          } catch {
+            // ignore
+          }
+          notify('success', `Switched operator to ${newSess.username} (${newSess.role}).`);
+          try {
+            await saveSubdoc(wsData.workspace.workspaceId, 'auditLogs', generateId('login'), {
+              kind: 'LOGIN',
+              dt: nowDateTimeStr(),
+              user: newSess.username,
+              location: newSess.location,
+              device: 'Web Browser (Online)',
+              result: 'OK',
+            });
+          } catch {
+            // ignore
+          }
+        }}
+        onClose={() => setStaffSwitchOpen(false)}
+      />
+
+      <SidebarLayout
+        workspace={wsData.workspace}
+        activeTab={activeTab}
+        allowedTabs={allowedTabs}
+        staffSession={staffSession}
+        userEmail={isDirectStaffAccount ? 'Direct Outlet Login' : firebaseUser.email || ''}
+        refreshing={loadingData}
+        canSwitchWorkspace={canSwitchWorkspace}
+        canSwitchStaff={!isDirectStaffAccount}
+        onSelectTab={setActiveTab}
+        onRefresh={() => void reloadWorkspaceData()}
+        onSwitchWorkspace={() => {
+          clearLockedSiteUrl();
+          hydratedWsRef.current = null;
+          setSelectedWsId(null);
+          setWsData(null);
+          setOperatorSession(null);
+          try {
+            localStorage.removeItem('sp_workspace_id');
+          } catch {
+            // ignore
+          }
+        }}
+        onOpenStaffSwitch={() => setStaffSwitchOpen(true)}
+        onSignOut={handleOperatorLogout}
+      >
+        {activeTab === 'dashboard' ? (
+          <DashboardView
+            data={wsData}
+            onNavigate={handleNavigateTab}
+            notify={notify}
+            onReload={reloadWorkspaceData}
+          />
+        ) : (
+          <Suspense
+            fallback={
+              <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+                Loading module...
+              </div>
+            }
+          >
+            {activeTab === 'current_stock' ? (
+              <CurrentStockView
+                data={wsData}
+                requireAdminApproval={requireAdminApproval}
+                notify={notify}
+                onReload={reloadWorkspaceData}
+              />
+            ) : activeTab.startsWith('masters_') ? (
+              <MastersView
+                activeTab={activeTab}
+                data={wsData}
+                requireAdminApproval={requireAdminApproval}
+                notify={notify}
+                onReload={reloadWorkspaceData}
+              />
+            ) : activeTab === 'purchase_orders' || activeTab === 'purchase_entry' ? (
+              <PurchaseView
+                activeTab={activeTab}
+                data={wsData}
+                isAdmin={staffSession.role === 'ADMIN'}
+                currentUser={staffSession.username}
+                requireAdminApproval={requireAdminApproval}
+                notify={notify}
+                onReload={reloadWorkspaceData}
+              />
+            ) : activeTab === 'stock_requisition' ? (
+              <StockRequisitionView
+                data={wsData}
+                staffSession={staffSession}
+                canViewStoreStock={allowedTabs.has('current_stock')}
+                requireAdminApproval={requireAdminApproval}
+                notify={notify}
+                onReload={reloadWorkspaceData}
+                onIssueRequisition={(req) => {
+                  setPendingRequisitionForIssue(req);
+                  setActiveTab('stock_out');
+                }}
+              />
+            ) : activeTab === 'stock_out' ? (
+              <DispatchView
+                data={wsData}
+                currentUser={staffSession.username}
+                pendingRequisition={pendingRequisitionForIssue}
+                onClearPendingRequisition={() => setPendingRequisitionForIssue(null)}
+                requireAdminApproval={requireAdminApproval}
+                notify={notify}
+                onReload={reloadWorkspaceData}
+              />
+            ) : activeTab === 'pos_billing' ? (
+              <PosBillingView
+                data={wsData}
+                currentUser={staffSession.username}
+                requireAdminApproval={requireAdminApproval}
+                onNavigate={setActiveTab}
+                notify={notify}
+                onReload={reloadWorkspaceData}
+              />
+            ) : activeTab === 'party_costing' ? (
+              <PartyCostingView
+                data={wsData}
+                currentUser={staffSession.username}
+                requireAdminApproval={requireAdminApproval}
+                onNavigate={setActiveTab}
+                notify={notify}
+                onReload={reloadWorkspaceData}
+              />
+            ) : activeTab === 'opening_stock' ||
+              activeTab === 'wastage' ||
+              activeTab === 'vendor_payments' ||
+              activeTab === 'expenses' ? (
+              <OpeningWastageExpensesView
+                activeTab={activeTab}
+                data={wsData}
+                requireAdminApproval={requireAdminApproval}
+                notify={notify}
+                onReload={reloadWorkspaceData}
+              />
+            ) : activeTab === 'financials' ? (
+              <FinancialStatementsView
+                data={wsData}
+                onNavigate={setActiveTab}
+                notify={notify}
+              />
+            ) : activeTab === 'reports' ? (
+              <ReportsView data={wsData} staffSession={staffSession} />
+            ) : (
+              <DataSyncUsersView
+                activeTab={activeTab}
+                data={wsData}
+                notify={notify}
+                onReload={reloadWorkspaceData}
+              />
+            )}
+          </Suspense>
+        )}
+      </SidebarLayout>
+    </>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <InventoryAppInner />
+    </ErrorBoundary>
+  );
+}
