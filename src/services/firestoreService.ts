@@ -101,11 +101,27 @@ export function clampStr(val: unknown, maxLen: number): string {
 
 const OFFLINE_WRITE_TIMEOUT_MS = 3500;
 const OFFLINE_IMMEDIATE_WAIT_MS = 220;
-const WARM_DOC_TIMEOUT_MS = 10000;
-const COLD_DOC_TIMEOUT_MS = 18000;
-const WARM_READ_TIMEOUT_MS = 15000;
-const COLD_READ_TIMEOUT_MS = 25000;
-const CACHE_READ_TIMEOUT_MS = 2500;
+const WARM_DOC_TIMEOUT_MS = 12000;
+const COLD_DOC_TIMEOUT_MS = 20000;
+const WARM_READ_TIMEOUT_MS = 20000;
+const COLD_READ_TIMEOUT_MS = 30000;
+const CACHE_READ_TIMEOUT_MS = 8000;
+
+async function runWithConcurrency<T>(
+  tasks: (() => Promise<T>)[],
+  concurrency = 5
+): Promise<T[]> {
+  const results = new Array<T>(tasks.length);
+  let nextIdx = 0;
+  const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
+    while (nextIdx < tasks.length) {
+      const idx = nextIdx++;
+      results[idx] = await tasks[idx]();
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
 
 function isOfflineError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
@@ -193,20 +209,24 @@ async function getDocsOfflineAware(
     try {
       return await withTimeout(getDocsFromCache(q), CACHE_READ_TIMEOUT_MS, 'cache list read');
     } catch {
-      return await withTimeout(getDocs(q), 3000, 'offline list read');
+      return await withTimeout(getDocs(q), 4000, 'offline list read');
     }
   }
   try {
     return await withTimeout(getDocs(q), timeoutMs, 'network list read');
   } catch (err) {
     if (isOfflineError(err)) {
-      const cachedSnap = await withTimeout(
-        getDocsFromCache(q),
-        CACHE_READ_TIMEOUT_MS,
-        'cache list fallback'
-      );
-      if (allowEmptyCache || !cachedSnap.empty) {
-        return cachedSnap;
+      try {
+        const cachedSnap = await withTimeout(
+          getDocsFromCache(q),
+          CACHE_READ_TIMEOUT_MS,
+          'cache list fallback'
+        );
+        if (allowEmptyCache || !cachedSnap.empty) {
+          return cachedSnap;
+        }
+      } catch {
+        // Fall through to throw original offline/timeout error
       }
     }
     throw err;
@@ -409,7 +429,12 @@ export async function updateWorkspaceMeta(
 async function fetchSubcollection<T>(
   workspaceId: string,
   sub: SubcollectionName,
-  opts: { timeoutMs?: number; allowEmptyCacheFallback?: boolean; optional?: boolean } = {}
+  opts: {
+    timeoutMs?: number;
+    allowEmptyCacheFallback?: boolean;
+    optional?: boolean;
+    hasBackup?: boolean;
+  } = {}
 ): Promise<T[]> {
   const path = `workspaces/${workspaceId}/${sub}`;
   const maxDocs = sub === 'auditLogs' ? 200 : 3500;
@@ -424,6 +449,9 @@ async function fetchSubcollection<T>(
   } catch (error) {
     if (sub === 'auditLogs' || opts.optional) {
       return [];
+    }
+    if (opts.hasBackup && isOfflineError(error)) {
+      throw error;
     }
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -440,7 +468,7 @@ async function fetchSubcollectionCacheOnly<T>(
       where('workspaceId', '==', workspaceId),
       limit(maxDocs)
     );
-    const snap = await withTimeout(getDocsFromCache(q), 2200, `cache ${sub}`);
+    const snap = await withTimeout(getDocsFromCache(q), 4500, `cache ${sub}`);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as DocumentData) }) as T);
   } catch {
     return [];
@@ -550,8 +578,12 @@ export async function loadWorkspaceBootHeader(
 ): Promise<{ workspace: WorkspaceDoc; staffUsers: StaffUserDoc[] } | null> {
   try {
     const [wsSnap, staffUsers] = await Promise.all([
-      getDocOfflineAware(doc(db, 'workspaces', workspaceId)),
-      fetchSubcollection<StaffUserDoc>(workspaceId, 'staffUsers'),
+      getDocOfflineAware(doc(db, 'workspaces', workspaceId), WARM_DOC_TIMEOUT_MS),
+      fetchSubcollection<StaffUserDoc>(workspaceId, 'staffUsers', {
+        timeoutMs: WARM_DOC_TIMEOUT_MS,
+        allowEmptyCacheFallback: true,
+        hasBackup: true,
+      }),
     ]);
     if (!wsSnap.exists()) return null;
     const workspace = { id: wsSnap.id, ...(wsSnap.data() as Omit<WorkspaceDoc, 'id'>) };
@@ -576,6 +608,7 @@ export async function loadWorkspaceData(
   const listOpts = {
     timeoutMs: isWarm ? WARM_READ_TIMEOUT_MS : COLD_READ_TIMEOUT_MS,
     allowEmptyCacheFallback: isWarm,
+    hasBackup: isWarm,
   };
 
   const task = (async (): Promise<WorkspaceData> => {
@@ -617,30 +650,56 @@ export async function loadWorkspaceData(
         partyEvents,
         posBills,
         stockRequisitions,
-      ] = await Promise.all([
-        fetchSubcollection<DepartmentDoc>(workspaceId, 'departments', listOpts),
-        fetchSubcollection<CategoryDoc>(workspaceId, 'categories', listOpts),
-        fetchSubcollection<SupplierDoc>(workspaceId, 'suppliers', listOpts),
-        fetchSubcollection<ItemDoc>(workspaceId, 'items', listOpts),
-        fetchSubcollection<ItemVendorDoc>(workspaceId, 'itemVendors', { ...listOpts, optional: true }),
-        fetchSubcollection<VendorContractDoc>(workspaceId, 'vendorContracts', { ...listOpts, optional: true }),
-        fetchSubcollection<RecipeDoc>(workspaceId, 'recipes', { ...listOpts, optional: true }),
-        fetchSubcollection<PurchaseOrderDoc>(workspaceId, 'purchaseOrders', { ...listOpts, optional: true }),
-        fetchSubcollection<PurchaseDoc>(workspaceId, 'purchases', listOpts),
-        fetchSubcollection<PurchaseChargeDoc>(workspaceId, 'purchaseCharges', { ...listOpts, optional: true }),
-        fetchSubcollection<IssueDoc>(workspaceId, 'issues', listOpts),
-        fetchSubcollection<DispatchDoc>(workspaceId, 'dispatches', { ...listOpts, optional: true }),
-        fetchSubcollection<OpeningStockDoc>(workspaceId, 'openingStock', listOpts),
-        fetchSubcollection<StockBaselineDoc>(workspaceId, 'stockBaselines', { ...listOpts, optional: true }),
-        fetchSubcollection<WastageDoc>(workspaceId, 'wastage', listOpts),
-        fetchSubcollection<VendorTransactionDoc>(workspaceId, 'vendorTransactions', listOpts),
-        fetchSubcollection<ExpenseDoc>(workspaceId, 'expenses', listOpts),
-        fetchSubcollection<StaffUserDoc>(workspaceId, 'staffUsers', listOpts),
-        fetchSubcollection<AuditLogDoc>(workspaceId, 'auditLogs', { ...listOpts, optional: true }),
-        fetchSubcollection<PartyEventDoc>(workspaceId, 'partyEvents', { ...listOpts, optional: true }),
-        fetchSubcollection<PosBillDoc>(workspaceId, 'posBills', { ...listOpts, optional: true }),
-        fetchSubcollection<StockRequisitionDoc>(workspaceId, 'stockRequisitions', { ...listOpts, optional: true }),
-      ]);
+      ] = (await runWithConcurrency<unknown[]>(
+        [
+          () => fetchSubcollection<DepartmentDoc>(workspaceId, 'departments', listOpts),
+          () => fetchSubcollection<CategoryDoc>(workspaceId, 'categories', listOpts),
+          () => fetchSubcollection<SupplierDoc>(workspaceId, 'suppliers', listOpts),
+          () => fetchSubcollection<ItemDoc>(workspaceId, 'items', listOpts),
+          () => fetchSubcollection<ItemVendorDoc>(workspaceId, 'itemVendors', { ...listOpts, optional: true }),
+          () => fetchSubcollection<VendorContractDoc>(workspaceId, 'vendorContracts', { ...listOpts, optional: true }),
+          () => fetchSubcollection<RecipeDoc>(workspaceId, 'recipes', { ...listOpts, optional: true }),
+          () => fetchSubcollection<PurchaseOrderDoc>(workspaceId, 'purchaseOrders', { ...listOpts, optional: true }),
+          () => fetchSubcollection<PurchaseDoc>(workspaceId, 'purchases', listOpts),
+          () => fetchSubcollection<PurchaseChargeDoc>(workspaceId, 'purchaseCharges', { ...listOpts, optional: true }),
+          () => fetchSubcollection<IssueDoc>(workspaceId, 'issues', listOpts),
+          () => fetchSubcollection<DispatchDoc>(workspaceId, 'dispatches', { ...listOpts, optional: true }),
+          () => fetchSubcollection<OpeningStockDoc>(workspaceId, 'openingStock', listOpts),
+          () => fetchSubcollection<StockBaselineDoc>(workspaceId, 'stockBaselines', { ...listOpts, optional: true }),
+          () => fetchSubcollection<WastageDoc>(workspaceId, 'wastage', listOpts),
+          () => fetchSubcollection<VendorTransactionDoc>(workspaceId, 'vendorTransactions', listOpts),
+          () => fetchSubcollection<ExpenseDoc>(workspaceId, 'expenses', listOpts),
+          () => fetchSubcollection<StaffUserDoc>(workspaceId, 'staffUsers', listOpts),
+          () => fetchSubcollection<AuditLogDoc>(workspaceId, 'auditLogs', { ...listOpts, optional: true }),
+          () => fetchSubcollection<PartyEventDoc>(workspaceId, 'partyEvents', { ...listOpts, optional: true }),
+          () => fetchSubcollection<PosBillDoc>(workspaceId, 'posBills', { ...listOpts, optional: true }),
+          () => fetchSubcollection<StockRequisitionDoc>(workspaceId, 'stockRequisitions', { ...listOpts, optional: true }),
+        ],
+        6
+      )) as unknown as [
+        DepartmentDoc[],
+        CategoryDoc[],
+        SupplierDoc[],
+        ItemDoc[],
+        ItemVendorDoc[],
+        VendorContractDoc[],
+        RecipeDoc[],
+        PurchaseOrderDoc[],
+        PurchaseDoc[],
+        PurchaseChargeDoc[],
+        IssueDoc[],
+        DispatchDoc[],
+        OpeningStockDoc[],
+        StockBaselineDoc[],
+        WastageDoc[],
+        VendorTransactionDoc[],
+        ExpenseDoc[],
+        StaffUserDoc[],
+        AuditLogDoc[],
+        PartyEventDoc[],
+        PosBillDoc[],
+        StockRequisitionDoc[],
+      ];
 
       const result: WorkspaceData = {
         workspace,
