@@ -689,9 +689,11 @@ export function StockRequisitionView({
                         {formatQty(selectedStock.closing)} {selectedMaster.uom}
                       </strong>
                     </span>
-                    <span className="text-slate-500 num">
-                      Opening {formatQty(selectedStock.opening)} · Purchase +{formatQty(selectedStock.purchased)} · Issued -{formatQty(selectedStock.issued)}
-                    </span>
+                    {staffSession.role === 'ADMIN' || staffSession.role === 'STORE' ? (
+                      <span className="text-slate-500 num">
+                        Opening {formatQty(selectedStock.opening)} · Purchase +{formatQty(selectedStock.purchased)} · Issued -{formatQty(selectedStock.issued)}
+                      </span>
+                    ) : null}
                   </>
                 ) : null}
               </div>
