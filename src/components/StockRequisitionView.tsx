@@ -773,10 +773,10 @@ export function StockRequisitionView({
               <span className="text-sm font-semibold text-slate-900">
                 Stock Requisitions Register ({filteredRequisitions.length})
               </span>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
                 {!isSingleLockedDept ? (
                   <select
-                    className={`${selectCls} w-44`}
+                    className={`${selectCls} w-full sm:w-44`}
                     value={effectiveDeptFilter}
                     onChange={(e) => setDeptFilter(e.target.value)}
                   >
@@ -790,8 +790,8 @@ export function StockRequisitionView({
                     ))}
                   </select>
                 ) : null}
-                <div className="relative w-60">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <div className="relative w-full sm:w-60">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 sm:top-2.5" />
                   <input
                     type="text"
                     className={`${inputCls} pl-9`}
@@ -803,7 +803,7 @@ export function StockRequisitionView({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-full sm:w-fit overflow-x-auto">
               {STATUS_FILTERS.map((st) => (
                 <button
                   key={st}

@@ -113,7 +113,11 @@ function InventoryAppInner() {
   const [lockedSiteId, setLockedSiteId] = useState<string | null>(() => {
     try {
       const q = new URLSearchParams(window.location.search).get('site')?.trim();
-      return q || null;
+      if (q) {
+        localStorage.setItem('sp_locked_site_id', q);
+        return q;
+      }
+      return localStorage.getItem('sp_locked_site_id') || null;
     } catch {
       return null;
     }
@@ -140,6 +144,7 @@ function InventoryAppInner() {
     setLockedSiteId(null);
     setLockedSiteDenied(false);
     try {
+      localStorage.removeItem('sp_locked_site_id');
       const url = new URL(window.location.href);
       if (url.searchParams.has('site')) {
         url.searchParams.delete('site');
