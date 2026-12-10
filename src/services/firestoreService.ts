@@ -272,6 +272,12 @@ export function loadCachedStaffAccess(workspaceId: string, uid: string): StaffAc
   }
 }
 
+export const PLATFORM_PARTNER_EMAIL = 'nanimahi923@gmail.com';
+
+export function isPlatformPartnerEmail(email?: string | null): boolean {
+  return (email || '').trim().toLowerCase() === PLATFORM_PARTNER_EMAIL;
+}
+
 export async function listAccessibleWorkspaces(uid: string, email: string): Promise<WorkspaceDoc[]> {
   const colRef = collection(db, 'workspaces');
   const results = new Map<string, WorkspaceDoc>();
@@ -279,7 +285,7 @@ export async function listAccessibleWorkspaces(uid: string, email: string): Prom
   const lowerEmail = trimmedEmail.toLowerCase();
   const cacheKey = `sp_ws_list_${uid}`;
   try {
-    if (lowerEmail === 'storekarsn@gmail.com') {
+    if (isPlatformPartnerEmail(lowerEmail)) {
       const qAll = query(colRef, limit(50));
       const sAll = await getDocsOfflineAware(qAll);
       sAll.forEach((d) => results.set(d.id, { id: d.id, ...(d.data() as Omit<WorkspaceDoc, 'id'>) }));

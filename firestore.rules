@@ -47,7 +47,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isEmailVerified() && (
-        tokenEmailLower() == 'storekarsn@gmail.com' ||
+        tokenEmailLower() == 'nanimahi923@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -539,7 +539,8 @@ service cloud.firestore {
         && incoming().ownerUid == request.auth.uid
         && tokenEmail() != ''
         && incoming().ownerEmail.lower() == tokenEmailLower()
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && isAdmin();
       allow update: if isValidId(workspaceId) && isEmailVerified()
         && isValidWorkspace(incoming(), workspaceId)
         && incoming().ownerUid == existing().ownerUid

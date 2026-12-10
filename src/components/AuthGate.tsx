@@ -30,6 +30,7 @@ import type {
   WorkspaceMode,
 } from '../types/inventory';
 import { firebaseProjectId } from '../firebase';
+import { isPlatformPartnerEmail, PLATFORM_PARTNER_EMAIL } from '../services/firestoreService';
 import { verifyPassword } from '../utils/crypto';
 import { normKey } from '../utils/fifo';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -107,14 +108,6 @@ export function AuthGate({
   const [emailModalWsId, setEmailModalWsId] = useState<string | null>(null);
   const [extraEmailInput, setExtraEmailInput] = useState('');
   const [savingEmail, setSavingEmail] = useState(false);
-
-  const [portalMode, setPortalMode] = useState<'SIGN_IN' | 'CREATE_ACCOUNT'>('SIGN_IN');
-  const [regName, setRegName] = useState('');
-  const [regMode, setRegMode] = useState<WorkspaceMode>('RESTAURANT');
-  const [regAdminUser, setRegAdminUser] = useState('ADMIN');
-  const [regAdminPass, setRegAdminPass] = useState('admin123');
-  const [regError, setRegError] = useState('');
-  const [registering, setRegistering] = useState(false);
 
   const [directUser, setDirectUser] = useState('');
   const [directPass, setDirectPass] = useState('');
@@ -205,16 +198,6 @@ export function AuthGate({
             </div>
             <div className="flex items-center gap-2">
               <PWAInstallButton compact />
-              {!lockedSiteId ? (
-                <button
-                  type="button"
-                  onClick={() => setPortalMode('CREATE_ACCOUNT')}
-                  className={btnSecondaryCls}
-                >
-                  <Plus className="w-4 h-4" />
-                  Create Account
-                </button>
-              ) : null}
               <button
                 type="button"
                 onClick={() => void onGoogleSignIn()}
@@ -286,11 +269,7 @@ export function AuthGate({
                   </div>
                   <div>
                     <h2 className="text-base font-semibold text-slate-900">
-                      {lockedSiteId
-                        ? 'Dedicated Outlet Login Portal'
-                        : portalMode === 'CREATE_ACCOUNT'
-                        ? "Create Neela's INVENTORY Account"
-                        : "Sign In to Neela's INVENTORY"}
+                      {lockedSiteId ? 'Dedicated Outlet Login Portal' : "Sign In to Neela's INVENTORY"}
                     </h2>
                     <p className="text-xs text-slate-500">
                       {lockedSiteId
@@ -299,39 +278,6 @@ export function AuthGate({
                     </p>
                   </div>
                 </div>
-
-                {!lockedSiteId ? (
-                  <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-md mt-4">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPortalMode('SIGN_IN');
-                        setRegError('');
-                      }}
-                      className={`py-1.5 text-xs font-semibold rounded cursor-pointer transition-colors ${
-                        portalMode === 'SIGN_IN'
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Sign In
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPortalMode('CREATE_ACCOUNT');
-                        setRegError('');
-                      }}
-                      className={`py-1.5 text-xs font-semibold rounded cursor-pointer transition-colors ${
-                        portalMode === 'CREATE_ACCOUNT'
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Create Account
-                    </button>
-                  </div>
-                ) : null}
 
                 {lockedSiteId ? (
                   <>
@@ -430,20 +376,20 @@ export function AuthGate({
                       </button>
                     </div>
                   </>
-                ) : portalMode === 'SIGN_IN' ? (
+                ) : (
                   <>
                     <div className="mt-4 space-y-2.5 text-xs text-slate-600">
                       <div className="flex items-start gap-2">
                         <span className="font-bold text-teal-700">1.</span>
                         <span>
                           Choose your Google Gmail account (Partner Gmail{' '}
-                          <strong>storekarsn@gmail.com</strong> or your authorized Outlet Gmail).
+                          <strong>{PLATFORM_PARTNER_EMAIL}</strong> or your authorized Outlet Gmail).
                         </span>
                       </div>
                       <div className="flex items-start gap-2">
                         <span className="font-bold text-teal-700">2.</span>
                         <span>
-                          Manage outlets, share individual outlet links, or open any outlet software.
+                          Manage outlets, share individual outlet links, or open your assigned outlet software.
                         </span>
                       </div>
                     </div>
@@ -474,93 +420,6 @@ export function AuthGate({
                       Sign In with Google Gmail
                     </button>
                   </>
-                ) : (
-                  <form
-                    className="mt-4 space-y-3"
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      setRegError('');
-                      if (!regName.trim()) {
-                        setRegError('Enter your Restaurant / Outlet Name.');
-                        return;
-                      }
-                      if (regAdminPass.trim().length < 4) {
-                        setRegError('Admin password must be at least 4 characters.');
-                        return;
-                      }
-                      setRegistering(true);
-                      try {
-                        await onGoogleSignIn({
-                          name: regName.trim(),
-                          mode: regMode,
-                          adminUser: regAdminUser.trim() || 'ADMIN',
-                          adminPass: regAdminPass.trim(),
-                        });
-                      } finally {
-                        setRegistering(false);
-                      }
-                    }}
-                  >
-                    <div>
-                      <label className={labelCls}>Outlet / Business Name *</label>
-                      <input
-                        type="text"
-                        className={inputCls}
-                        value={regName}
-                        onChange={(e) => setRegName(e.target.value)}
-                        placeholder="e.g. KARRSN FOOD BEVERAGE"
-                        maxLength={160}
-                      />
-                    </div>
-                    <div>
-                      <label className={labelCls}>Outlet Mode</label>
-                      <select
-                        className={inputCls}
-                        value={regMode}
-                        onChange={(e) => setRegMode(e.target.value as WorkspaceMode)}
-                      >
-                        <option value="RESTAURANT">Restaurant / Outlet Store</option>
-                        <option value="CENTRAL_STORE">Central Store &amp; Dispatch</option>
-                      </select>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label className={labelCls}>Admin Username</label>
-                        <input
-                          type="text"
-                          className={inputCls}
-                          value={regAdminUser}
-                          onChange={(e) => setRegAdminUser(e.target.value)}
-                          maxLength={80}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelCls}>Admin Password</label>
-                        <input
-                          type="password"
-                          className={inputCls}
-                          value={regAdminPass}
-                          onChange={(e) => setRegAdminPass(e.target.value)}
-                          maxLength={80}
-                        />
-                      </div>
-                    </div>
-
-                    {regError || authError ? (
-                      <div className="p-2.5 rounded-md bg-red-50 border border-red-200 text-xs text-red-700">
-                        {regError || authError}
-                      </div>
-                    ) : null}
-
-                    <button
-                      type="submit"
-                      disabled={registering}
-                      className={`${btnPrimaryCls} w-full py-2.5`}
-                    >
-                      <Plus className="w-4 h-4" />
-                      {registering ? 'Creating Outlet...' : 'Create Account with Google Gmail'}
-                    </button>
-                  </form>
                 )}
 
                 <p className="mt-4 text-center text-[11px] text-slate-400">
@@ -683,9 +542,8 @@ export function AuthGate({
                   </>
                 )}
               </button>
-              {!lockedSiteId ||
-              normKey(firebaseUser.email || '') === 'STOREKARSN@GMAIL.COM' ||
-              workspaces.length > 1 ? (
+              {isPlatformPartnerEmail(firebaseUser.email) ||
+              (!lockedSiteId && workspaces.length > 1) ? (
                 <button
                   type="button"
                   onClick={onBackToWorkspaces}
@@ -774,8 +632,7 @@ export function AuthGate({
   }
 
   // Stage 2: Neela's INVENTORY Partner Console & Client Outlets Directory
-  const isPlatformPartner =
-    normKey(firebaseUser.email || '') === 'STOREKARSN@GMAIL.COM';
+  const isPlatformPartner = isPlatformPartnerEmail(firebaseUser.email);
   const restaurantCount = workspaces.filter((w) => w.mode === 'RESTAURANT').length;
   const centralCount = workspaces.filter((w) => w.mode === 'CENTRAL_STORE').length;
 
@@ -827,7 +684,7 @@ export function AuthGate({
           <div className="bg-amber-50 border border-amber-300 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
             <div>
               <strong>Outlet Access Needed ({lockedSiteId}):</strong> You are currently signed in with{' '}
-              <strong>{firebaseUser.email}</strong>, which is not authorized on this outlet link. Switch to your authorized Gmail (e.g. <strong>storekarsn@gmail.com</strong>), or sign out to log in with Staff Username &amp; Password.
+              <strong>{firebaseUser.email}</strong>, which is not authorized on this outlet link. Switch to your authorized Outlet Gmail (or Partner Gmail <strong>{PLATFORM_PARTNER_EMAIL}</strong>), or sign out to log in with Staff Username &amp; Password.
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -870,7 +727,7 @@ export function AuthGate({
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Outlets List */}
-          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+          <div className={`${isPlatformPartner ? 'lg:col-span-7' : 'lg:col-span-12'} bg-white border border-slate-200 rounded-lg p-5 space-y-4`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900 uppercase tracking-wider">
                 Client Sites &amp; Outlets ({filteredWorkspaces.length})
@@ -1121,10 +978,10 @@ export function AuthGate({
                 <div className="flex items-start gap-2 font-medium text-slate-800">
                   <Globe className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
                   <span>
-                    No outlets assigned to <strong>{firebaseUser.email}</strong> yet. If your outlets
-                    (like <strong>KARRSN FOOD BEVERAGE</strong>) are under another Gmail (such as{' '}
-                    <code>storekarsn@gmail.com</code>), switch Gmail below and authorize this email
-                    using <strong>Access</strong>, or create a new outlet on the right.
+                    No outlets assigned to <strong>{firebaseUser.email}</strong> yet. Contact the{' '}
+                    <strong>Neela&apos;s INVENTORY Partner</strong> ({PLATFORM_PARTNER_EMAIL}) to
+                    provision or authorize this Gmail on an outlet, or switch to your authorized
+                    Outlet Gmail below.
                   </span>
                 </div>
                 <button
@@ -1139,7 +996,8 @@ export function AuthGate({
             )}
           </div>
 
-          {/* Right: Onboard New Client / Outlet */}
+          {/* Right: Onboard New Client / Outlet (Platform Partner Only) */}
+          {isPlatformPartner ? (
           <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-5">
             <form
               className="space-y-3.5"
@@ -1236,6 +1094,7 @@ export function AuthGate({
               </p>
             </form>
           </div>
+          ) : null}
         </div>
       </div>
     </div>

@@ -4,7 +4,7 @@
 1. Every domain document in `/workspaces/{workspaceId}/{collection}/{docId}` MUST store `workspaceId` matching the `{workspaceId}` path variable and a valid document ID (`^[a-zA-Z0-9_\-]+$`, max 128 chars).
 2. Unauthenticated or unverified users (`request.auth == null` or `email_verified != true`) are denied all reads and writes.
 3. Workspace ownership (`ownerUid`, `ownerEmail`) and `createdAt` are immutable after creation; `updatedAt` must equal `request.time`.
-4. `staffUsers` (`role`, `pwHash`, `allowedTabs`, `active`) can ONLY be created, modified, or deleted by the Workspace Owner or Admin (`storekarsn@gmail.com`). Regular members cannot escalate privileges or alter `staffUsers`.
+4. `staffUsers` (`role`, `pwHash`, `allowedTabs`, `active`) can ONLY be created, modified, or deleted by the Workspace Owner or Platform Admin (`nanimahi923@gmail.com`). Regular members cannot escalate privileges or alter `staffUsers`. Client owner `storekarsn@gmail.com` is scoped strictly to its KARRSN outlet and cannot create or read other outlets.
 5. `auditLogs` are append-only for members and modifiable/deletable only by Admin.
 6. Every list query enforces `resource.data.workspaceId == workspaceId` together with workspace membership verification (`isWorkspaceMember(workspaceId)`).
 

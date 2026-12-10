@@ -10,6 +10,7 @@ import { auth, googleProvider } from './firebase';
 import {
   ensureWorkspace,
   getStaffAccessForUid,
+  isPlatformPartnerEmail,
   listAccessibleWorkspaces,
   loadBootMetaSync,
   loadCachedStaffAccess,
@@ -324,7 +325,7 @@ function InventoryAppInner() {
 
     // Standard Google account: hydrate immediately from cached workspace list if present
     const cachedList = loadCachedWorkspaceList(user.uid);
-    const isPartner = emailLower === 'storekarsn@gmail.com';
+    const isPartner = isPlatformPartnerEmail(emailLower);
     if (lockedSiteId && (isPartner || loadBootMetaSync(lockedSiteId))) {
       setLockedSiteDenied(false);
       setSelectedWsId((prev) => prev || lockedSiteId);
@@ -940,27 +941,29 @@ function InventoryAppInner() {
                   >
                     Retry Sync
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearLockedSiteUrl();
-                      hydratedWsRef.current = null;
-                      setSelectedWsId(null);
-                      setWsData(null);
-                      setBootHeader(null);
-                      setOperatorSession(null);
-                      setSyncError('');
-                      setLoadingData(false);
-                      try {
-                        localStorage.removeItem('sp_workspace_id');
-                      } catch {
-                        // ignore
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 cursor-pointer"
-                  >
-                    All Outlets
-                  </button>
+                  {isPlatformPartnerEmail(firebaseUser.email) || workspaces.length > 1 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearLockedSiteUrl();
+                        hydratedWsRef.current = null;
+                        setSelectedWsId(null);
+                        setWsData(null);
+                        setBootHeader(null);
+                        setOperatorSession(null);
+                        setSyncError('');
+                        setLoadingData(false);
+                        try {
+                          localStorage.removeItem('sp_workspace_id');
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                    >
+                      All Outlets
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => void handleGoogleSignOut()}
@@ -1030,10 +1033,9 @@ function InventoryAppInner() {
     .trim()
     .toLowerCase()
     .endsWith(`@${STAFF_AUTH_EMAIL_DOMAIN}`);
-  const isPartnerAccount =
-    (firebaseUser.email || '').trim().toLowerCase() === 'storekarsn@gmail.com';
+  const isPartnerAccount = isPlatformPartnerEmail(firebaseUser.email);
   const canSwitchWorkspace =
-    !isDirectStaffAccount && (!lockedSiteId || isPartnerAccount || workspaces.length > 1);
+    !isDirectStaffAccount && (isPartnerAccount || (!lockedSiteId && workspaces.length > 1));
 
   return (
     <>
