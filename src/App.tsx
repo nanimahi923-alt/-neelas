@@ -1152,7 +1152,6 @@ function InventoryAppInner() {
               <StockRequisitionView
                 data={wsData}
                 staffSession={staffSession}
-                canViewStoreStock={allowedTabs.has('current_stock')}
                 requireAdminApproval={requireAdminApproval}
                 notify={notify}
                 onReload={reloadWorkspaceData}
