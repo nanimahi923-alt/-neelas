@@ -12,6 +12,10 @@
         "ownerEmail": { "type": "string", "maxLength": 200 },
         "allowedEmails": { "type": "array", "description": "Authorized Gmail addresses allowed to access this workspace (max 25)." },
         "backgroundTheme": { "type": "string", "enum": ["STANDARD", "TIRUMALA"], "description": "Optional per-outlet visual background theme (default STANDARD)." },
+        "nonMovingThresholdDays": { "type": "number", "description": "Idle days threshold before stocked items trigger daily non-moving alerts (default 15)." },
+        "execChefWhatsapp": { "type": "string", "maxLength": 30, "description": "Executive Chef WhatsApp number for daily non-moving alerts." },
+        "storeManagerWhatsapp": { "type": "string", "maxLength": 30, "description": "Store Manager WhatsApp number for daily non-moving alerts." },
+        "nonMovingLastSentDate": { "type": "string", "maxLength": 20, "description": "YYYY-MM-DD date when daily non-moving WhatsApp alert was last marked sent." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

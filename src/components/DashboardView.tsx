@@ -15,6 +15,7 @@ import {
   IndianRupee,
   Layers,
   Maximize2,
+  MessageCircle,
   Minimize2,
   PackageCheck,
   Printer,
@@ -37,6 +38,12 @@ import {
   todayStr,
   vendorInvoiceGroups,
 } from '../utils/fifo';
+import {
+  buildNonMovingWhatsappText,
+  buildWhatsappHref,
+  computeNonMovingItems,
+  getWorkspaceNonMovingThreshold,
+} from '../utils/nonMovingAlerts';
 import { buildStarterCatalogOps } from '../utils/starterCatalog';
 import { btnPrimaryCls, btnSecondaryCls, inputCls, labelCls } from './UiPrimitives';
 
@@ -773,6 +780,9 @@ export function DashboardView({
 
     const netOperatingSpread = posSalesExclGst - stockOutTotal - wastageTotal - expensesTotal;
 
+    const nonMovingThreshold = getWorkspaceNonMovingThreshold(data);
+    const nonMovingItems = computeNonMovingItems(data, nonMovingThreshold);
+
     return {
       purchaseTaxable,
       purchaseInvoiceTotal,
@@ -815,6 +825,8 @@ export function DashboardView({
       sortedCategories,
       recentActivity,
       expiringSoon: expiringSoon.sort((a, b) => (a.expiry < b.expiry ? -1 : 1)),
+      nonMovingThreshold,
+      nonMovingItems,
       monthRows,
       monthGrand,
       dailyRows,
@@ -2740,7 +2752,7 @@ export function DashboardView({
                     onClick={() => setRightBottomTab('ALERTS')}
                     className={segBtnCls(rightBottomTab === 'ALERTS')}
                   >
-                    Alerts ({metrics.lowStockCount + metrics.expiringSoon.length})
+                    Alerts ({metrics.lowStockCount + metrics.expiringSoon.length + metrics.nonMovingItems.length})
                   </button>
                   <button
                     type="button"
@@ -2803,12 +2815,12 @@ export function DashboardView({
               {rightBottomTab === 'ALERTS' ? (
                 <div>
                   <div
-                    className={`grid grid-cols-3 divide-x ${dividerCls} border ${borderTopCls} rounded-lg text-center py-2.5`}
+                    className={`grid grid-cols-4 divide-x ${dividerCls} border ${borderTopCls} rounded-lg text-center py-2.5`}
                   >
                     <div>
-                      <div className={`text-[11px] ${mutedCls}`}>Low Stock</div>
+                      <div className={`text-[10px] ${mutedCls}`}>Low Stock</div>
                       <div
-                        className={`text-lg font-bold num mt-0.5 ${
+                        className={`text-base font-bold num mt-0.5 ${
                           metrics.lowStockCount > 0 ? 'text-amber-500' : 'text-emerald-500'
                         }`}
                       >
@@ -2816,9 +2828,19 @@ export function DashboardView({
                       </div>
                     </div>
                     <div>
-                      <div className={`text-[11px] ${mutedCls}`}>No Rate</div>
+                      <div className={`text-[10px] ${mutedCls}`}>Non-Moving</div>
                       <div
-                        className={`text-lg font-bold num mt-0.5 ${
+                        className={`text-base font-bold num mt-0.5 ${
+                          metrics.nonMovingItems.length > 0 ? 'text-amber-500' : 'text-emerald-500'
+                        }`}
+                      >
+                        {metrics.nonMovingItems.length}
+                      </div>
+                    </div>
+                    <div>
+                      <div className={`text-[10px] ${mutedCls}`}>No Rate</div>
+                      <div
+                        className={`text-base font-bold num mt-0.5 ${
                           metrics.missingRateCount > 0 ? 'text-rose-500' : 'text-emerald-500'
                         }`}
                       >
@@ -2826,9 +2848,9 @@ export function DashboardView({
                       </div>
                     </div>
                     <div>
-                      <div className={`text-[11px] ${mutedCls}`}>Expiring ≤30d</div>
+                      <div className={`text-[10px] ${mutedCls}`}>Expiring</div>
                       <div
-                        className={`text-lg font-bold num mt-0.5 ${
+                        className={`text-base font-bold num mt-0.5 ${
                           metrics.expiringSoon.length > 0 ? 'text-rose-500' : 'text-emerald-500'
                         }`}
                       >
@@ -2836,6 +2858,67 @@ export function DashboardView({
                       </div>
                     </div>
                   </div>
+                  {metrics.nonMovingItems.length > 0 ? (
+                    <div className={`mt-3 pt-2.5 border-t ${borderTopCls} space-y-2 text-xs`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`font-semibold flex items-center gap-1.5 ${titleCls}`}>
+                          <Clock className="w-3.5 h-3.5 text-amber-500" />
+                          Non-Moving ≥{metrics.nonMovingThreshold}d ({metrics.nonMovingItems.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('current_stock')}
+                          className={accentLinkCls}
+                        >
+                          View All
+                        </button>
+                      </div>
+                      {metrics.nonMovingItems.slice(0, 4).map((nm) => (
+                        <div key={nm.item.id} className="flex justify-between gap-2 text-amber-700">
+                          <span className="truncate">{nm.item.name}</span>
+                          <span className="num shrink-0">
+                            {nm.daysIdle}d · {formatQty(nm.closingQty)} {nm.uom}
+                          </span>
+                        </div>
+                      ))}
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        <a
+                          href={buildWhatsappHref(
+                            data.workspace.execChefWhatsapp,
+                            buildNonMovingWhatsappText(
+                              data.workspace.restaurantName,
+                              metrics.nonMovingThreshold,
+                              metrics.nonMovingItems,
+                              'Executive Chef'
+                            )
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-700 text-white hover:bg-emerald-800"
+                        >
+                          <MessageCircle className="w-3 h-3" />
+                          WA Exec Chef
+                        </a>
+                        <a
+                          href={buildWhatsappHref(
+                            data.workspace.storeManagerWhatsapp,
+                            buildNonMovingWhatsappText(
+                              data.workspace.restaurantName,
+                              metrics.nonMovingThreshold,
+                              metrics.nonMovingItems,
+                              'Store Manager'
+                            )
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-teal-700 text-white hover:bg-teal-800"
+                        >
+                          <MessageCircle className="w-3 h-3" />
+                          WA Store Mgr
+                        </a>
+                      </div>
+                    </div>
+                  ) : null}
                   {metrics.expiringSoon.length > 0 ? (
                     <div className={`mt-3 pt-2.5 border-t ${borderTopCls} space-y-1.5 text-xs`}>
                       <div className={`font-semibold flex items-center gap-1.5 ${titleCls}`}>

@@ -92,7 +92,7 @@ service cloud.firestore {
 
     function isValidWorkspace(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'restaurantName', 'mode', 'ownerUid', 'ownerEmail', 'allowedEmails', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'restaurantName', 'mode', 'ownerUid', 'ownerEmail', 'allowedEmails', 'backgroundTheme', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'restaurantName', 'mode', 'ownerUid', 'ownerEmail', 'allowedEmails', 'backgroundTheme', 'nonMovingThresholdDays', 'execChefWhatsapp', 'storeManagerWhatsapp', 'nonMovingLastSentDate', 'createdAt', 'updatedAt'])
         && data.workspaceId == workspaceId
         && isReqStr(data, 'restaurantName', 1, 160)
         && data.mode in ['RESTAURANT', 'CENTRAL_STORE']
@@ -102,6 +102,10 @@ service cloud.firestore {
         && data.allowedEmails.size() <= 25
         && (data.allowedEmails.size() == 0 || data.allowedEmails[0] is string)
         && (!('backgroundTheme' in data) || data.backgroundTheme in ['STANDARD', 'TIRUMALA'])
+        && (!('nonMovingThresholdDays' in data) || (data.nonMovingThresholdDays is number && data.nonMovingThresholdDays >= 1 && data.nonMovingThresholdDays <= 365))
+        && isOptStr(data, 'execChefWhatsapp', 30)
+        && isOptStr(data, 'storeManagerWhatsapp', 30)
+        && isOptStr(data, 'nonMovingLastSentDate', 20)
         && data.createdAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -581,10 +585,11 @@ service cloud.firestore {
         && (
           (isEmailVerified() && (
             isAdmin() ||
-            (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['restaurantName', 'mode', 'allowedEmails', 'backgroundTheme', 'updatedAt'])) ||
-            (tokenEmail() != '' && existing().allowedEmails is list && (tokenEmail() in existing().allowedEmails || tokenEmailLower() in existing().allowedEmails) && incoming().diff(existing()).affectedKeys().hasOnly(['restaurantName', 'mode', 'allowedEmails', 'backgroundTheme', 'updatedAt']))
+            (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['restaurantName', 'mode', 'allowedEmails', 'backgroundTheme', 'nonMovingThresholdDays', 'execChefWhatsapp', 'storeManagerWhatsapp', 'nonMovingLastSentDate', 'updatedAt'])) ||
+            (tokenEmail() != '' && existing().allowedEmails is list && (tokenEmail() in existing().allowedEmails || tokenEmailLower() in existing().allowedEmails) && incoming().diff(existing()).affectedKeys().hasOnly(['restaurantName', 'mode', 'allowedEmails', 'backgroundTheme', 'nonMovingThresholdDays', 'execChefWhatsapp', 'storeManagerWhatsapp', 'nonMovingLastSentDate', 'updatedAt']))
           )) ||
-          (isWorkspaceStaffAdmin(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['restaurantName', 'mode', 'backgroundTheme', 'updatedAt']))
+          (isWorkspaceStaffAdmin(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['restaurantName', 'mode', 'backgroundTheme', 'nonMovingThresholdDays', 'execChefWhatsapp', 'storeManagerWhatsapp', 'nonMovingLastSentDate', 'updatedAt'])) ||
+          (isWorkspaceMember(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['nonMovingLastSentDate', 'updatedAt']))
         );
       allow delete: if isValidId(workspaceId) && isAdmin();
 

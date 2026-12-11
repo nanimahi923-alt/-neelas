@@ -7,7 +7,18 @@ import {
   type User,
 } from 'firebase/auth';
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
-import { Bell, ClipboardList, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  Bell,
+  Check,
+  ClipboardList,
+  Clock,
+  Copy,
+  MessageCircle,
+  Settings,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { auth, db, googleProvider } from './firebase';
 import tirumalaBg from './assets/images/tirumala_temple_hills_theme_1796967682774.jpg';
 import {
@@ -52,7 +63,21 @@ import {
   setRequisitionSoundMuted,
   unlockRequisitionAudio,
 } from './utils/alertSound';
-import { formatQty, generateId, normKey, nowDateTimeStr } from './utils/fifo';
+import {
+  formatINR,
+  formatQty,
+  generateId,
+  normKey,
+  nowDateTimeStr,
+  todayStr,
+} from './utils/fifo';
+import {
+  buildNonMovingWhatsappText,
+  buildWhatsappHref,
+  computeNonMovingItems,
+  getWorkspaceNonMovingThreshold,
+  normalizeWhatsappNumber,
+} from './utils/nonMovingAlerts';
 import { AdminApprovalModal, type ApprovalRequest } from './components/AdminApprovalModal';
 import { AuthGate } from './components/AuthGate';
 import { DashboardView } from './components/DashboardView';
@@ -192,6 +217,9 @@ function InventoryAppInner() {
     reqs: StockRequisitionDoc[];
   } | null>(null);
   const [soundMuted, setSoundMuted] = useState<boolean>(() => isRequisitionSoundMuted());
+  const [nonMovingModalOpen, setNonMovingModalOpen] = useState(false);
+  const [nonMovingCopied, setNonMovingCopied] = useState(false);
+  const lastNonMovingTriggerRef = useRef<string>('');
   const seenReqStateRef = useRef<Map<string, string>>(new Map());
   const initialReqSyncDoneRef = useRef<boolean>(false);
 
@@ -641,6 +669,83 @@ function InventoryAppInner() {
   useEffect(() => {
     soundMutedRef.current = soundMuted;
   }, [soundMuted]);
+
+  const nonMovingThreshold = useMemo(
+    () => (wsData ? getWorkspaceNonMovingThreshold(wsData) : 15),
+    [wsData]
+  );
+
+  const nonMovingItems = useMemo(
+    () => (wsData ? computeNonMovingItems(wsData, nonMovingThreshold) : []),
+    [wsData, nonMovingThreshold]
+  );
+
+  const nonMovingTotalValue = useMemo(
+    () => nonMovingItems.reduce((sum, item) => sum + item.stockValue, 0),
+    [nonMovingItems]
+  );
+
+  useEffect(() => {
+    if (!wsData || !operatorSession) return;
+    const eligibleRoles = ['ADMIN', 'STORE', 'MANAGER', 'KITCHEN_HEAD', 'SOUS_CHEF'];
+    if (!eligibleRoles.includes(operatorSession.role)) return;
+    if (nonMovingItems.length === 0) return;
+
+    const today = todayStr();
+    const ackKey = `sp_nonmoving_ack_${wsData.workspace.workspaceId}_${today}_${operatorSession.username}`;
+    if (lastNonMovingTriggerRef.current === ackKey) return;
+
+    let alreadyAcked = false;
+    try {
+      alreadyAcked = localStorage.getItem(ackKey) === '1';
+    } catch {
+      alreadyAcked = false;
+    }
+    lastNonMovingTriggerRef.current = ackKey;
+    if (alreadyAcked) return;
+
+    setNonMovingModalOpen(true);
+    if (!soundMutedRef.current) {
+      playRequisitionAlertSound();
+    }
+  }, [wsData, operatorSession, nonMovingItems.length]);
+
+  const dismissNonMovingForToday = useCallback(() => {
+    if (wsData && operatorSession) {
+      const today = todayStr();
+      const ackKey = `sp_nonmoving_ack_${wsData.workspace.workspaceId}_${today}_${operatorSession.username}`;
+      try {
+        localStorage.setItem(ackKey, '1');
+      } catch {
+        // ignore storage errors
+      }
+    }
+    setNonMovingModalOpen(false);
+  }, [wsData, operatorSession]);
+
+  const markNonMovingWhatsappSent = useCallback(
+    async (recipientLabel: string) => {
+      if (!wsData) return;
+      const today = todayStr();
+      setWsData((prev) =>
+        prev
+          ? {
+              ...prev,
+              workspace: { ...prev.workspace, nonMovingLastSentDate: today },
+            }
+          : prev
+      );
+      try {
+        await updateWorkspaceMeta(wsData.workspace.workspaceId, {
+          nonMovingLastSentDate: today,
+        });
+      } catch {
+        // non-critical sync delay
+      }
+      notify('success', `WhatsApp alert opened for ${recipientLabel}.`);
+    },
+    [wsData, notify]
+  );
 
   // Unlock Web Audio on first user interaction for instant alert chimes
   useEffect(() => {
@@ -1416,6 +1521,231 @@ function InventoryAppInner() {
         </div>
       ) : null}
 
+      {nonMovingModalOpen && nonMovingItems.length > 0 ? (
+        (() => {
+          const today = todayStr();
+          const sentToday = wsData.workspace.nonMovingLastSentDate === today;
+          const hasChefPhone = Boolean(normalizeWhatsappNumber(wsData.workspace.execChefWhatsapp));
+          const hasStorePhone = Boolean(
+            normalizeWhatsappNumber(wsData.workspace.storeManagerWhatsapp)
+          );
+          const chefText = buildNonMovingWhatsappText(
+            wsData.workspace.restaurantName,
+            nonMovingThreshold,
+            nonMovingItems,
+            'Executive Chef'
+          );
+          const storeText = buildNonMovingWhatsappText(
+            wsData.workspace.restaurantName,
+            nonMovingThreshold,
+            nonMovingItems,
+            'Store Manager'
+          );
+          const combinedText = buildNonMovingWhatsappText(
+            wsData.workspace.restaurantName,
+            nonMovingThreshold,
+            nonMovingItems,
+            'Executive Chef & Store Manager'
+          );
+          const chefHref = buildWhatsappHref(wsData.workspace.execChefWhatsapp, chefText);
+          const storeHref = buildWhatsappHref(wsData.workspace.storeManagerWhatsapp, storeText);
+
+          return (
+            <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+              <div className="bg-white border-2 border-amber-400 rounded-xl max-w-2xl w-full shadow-2xl overflow-hidden">
+                <div className="bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 px-5 py-3.5 border-b border-amber-200 flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-full bg-amber-100 border border-amber-300 text-amber-800 flex items-center justify-center shrink-0">
+                      <Clock className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-base font-bold text-slate-900">
+                          Daily Non-Moving Stock Alert ({nonMovingItems.length} Items)
+                        </h3>
+                        {sentToday ? (
+                          <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            WhatsApp Sent Today
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        Items in stock with no issue or wastage movement for{' '}
+                        <span className="font-semibold text-amber-900">
+                          ≥ {nonMovingThreshold} days
+                        </span>
+                        . Locked stock value:{' '}
+                        <span className="font-bold text-slate-900 num">
+                          {formatINR(nonMovingTotalValue)}
+                        </span>
+                        .
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={dismissNonMovingForToday}
+                    className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                    aria-label="Close daily non-moving stock alert"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {!hasChefPhone || !hasStorePhone ? (
+                  <div className="px-5 py-2 bg-amber-50/70 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+                    <span>
+                      {!hasChefPhone && !hasStorePhone
+                        ? 'Executive Chef & Store Manager WhatsApp numbers are not saved yet — click below to pick contact in WhatsApp or save numbers in Site Settings.'
+                        : !hasChefPhone
+                        ? 'Executive Chef WhatsApp number is not saved yet (Store Manager number is configured).'
+                        : 'Store Manager WhatsApp number is not saved yet (Executive Chef number is configured).'}
+                    </span>
+                    {allowedTabs.has('users') ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('users');
+                          setNonMovingModalOpen(false);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100 cursor-pointer shrink-0"
+                      >
+                        <Settings className="w-3 h-3" />
+                        Configure Numbers
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <div className="p-4 space-y-2 max-h-72 overflow-y-auto bg-white">
+                  {nonMovingItems.map((entry) => (
+                    <div
+                      key={entry.item.id}
+                      className="border border-slate-200 rounded-lg px-3 py-2.5 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-sm text-slate-900">
+                            {entry.item.name}
+                          </span>
+                          <span className="px-2 py-0.5 text-[10px] font-semibold rounded bg-slate-200/80 text-slate-700">
+                            {entry.item.category || 'GENERAL'}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-600 mt-0.5 num">
+                          Closing: <span className="font-semibold text-slate-800">{formatQty(entry.closingQty)} {entry.uom}</span>
+                          {entry.stockValue > 0 ? (
+                            <> · Value: <span className="font-semibold text-slate-800">{formatINR(entry.stockValue)}</span></>
+                          ) : null}
+                          {entry.earliestExpiry ? (
+                            <> · Exp: <span className="text-amber-700 font-medium">{entry.earliestExpiry}</span></>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <span className="inline-block px-2 py-0.5 text-xs font-bold rounded bg-amber-100 text-amber-900 border border-amber-200 num">
+                          {entry.daysIdle}d Idle
+                        </span>
+                        <div className="text-[11px] text-slate-500 mt-0.5 num">
+                          {entry.lastIssueDate ? `Last Issue: ${entry.lastIssueDate}` : 'Never Issued'}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={chefHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => void markNonMovingWhatsappSent('Executive Chef')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 rounded-md hover:bg-emerald-700 transition-colors"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      WhatsApp Executive Chef
+                    </a>
+                    <a
+                      href={storeHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => void markNonMovingWhatsappSent('Store Manager')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 transition-colors"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      WhatsApp Store Manager
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard
+                          ?.writeText(combinedText)
+                          .then(() => {
+                            setNonMovingCopied(true);
+                            notify('success', 'Non-moving stock WhatsApp message copied.');
+                            setTimeout(() => setNonMovingCopied(false), 2500);
+                          })
+                          .catch(() => {
+                            notify('error', 'Could not copy to clipboard.');
+                          });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                    >
+                      {nonMovingCopied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy Report
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/80">
+                    <div className="text-[11px] text-slate-500">
+                      Executive Chef:{' '}
+                      <span className="font-medium text-slate-700 num">
+                        {wsData.workspace.execChefWhatsapp || 'Not set'}
+                      </span>{' '}
+                      · Store Manager:{' '}
+                      <span className="font-medium text-slate-700 num">
+                        {wsData.workspace.storeManagerWhatsapp || 'Not set'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {allowedTabs.has('current_stock') ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveTab('current_stock');
+                            dismissNonMovingForToday();
+                          }}
+                          className="px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 cursor-pointer"
+                        >
+                          View in Current Stock
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={dismissNonMovingForToday}
+                        className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                      >
+                        Dismiss Today
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()
+      ) : null}
+
       <AdminApprovalModal
         request={approvalReq}
         staffUsers={wsData.staffUsers}
@@ -1461,6 +1791,8 @@ function InventoryAppInner() {
         userEmail={isDirectStaffAccount ? 'Direct Outlet Login' : firebaseUser.email || ''}
         refreshing={loadingData}
         soundMuted={soundMuted}
+        nonMovingCount={nonMovingItems.length}
+        onOpenNonMovingAlert={() => setNonMovingModalOpen(true)}
         onToggleSoundMute={toggleSoundMute}
         onToggleTheme={(nextTheme) =>
           void handleUpdateWorkspaceTheme(wsData.workspace.workspaceId, nextTheme)

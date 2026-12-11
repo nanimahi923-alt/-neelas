@@ -175,6 +175,10 @@ export interface WorkspaceDoc {
   ownerEmail: string;
   allowedEmails: string[];
   backgroundTheme?: WorkspaceTheme;
+  nonMovingThresholdDays?: number;
+  execChefWhatsapp?: string;
+  storeManagerWhatsapp?: string;
+  nonMovingLastSentDate?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

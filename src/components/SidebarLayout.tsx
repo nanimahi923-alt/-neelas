@@ -7,6 +7,7 @@ import {
   Calculator,
   ChefHat,
   ClipboardList,
+  Clock,
   CreditCard,
   Database,
   FileSpreadsheet,
@@ -98,6 +99,8 @@ export function SidebarLayout({
   userEmail,
   refreshing,
   soundMuted = false,
+  nonMovingCount = 0,
+  onOpenNonMovingAlert,
   onToggleSoundMute,
   onToggleTheme,
   canSwitchWorkspace = true,
@@ -116,6 +119,8 @@ export function SidebarLayout({
   userEmail: string;
   refreshing: boolean;
   soundMuted?: boolean;
+  nonMovingCount?: number;
+  onOpenNonMovingAlert?: () => void;
   onToggleSoundMute?: () => void;
   onToggleTheme?: (nextTheme: WorkspaceTheme) => void;
   canSwitchWorkspace?: boolean;
@@ -329,6 +334,18 @@ export function SidebarLayout({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {canHearAlerts && nonMovingCount > 0 && onOpenNonMovingAlert ? (
+              <button
+                type="button"
+                onClick={onOpenNonMovingAlert}
+                title="View Daily Non-Moving Stock Alert & send WhatsApp to Executive Chef / Store Manager"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 cursor-pointer"
+              >
+                <Clock className="w-3.5 h-3.5 text-amber-700" />
+                <span className="hidden sm:inline">Non-Moving ({nonMovingCount})</span>
+                <span className="sm:hidden num">{nonMovingCount}</span>
+              </button>
+            ) : null}
             {staffSession.role === 'ADMIN' && onToggleTheme ? (
               <button
                 type="button"

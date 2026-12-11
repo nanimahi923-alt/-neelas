@@ -414,6 +414,10 @@ export async function updateWorkspaceMeta(
     mode?: WorkspaceMode;
     allowedEmails?: string[];
     backgroundTheme?: WorkspaceTheme;
+    nonMovingThresholdDays?: number;
+    execChefWhatsapp?: string;
+    storeManagerWhatsapp?: string;
+    nonMovingLastSentDate?: string;
   }
 ): Promise<void> {
   const wsPath = `workspaces/${workspaceId}`;
@@ -441,6 +445,19 @@ export async function updateWorkspaceMeta(
       } catch {
         // ignore storage errors
       }
+    }
+    if (updates.nonMovingThresholdDays !== undefined) {
+      const days = Math.round(Number(updates.nonMovingThresholdDays) || 15);
+      clean.nonMovingThresholdDays = Math.min(365, Math.max(1, days));
+    }
+    if (updates.execChefWhatsapp !== undefined) {
+      clean.execChefWhatsapp = clampStr(updates.execChefWhatsapp, 30);
+    }
+    if (updates.storeManagerWhatsapp !== undefined) {
+      clean.storeManagerWhatsapp = clampStr(updates.storeManagerWhatsapp, 30);
+    }
+    if (updates.nonMovingLastSentDate !== undefined) {
+      clean.nonMovingLastSentDate = clampStr(updates.nonMovingLastSentDate, 20);
     }
     await updateDoc(doc(db, 'workspaces', workspaceId), clean);
   } catch (error) {

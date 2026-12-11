@@ -81,6 +81,11 @@ export function DataSyncUsersView({
   const [wsName, setWsName] = useState(data.workspace.restaurantName);
   const [wsMode, setWsMode] = useState<WorkspaceMode>(data.workspace.mode);
   const [wsTheme, setWsTheme] = useState<WorkspaceTheme>(data.workspace.backgroundTheme || 'STANDARD');
+  const [wsThresholdDays, setWsThresholdDays] = useState(
+    String(data.workspace.nonMovingThresholdDays || 15)
+  );
+  const [wsExecChefWa, setWsExecChefWa] = useState(data.workspace.execChefWhatsapp || '');
+  const [wsStoreMgrWa, setWsStoreMgrWa] = useState(data.workspace.storeManagerWhatsapp || '');
   const [newAllowedEmail, setNewAllowedEmail] = useState('');
   const [savingWs, setSavingWs] = useState(false);
 
@@ -88,7 +93,18 @@ export function DataSyncUsersView({
     setWsName(data.workspace.restaurantName);
     setWsMode(data.workspace.mode);
     setWsTheme(data.workspace.backgroundTheme || 'STANDARD');
-  }, [data.workspace.workspaceId, data.workspace.restaurantName, data.workspace.mode, data.workspace.backgroundTheme]);
+    setWsThresholdDays(String(data.workspace.nonMovingThresholdDays || 15));
+    setWsExecChefWa(data.workspace.execChefWhatsapp || '');
+    setWsStoreMgrWa(data.workspace.storeManagerWhatsapp || '');
+  }, [
+    data.workspace.workspaceId,
+    data.workspace.restaurantName,
+    data.workspace.mode,
+    data.workspace.backgroundTheme,
+    data.workspace.nonMovingThresholdDays,
+    data.workspace.execChefWhatsapp,
+    data.workspace.storeManagerWhatsapp,
+  ]);
 
   // ==================== STAFF USERS ====================
   const [sUsername, setSUsername] = useState('');
@@ -272,14 +288,18 @@ export function DataSyncUsersView({
   // ==================== USERS & WORKSPACE HANDLERS ====================
   const handleSaveWorkspaceSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    const daysNum = Math.min(365, Math.max(1, Math.round(Number(wsThresholdDays) || 15)));
     setSavingWs(true);
     try {
       await updateWorkspaceMeta(wsId, {
         restaurantName: wsName,
         mode: wsMode,
         backgroundTheme: wsTheme,
+        nonMovingThresholdDays: daysNum,
+        execChefWhatsapp: wsExecChefWa.trim(),
+        storeManagerWhatsapp: wsStoreMgrWa.trim(),
       });
-      notify('success', 'Store settings & outlet theme updated.');
+      notify('success', 'Store settings, outlet theme & WhatsApp alert contacts updated.');
       await onReload();
     } finally {
       setSavingWs(false);
@@ -779,6 +799,50 @@ export function DataSyncUsersView({
                 </select>
                 <p className="text-[11px] text-slate-500 mt-1">
                   Applies only to this outlet ({data.workspace.restaurantName}). Other outlets keep their own theme choice.
+                </p>
+              </div>
+              <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+                <div className="text-xs font-semibold text-slate-800 mb-2">
+                  Daily Non-Moving Stock &amp; WhatsApp Alerts
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className={labelCls}>Non-Moving After (Days)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      className={`${inputCls} num`}
+                      value={wsThresholdDays}
+                      onChange={(e) => setWsThresholdDays(e.target.value)}
+                      placeholder="15"
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Executive Chef WhatsApp</label>
+                    <input
+                      type="tel"
+                      className={`${inputCls} num`}
+                      value={wsExecChefWa}
+                      onChange={(e) => setWsExecChefWa(e.target.value)}
+                      placeholder="e.g. 9848012345"
+                      maxLength={30}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Store Manager WhatsApp</label>
+                    <input
+                      type="tel"
+                      className={`${inputCls} num`}
+                      value={wsStoreMgrWa}
+                      onChange={(e) => setWsStoreMgrWa(e.target.value)}
+                      placeholder="e.g. 9848054321"
+                      maxLength={30}
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Enter 10-digit mobile or with country code (91...). Daily non-moving items alert pops up automatically and opens pre-filled WhatsApp messages for Executive Chef &amp; Store Manager.
                 </p>
               </div>
             </div>

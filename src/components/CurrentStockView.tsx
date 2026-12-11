@@ -1,7 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Download, Eye, Search, Trash2, Wrench, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  Clock,
+  Copy,
+  Download,
+  Eye,
+  MessageCircle,
+  Search,
+  Trash2,
+  Wrench,
+  X,
+} from 'lucide-react';
 import type { ItemDoc, WorkspaceData } from '../types/inventory';
-import { removeSubdoc, saveSubdoc } from '../services/firestoreService';
+import { removeSubdoc, saveSubdoc, updateWorkspaceMeta } from '../services/firestoreService';
 import {
   computeAllStockSummaries,
   formatINR,
@@ -14,6 +26,13 @@ import {
   normKey,
   todayStr,
 } from '../utils/fifo';
+import {
+  buildNonMovingWhatsappText,
+  buildWhatsappHref,
+  computeItemMovementMap,
+  computeNonMovingItems,
+  getWorkspaceNonMovingThreshold,
+} from '../utils/nonMovingAlerts';
 import { exportRowsToExcel } from '../utils/sqliteBridge';
 import {
   btnPrimaryCls,
@@ -82,9 +101,20 @@ export function CurrentStockView({
     [data.items]
   );
 
+  const [copiedWa, setCopiedWa] = useState(false);
+
+  const nonMovingThreshold = getWorkspaceNonMovingThreshold(data);
+
   const allSummaries = useMemo(
     () => computeAllStockSummaries(data, asof || undefined),
     [data, asof]
+  );
+
+  const movementMap = useMemo(() => computeItemMovementMap(data), [data]);
+
+  const nonMovingList = useMemo(
+    () => computeNonMovingItems(data, nonMovingThreshold),
+    [data, nonMovingThreshold]
   );
 
   const allRows = useMemo(() => {
@@ -103,25 +133,73 @@ export function CurrentStockView({
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((item) => {
         const sum = allSummaries.get(normKey(item.name)) || fallback;
+        const mv = movementMap.get(normKey(item.name));
+        const daysIdle = mv?.daysIdle || 0;
+        const lastIssueDate = mv?.lastIssueDate || '';
+        const isNonMoving = sum.closing > 1e-6 && daysIdle >= nonMovingThreshold;
+
         let status = 'OK';
         if (sum.closing < -1e-6) status = 'NEGATIVE STOCK';
         else if (sum.hasMissingRate) status = 'RATE MISSING';
         else if (item.minStock > 0 && sum.closing < item.minStock) status = 'LOW STOCK';
+        else if (isNonMoving) status = 'NON-MOVING';
         else if (sum.closing > 0 && sum.issued <= 0) status = 'NO ISSUE';
-        return { item, sum, status };
+        return { item, sum, status, daysIdle, lastIssueDate, isNonMoving };
       });
-  }, [data.items, allSummaries]);
+  }, [data.items, allSummaries, movementMap, nonMovingThreshold]);
 
   const negativeCount = useMemo(
     () => allRows.filter((r) => r.status === 'NEGATIVE STOCK').length,
     [allRows]
   );
 
+  const nonMovingValue = useMemo(
+    () => nonMovingList.reduce((s, r) => s + r.stockValue, 0),
+    [nonMovingList]
+  );
+
+  const chefWaHref = useMemo(
+    () =>
+      buildWhatsappHref(
+        data.workspace.execChefWhatsapp,
+        buildNonMovingWhatsappText(
+          data.workspace.restaurantName,
+          nonMovingThreshold,
+          nonMovingList,
+          'Executive Chef'
+        )
+      ),
+    [data.workspace.execChefWhatsapp, data.workspace.restaurantName, nonMovingThreshold, nonMovingList]
+  );
+
+  const storeWaHref = useMemo(
+    () =>
+      buildWhatsappHref(
+        data.workspace.storeManagerWhatsapp,
+        buildNonMovingWhatsappText(
+          data.workspace.restaurantName,
+          nonMovingThreshold,
+          nonMovingList,
+          'Store Manager'
+        )
+      ),
+    [
+      data.workspace.storeManagerWhatsapp,
+      data.workspace.restaurantName,
+      nonMovingThreshold,
+      nonMovingList,
+    ]
+  );
+
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return allRows.filter(({ item, status }) => {
+    return allRows.filter(({ item, status, isNonMoving }) => {
       if (catFilter !== 'ALL' && item.category !== catFilter) return false;
-      if (statusFilter !== 'ALL' && status !== statusFilter) return false;
+      if (statusFilter === 'NON-MOVING') {
+        if (!isNonMoving) return false;
+      } else if (statusFilter !== 'ALL' && status !== statusFilter) {
+        return false;
+      }
       if (q) {
         return (
           item.name.toLowerCase().includes(q) ||
@@ -322,6 +400,34 @@ export function CurrentStockView({
     }
   };
 
+  const markDailyWhatsappSent = async () => {
+    try {
+      await updateWorkspaceMeta(data.workspace.workspaceId, {
+        nonMovingLastSentDate: todayStr(),
+      });
+    } catch {
+      // ignore tracking errors
+    }
+  };
+
+  const handleCopyWhatsappAlert = async () => {
+    const msg = buildNonMovingWhatsappText(
+      data.workspace.restaurantName,
+      nonMovingThreshold,
+      nonMovingList,
+      'Executive Chef & Store Manager'
+    );
+    try {
+      await navigator.clipboard.writeText(msg);
+      setCopiedWa(true);
+      notify?.('success', 'Copied Non-Moving WhatsApp report — paste into Chef / Store WhatsApp.');
+      setTimeout(() => setCopiedWa(false), 2500);
+      await markDailyWhatsappSent();
+    } catch {
+      notify?.('error', 'Could not access clipboard. Use the direct WhatsApp buttons instead.');
+    }
+  };
+
   const handleExport = () => {
     exportRowsToExcel(
       `Current_Stock_${asof || todayStr()}.xlsx`,
@@ -337,10 +443,12 @@ export function CurrentStockView({
         'Current Value',
         'Pack Rate',
         'Min Stock',
+        'Days Idle',
+        'Last Issue Date',
         'Status',
         'Earliest Expiry',
       ],
-      rows.map(({ item, sum, status }) => [
+      rows.map(({ item, sum, status, daysIdle, lastIssueDate }) => [
         item.name,
         item.category,
         item.uom,
@@ -352,6 +460,8 @@ export function CurrentStockView({
         Number(sum.value.toFixed(2)),
         sum.ratePerPack === null ? 'RATE MISSING' : Number(sum.ratePerPack.toFixed(2)),
         item.minStock,
+        sum.closing > 1e-6 ? daysIdle : 0,
+        lastIssueDate || 'Never',
         status,
         sum.earliestExpiry,
       ])
@@ -404,6 +514,62 @@ export function CurrentStockView({
         </div>
       ) : null}
 
+      {nonMovingList.length > 0 ? (
+        <div className="bg-amber-50 border border-amber-300 rounded-lg px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-amber-950">
+            <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <strong>
+                Daily Non-Moving Stock Alert: {nonMovingList.length} item{nonMovingList.length === 1 ? '' : 's'} idle ≥ {nonMovingThreshold} days
+              </strong>{' '}
+              (Tied Value: <strong className="num">{formatINR(nonMovingValue)}</strong>).
+              {data.workspace.nonMovingLastSentDate === todayStr() ? (
+                <span className="ml-2 text-emerald-800 font-semibold">· Today&apos;s WhatsApp Sent</span>
+              ) : (
+                <span className="ml-2 text-amber-800">· Notify Executive Chef &amp; Store Manager:</span>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <a
+              href={chefWaHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => void markDailyWhatsappSent()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              WhatsApp Exec Chef
+            </a>
+            <a
+              href={storeWaHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => void markDailyWhatsappSent()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-teal-700 text-white hover:bg-teal-800"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              WhatsApp Store Mgr
+            </a>
+            <button
+              type="button"
+              onClick={() => void handleCopyWhatsappAlert()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 cursor-pointer"
+            >
+              {copiedWa ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedWa ? 'Copied' : 'Copy'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setStatusFilter(statusFilter === 'NON-MOVING' ? 'ALL' : 'NON-MOVING')}
+              className="px-2.5 py-1.5 rounded-md text-xs font-semibold border border-amber-400 bg-white text-amber-950 hover:bg-amber-100 cursor-pointer"
+            >
+              {statusFilter === 'NON-MOVING' ? 'Show All' : `View ${nonMovingList.length} Non-Moving`}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       <div className="bg-white border border-slate-200 rounded-lg p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
         <div className="lg:col-span-2">
           <label className={labelCls}>Search Item / Brand</label>
@@ -437,10 +603,11 @@ export function CurrentStockView({
             onChange={(e) => setStatusFilter(e.target.value)}
           >
             <option value="ALL">All Status</option>
+            <option value="NON-MOVING">Non-Moving (≥{nonMovingThreshold}d Idle · {nonMovingList.length})</option>
             <option value="NEGATIVE STOCK">Negative Stock Only</option>
             <option value="LOW STOCK">Low Stock Only</option>
             <option value="RATE MISSING">Rate Missing Only</option>
-            <option value="NO ISSUE">No Issue</option>
+            <option value="NO ISSUE">Never Issued (&lt;{nonMovingThreshold}d)</option>
           </select>
         </div>
         <div>
@@ -478,12 +645,14 @@ export function CurrentStockView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {rows.map(({ item, sum, status }) => (
+              {rows.map(({ item, sum, status, daysIdle, lastIssueDate, isNonMoving }) => (
                 <tr
                   key={item.id}
                   className={
                     status === 'NEGATIVE STOCK'
                       ? 'bg-red-50/40 hover:bg-red-50/70'
+                      : isNonMoving
+                      ? 'bg-amber-50/35 hover:bg-amber-50/70'
                       : 'hover:bg-slate-50/70'
                   }
                 >
@@ -492,6 +661,11 @@ export function CurrentStockView({
                     <div className="text-xs text-slate-500">
                       1 {item.packSize} = {formatQty(item.packQty)} {item.uom}
                       {sum.earliestExpiry ? ` · Exp ${sum.earliestExpiry}` : ''}
+                      {isNonMoving ? (
+                        <span className="ml-1.5 text-amber-800 font-semibold num">
+                          · {daysIdle}d idle ({lastIssueDate ? `Last: ${lastIssueDate}` : 'Never issued'})
+                        </span>
+                      ) : null}
                     </div>
                   </td>
                   <td className="px-3.5 py-2 text-xs text-slate-600">{item.category}</td>
@@ -519,14 +693,14 @@ export function CurrentStockView({
                         className={
                           status === 'NEGATIVE STOCK' || status === 'RATE MISSING'
                             ? 'text-red-600'
-                            : status === 'LOW STOCK'
+                            : status === 'LOW STOCK' || status === 'NON-MOVING'
                             ? 'text-amber-700'
                             : status === 'NO ISSUE'
                             ? 'text-slate-500'
                             : 'text-emerald-700'
                         }
                       >
-                        {status}
+                        {status === 'NON-MOVING' ? `NON-MOVING (${daysIdle}d)` : status}
                       </span>
                       <button
                         type="button"
