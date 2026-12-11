@@ -11,6 +11,7 @@
         "ownerUid": { "type": "string", "maxLength": 128 },
         "ownerEmail": { "type": "string", "maxLength": 200 },
         "allowedEmails": { "type": "array", "description": "Authorized Gmail addresses allowed to access this workspace (max 25)." },
+        "backgroundTheme": { "type": "string", "enum": ["STANDARD", "TIRUMALA"], "description": "Optional per-outlet visual background theme (default STANDARD)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

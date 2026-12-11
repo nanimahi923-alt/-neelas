@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Scale,
   ShoppingCart,
+  Sparkles,
   Trash2,
   Truck,
   Users,
@@ -29,7 +30,13 @@ import {
   X,
 } from 'lucide-react';
 import tirumalaBg from '../assets/images/tirumala_temple_hills_theme_1796967682774.jpg';
-import { resolveStaffDepartments, type StaffSession, type TabKey, type WorkspaceDoc } from '../types/inventory';
+import {
+  resolveStaffDepartments,
+  type StaffSession,
+  type TabKey,
+  type WorkspaceDoc,
+  type WorkspaceTheme,
+} from '../types/inventory';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -92,6 +99,7 @@ export function SidebarLayout({
   refreshing,
   soundMuted = false,
   onToggleSoundMute,
+  onToggleTheme,
   canSwitchWorkspace = true,
   canSwitchStaff = true,
   onSelectTab,
@@ -109,6 +117,7 @@ export function SidebarLayout({
   refreshing: boolean;
   soundMuted?: boolean;
   onToggleSoundMute?: () => void;
+  onToggleTheme?: (nextTheme: WorkspaceTheme) => void;
   canSwitchWorkspace?: boolean;
   canSwitchStaff?: boolean;
   onSelectTab: (tab: TabKey) => void;
@@ -120,6 +129,7 @@ export function SidebarLayout({
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const isOnline = useOnlineStatus();
+  const isTirumalaTheme = workspace.backgroundTheme === 'TIRUMALA';
   const canHearAlerts =
     staffSession.role === 'ADMIN' ||
     staffSession.role === 'STORE' ||
@@ -131,8 +141,20 @@ export function SidebarLayout({
     NAV_GROUPS.flatMap((g) => g.items).find((i) => i.key === activeTab)?.label || 'Dashboard';
 
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-white/95 backdrop-blur-sm border-r border-amber-200/75 w-64">
-      <div className="px-4 py-3.5 border-b border-amber-200/70 bg-gradient-to-r from-amber-50/70 via-white to-teal-50/40">
+    <div
+      className={`flex flex-col h-full w-64 border-r ${
+        isTirumalaTheme
+          ? 'bg-white/82 backdrop-blur-md border-amber-300/70'
+          : 'bg-white border-slate-200'
+      }`}
+    >
+      <div
+        className={`px-4 py-3.5 border-b ${
+          isTirumalaTheme
+            ? 'border-amber-300/60 bg-gradient-to-r from-amber-50/80 via-white/70 to-teal-50/50'
+            : 'border-slate-200'
+        }`}
+      >
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-[11px] font-bold uppercase tracking-wider text-teal-700 truncate">
@@ -253,16 +275,22 @@ export function SidebarLayout({
   );
 
   return (
-    <div className="min-h-screen relative bg-[#faf6ec] flex">
-      {/* Lord Sri Venkateswara Swamy Tirumala Hills & Temple Sacred Backdrop */}
-      <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden no-print tirumala-bg-layer">
-        <img
-          src={tirumalaBg}
-          alt=""
-          className="w-full h-full object-cover object-center opacity-28"
-        />
-        <div className="absolute inset-0 bg-gradient-to-b from-[#faf5e6]/80 via-[#fbf8ef]/72 to-[#f3efe2]/84" />
-      </div>
+    <div
+      className={`min-h-screen relative flex ${
+        isTirumalaTheme ? 'tirumala-theme-active bg-transparent' : 'bg-slate-50'
+      }`}
+    >
+      {/* Optional Per-Outlet Lord Sri Venkateswara Swamy Tirumala Hills & Temple Backdrop */}
+      {isTirumalaTheme ? (
+        <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden no-print tirumala-bg-layer">
+          <img
+            src={tirumalaBg}
+            alt=""
+            className="w-full h-full object-cover object-[center_45%] opacity-100"
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-amber-950/12 via-transparent to-amber-950/20" />
+        </div>
+      ) : null}
 
       {/* Desktop sidebar */}
       <aside className="hidden lg:block shrink-0 relative z-10 no-print">{sidebarContent}</aside>
@@ -277,7 +305,13 @@ export function SidebarLayout({
 
       {/* Main area */}
       <div className="flex-1 min-w-0 flex flex-col relative z-10">
-        <header className="h-14 bg-white/92 backdrop-blur-sm border-b border-amber-200/75 px-4 lg:px-6 flex items-center justify-between gap-3 sticky top-0 z-20 no-print">
+        <header
+          className={`h-14 border-b px-4 lg:px-6 flex items-center justify-between gap-3 sticky top-0 z-20 no-print ${
+            isTirumalaTheme
+              ? 'bg-white/82 backdrop-blur-md border-amber-300/70'
+              : 'bg-white border-slate-200'
+          }`}
+        >
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -295,6 +329,23 @@ export function SidebarLayout({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {staffSession.role === 'ADMIN' && onToggleTheme ? (
+              <button
+                type="button"
+                onClick={() => onToggleTheme(isTirumalaTheme ? 'STANDARD' : 'TIRUMALA')}
+                title="Toggle optional Tirumala Hills & Temple theme for this outlet"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
+                  isTirumalaTheme
+                    ? 'text-amber-950 bg-amber-100/90 border-amber-400 hover:bg-amber-200/90'
+                    : 'text-slate-600 bg-white border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <Sparkles className={`w-3.5 h-3.5 ${isTirumalaTheme ? 'text-amber-700' : 'text-slate-400'}`} />
+                <span className="hidden xl:inline">
+                  {isTirumalaTheme ? 'Tirumala Theme: ON' : 'Tirumala Theme: OFF'}
+                </span>
+              </button>
+            ) : null}
             {canHearAlerts && onToggleSoundMute ? (
               <button
                 type="button"

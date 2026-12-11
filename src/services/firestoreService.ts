@@ -48,6 +48,7 @@ import type {
   WorkspaceData,
   WorkspaceDoc,
   WorkspaceMode,
+  WorkspaceTheme,
 } from '../types/inventory';
 import { hashPassword } from '../utils/crypto';
 import { nowDateTimeStr, sanitizeDocId } from '../utils/fifo';
@@ -346,7 +347,8 @@ export async function ensureWorkspace(
   email: string,
   initialAdminUsername = 'ADMIN',
   initialAdminPassword = 'admin123',
-  extraAllowedEmails: string[] = []
+  extraAllowedEmails: string[] = [],
+  backgroundTheme: WorkspaceTheme = 'STANDARD'
 ): Promise<WorkspaceDoc> {
   const safeId = sanitizeDocId(workspaceId);
   const wsPath = `workspaces/${safeId}`;
@@ -372,6 +374,7 @@ export async function ensureWorkspace(
       ownerUid: uid,
       ownerEmail: normalizedOwnerEmail,
       allowedEmails: mergedEmails,
+      backgroundTheme: backgroundTheme === 'TIRUMALA' ? 'TIRUMALA' : 'STANDARD',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -406,7 +409,12 @@ export async function ensureWorkspace(
 
 export async function updateWorkspaceMeta(
   workspaceId: string,
-  updates: { restaurantName?: string; mode?: WorkspaceMode; allowedEmails?: string[] }
+  updates: {
+    restaurantName?: string;
+    mode?: WorkspaceMode;
+    allowedEmails?: string[];
+    backgroundTheme?: WorkspaceTheme;
+  }
 ): Promise<void> {
   const wsPath = `workspaces/${workspaceId}`;
   try {
@@ -425,6 +433,14 @@ export async function updateWorkspaceMeta(
             .filter((e) => e.length >= 3 && e.includes('@'))
         )
       ).slice(0, 25);
+    }
+    if (updates.backgroundTheme !== undefined) {
+      clean.backgroundTheme = updates.backgroundTheme === 'TIRUMALA' ? 'TIRUMALA' : 'STANDARD';
+      try {
+        localStorage.setItem(`sp_theme_${workspaceId}`, String(clean.backgroundTheme));
+      } catch {
+        // ignore storage errors
+      }
     }
     await updateDoc(doc(db, 'workspaces', workspaceId), clean);
   } catch (error) {

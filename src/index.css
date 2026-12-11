@@ -9,7 +9,7 @@
 @layer base {
   html, body {
     font-family: var(--font-sans);
-    background-color: #faf6ec;
+    background-color: #f8fafc;
     color: #0f172a;
     -webkit-font-smoothing: antialiased;
   }
@@ -25,6 +25,20 @@
   font-variant-numeric: tabular-nums;
 }
 
+.tirumala-theme-active main .bg-white {
+  background-color: rgba(255, 253, 247, 0.80) !important;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border-color: rgba(217, 170, 82, 0.45);
+}
+
+.tirumala-theme-active main input,
+.tirumala-theme-active main select,
+.tirumala-theme-active main textarea,
+.tirumala-theme-active .fixed .bg-white {
+  background-color: rgba(255, 255, 255, 0.95) !important;
+}
+
 @media print {
   .no-print,
   .tirumala-bg-layer {
@@ -32,6 +46,10 @@
   }
   .print-only {
     display: block !important;
+  }
+  .tirumala-theme-active main .bg-white {
+    background-color: #ffffff !important;
+    backdrop-filter: none !important;
   }
   body {
     background: #ffffff !important;

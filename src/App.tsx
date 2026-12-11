@@ -34,6 +34,7 @@ import type {
   WorkspaceData,
   WorkspaceDoc,
   WorkspaceMode,
+  WorkspaceTheme,
 } from './types/inventory';
 import {
   ALL_TAB_LABELS,
@@ -1046,7 +1047,8 @@ function InventoryAppInner() {
     mode: WorkspaceMode,
     adminUser: string,
     adminPass: string,
-    clientEmails: string[]
+    clientEmails: string[],
+    backgroundTheme: WorkspaceTheme = 'STANDARD'
   ) => {
     if (!firebaseUser || !firebaseUser.email) return;
     const wsId = `ws_${Date.now()}_${firebaseUser.uid.slice(0, 6)}`;
@@ -1058,8 +1060,17 @@ function InventoryAppInner() {
       firebaseUser.email,
       adminUser,
       adminPass,
-      clientEmails
+      clientEmails,
+      backgroundTheme
     );
+    try {
+      localStorage.setItem(
+        `sp_theme_${created.id}`,
+        created.backgroundTheme === 'TIRUMALA' ? 'TIRUMALA' : 'STANDARD'
+      );
+    } catch {
+      // ignore
+    }
     setWorkspaces((prev) => [...prev, created]);
     setOperatorSession(null);
     setSelectedWsId(created.id);
@@ -1079,8 +1090,59 @@ function InventoryAppInner() {
     );
   };
 
+  const handleUpdateWorkspaceTheme = async (wsId: string, theme: WorkspaceTheme) => {
+    try {
+      await updateWorkspaceMeta(wsId, { backgroundTheme: theme });
+      setWorkspaces((prev) =>
+        prev.map((w) => (w.id === wsId ? { ...w, backgroundTheme: theme } : w))
+      );
+      setBootHeader((prev) =>
+        prev && prev.workspace.workspaceId === wsId
+          ? { ...prev, workspace: { ...prev.workspace, backgroundTheme: theme } }
+          : prev
+      );
+      setWsData((prev) =>
+        prev && prev.workspace.workspaceId === wsId
+          ? { ...prev, workspace: { ...prev.workspace, backgroundTheme: theme } }
+          : prev
+      );
+      notify(
+        'success',
+        theme === 'TIRUMALA'
+          ? 'Tirumala Seven Hills & Temple theme enabled for this outlet.'
+          : 'Switched outlet to Standard Clean theme.'
+      );
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Could not update outlet theme.');
+    }
+  };
+
   const effectiveWorkspace = wsData?.workspace || bootHeader?.workspace || null;
   const effectiveStaffUsers = wsData ? wsData.staffUsers : bootHeader?.staffUsers ?? null;
+
+  useEffect(() => {
+    if (!effectiveWorkspace) return;
+    try {
+      localStorage.setItem(
+        `sp_theme_${effectiveWorkspace.workspaceId}`,
+        effectiveWorkspace.backgroundTheme === 'TIRUMALA' ? 'TIRUMALA' : 'STANDARD'
+      );
+    } catch {
+      // ignore
+    }
+  }, [effectiveWorkspace]);
+
+  const loadingOutletHasTirumala = useMemo(() => {
+    if (effectiveWorkspace?.backgroundTheme) {
+      return effectiveWorkspace.backgroundTheme === 'TIRUMALA';
+    }
+    if (!selectedWsId) return false;
+    try {
+      return localStorage.getItem(`sp_theme_${selectedWsId}`) === 'TIRUMALA';
+    } catch {
+      return false;
+    }
+  }, [effectiveWorkspace, selectedWsId]);
 
   if (!firebaseUser || !selectedWsId || !wsData || !operatorSession) {
     if (
@@ -1091,16 +1153,28 @@ function InventoryAppInner() {
       (operatorSession !== null || !effectiveWorkspace || effectiveStaffUsers === null)
     ) {
       return (
-        <div className="min-h-screen relative bg-[#faf6ec] flex items-center justify-center p-6">
-          <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden tirumala-bg-layer">
-            <img
-              src={tirumalaBg}
-              alt=""
-              className="w-full h-full object-cover object-center opacity-28"
-            />
-            <div className="absolute inset-0 bg-gradient-to-b from-[#faf5e6]/80 via-[#fbf8ef]/75 to-[#f3efe2]/85" />
-          </div>
-          <div className="relative z-10 max-w-sm w-full bg-white/95 backdrop-blur-sm border border-amber-200/80 rounded-xl p-6 text-center shadow-md space-y-3">
+        <div
+          className={`min-h-screen relative flex items-center justify-center p-6 ${
+            loadingOutletHasTirumala ? 'bg-transparent' : 'bg-slate-50'
+          }`}
+        >
+          {loadingOutletHasTirumala ? (
+            <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden tirumala-bg-layer">
+              <img
+                src={tirumalaBg}
+                alt=""
+                className="w-full h-full object-cover object-[center_45%] opacity-100"
+              />
+              <div className="absolute inset-0 bg-gradient-to-b from-amber-950/15 via-transparent to-amber-950/20" />
+            </div>
+          ) : null}
+          <div
+            className={`relative z-10 max-w-sm w-full rounded-xl p-6 text-center shadow-md space-y-3 ${
+              loadingOutletHasTirumala
+                ? 'bg-white/85 backdrop-blur-md border border-amber-300/80'
+                : 'bg-white border border-slate-200'
+            }`}
+          >
             {loadingData ? (
               <div className="w-8 h-8 border-2 border-teal-700 border-t-transparent rounded-full animate-spin mx-auto" />
             ) : null}
@@ -1209,6 +1283,7 @@ function InventoryAppInner() {
           onCreateWorkspace={handleCreateWorkspace}
           onRenameWorkspace={handleRenameWorkspace}
           onUpdateWorkspaceEmails={handleUpdateWorkspaceEmails}
+          onUpdateWorkspaceTheme={handleUpdateWorkspaceTheme}
           onOperatorLogin={handleOperatorLogin}
           authError={authError}
           lockedSiteId={lockedSiteId}
@@ -1387,6 +1462,9 @@ function InventoryAppInner() {
         refreshing={loadingData}
         soundMuted={soundMuted}
         onToggleSoundMute={toggleSoundMute}
+        onToggleTheme={(nextTheme) =>
+          void handleUpdateWorkspaceTheme(wsData.workspace.workspaceId, nextTheme)
+        }
         canSwitchWorkspace={canSwitchWorkspace}
         canSwitchStaff={!isDirectStaffAccount}
         onSelectTab={setActiveTab}

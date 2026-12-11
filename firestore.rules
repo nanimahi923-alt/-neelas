@@ -92,7 +92,7 @@ service cloud.firestore {
 
     function isValidWorkspace(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'restaurantName', 'mode', 'ownerUid', 'ownerEmail', 'allowedEmails', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'restaurantName', 'mode', 'ownerUid', 'ownerEmail', 'allowedEmails', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'restaurantName', 'mode', 'ownerUid', 'ownerEmail', 'allowedEmails', 'backgroundTheme', 'createdAt', 'updatedAt'])
         && data.workspaceId == workspaceId
         && isReqStr(data, 'restaurantName', 1, 160)
         && data.mode in ['RESTAURANT', 'CENTRAL_STORE']
@@ -101,6 +101,7 @@ service cloud.firestore {
         && data.allowedEmails is list
         && data.allowedEmails.size() <= 25
         && (data.allowedEmails.size() == 0 || data.allowedEmails[0] is string)
+        && (!('backgroundTheme' in data) || data.backgroundTheme in ['STANDARD', 'TIRUMALA'])
         && data.createdAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -571,16 +572,19 @@ service cloud.firestore {
         && incoming().ownerEmail.lower() == tokenEmailLower()
         && incoming().createdAt == request.time
         && isAdmin();
-      allow update: if isValidId(workspaceId) && isEmailVerified()
+      allow update: if isValidId(workspaceId)
         && isValidWorkspace(incoming(), workspaceId)
         && incoming().ownerUid == existing().ownerUid
         && incoming().ownerEmail == existing().ownerEmail
         && incoming().workspaceId == existing().workspaceId
         && incoming().createdAt == existing().createdAt
         && (
-          isAdmin() ||
-          (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['restaurantName', 'mode', 'allowedEmails', 'updatedAt'])) ||
-          (tokenEmail() != '' && existing().allowedEmails is list && (tokenEmail() in existing().allowedEmails || tokenEmailLower() in existing().allowedEmails) && incoming().diff(existing()).affectedKeys().hasOnly(['allowedEmails', 'updatedAt']))
+          (isEmailVerified() && (
+            isAdmin() ||
+            (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['restaurantName', 'mode', 'allowedEmails', 'backgroundTheme', 'updatedAt'])) ||
+            (tokenEmail() != '' && existing().allowedEmails is list && (tokenEmail() in existing().allowedEmails || tokenEmailLower() in existing().allowedEmails) && incoming().diff(existing()).affectedKeys().hasOnly(['restaurantName', 'mode', 'allowedEmails', 'backgroundTheme', 'updatedAt']))
+          )) ||
+          (isWorkspaceStaffAdmin(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['restaurantName', 'mode', 'backgroundTheme', 'updatedAt']))
         );
       allow delete: if isValidId(workspaceId) && isAdmin();
 

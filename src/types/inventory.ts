@@ -1,4 +1,5 @@
 export type WorkspaceMode = 'RESTAURANT' | 'CENTRAL_STORE';
+export type WorkspaceTheme = 'STANDARD' | 'TIRUMALA';
 
 export type StaffRole =
   | 'ADMIN'
@@ -173,6 +174,7 @@ export interface WorkspaceDoc {
   ownerUid: string;
   ownerEmail: string;
   allowedEmails: string[];
+  backgroundTheme?: WorkspaceTheme;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

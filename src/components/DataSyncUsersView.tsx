@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -20,6 +20,7 @@ import type {
   TabKey,
   WorkspaceData,
   WorkspaceMode,
+  WorkspaceTheme,
 } from '../types/inventory';
 import { ALL_TAB_LABELS, ROLE_DEFAULT_TABS, ROLE_LABELS, STAFF_ROLES } from '../types/inventory';
 import {
@@ -79,8 +80,15 @@ export function DataSyncUsersView({
   // ==================== WORKSPACE SETTINGS & EMAIL ACCESS ====================
   const [wsName, setWsName] = useState(data.workspace.restaurantName);
   const [wsMode, setWsMode] = useState<WorkspaceMode>(data.workspace.mode);
+  const [wsTheme, setWsTheme] = useState<WorkspaceTheme>(data.workspace.backgroundTheme || 'STANDARD');
   const [newAllowedEmail, setNewAllowedEmail] = useState('');
   const [savingWs, setSavingWs] = useState(false);
+
+  useEffect(() => {
+    setWsName(data.workspace.restaurantName);
+    setWsMode(data.workspace.mode);
+    setWsTheme(data.workspace.backgroundTheme || 'STANDARD');
+  }, [data.workspace.workspaceId, data.workspace.restaurantName, data.workspace.mode, data.workspace.backgroundTheme]);
 
   // ==================== STAFF USERS ====================
   const [sUsername, setSUsername] = useState('');
@@ -269,8 +277,9 @@ export function DataSyncUsersView({
       await updateWorkspaceMeta(wsId, {
         restaurantName: wsName,
         mode: wsMode,
+        backgroundTheme: wsTheme,
       });
-      notify('success', 'Store settings updated.');
+      notify('success', 'Store settings & outlet theme updated.');
       await onReload();
     } finally {
       setSavingWs(false);
@@ -757,6 +766,20 @@ export function DataSyncUsersView({
                   <option value="RESTAURANT">Restaurant / Outlet Store</option>
                   <option value="CENTRAL_STORE">Central Store & Dispatch</option>
                 </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className={labelCls}>Outlet Background Theme (Optional)</label>
+                <select
+                  className={selectCls}
+                  value={wsTheme}
+                  onChange={(e) => setWsTheme(e.target.value as WorkspaceTheme)}
+                >
+                  <option value="STANDARD">Standard Clean Theme (Default)</option>
+                  <option value="TIRUMALA">Tirumala Seven Hills &amp; Sri Venkateswara Swamy Temple</option>
+                </select>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Applies only to this outlet ({data.workspace.restaurantName}). Other outlets keep their own theme choice.
+                </p>
               </div>
             </div>
             <button type="submit" disabled={savingWs} className={btnSecondaryCls}>
