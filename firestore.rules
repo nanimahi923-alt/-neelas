@@ -129,7 +129,7 @@ service cloud.firestore {
 
     function isValidItem(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'name', 'category', 'packSize', 'packQty', 'uom', 'gst', 'minStock', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'legacyId', 'name', 'department', 'brand', 'hsnCode', 'category', 'packSize', 'packQty', 'packCapacityUom', 'uom', 'unit', 'gst', 'minStock', 'minStockUnit', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'name', 'department', 'brand', 'hsnCode', 'category', 'packSize', 'packQty', 'packCapacityUom', 'uom', 'unit', 'gst', 'minStock', 'minStockUnit', 'itemNature', 'updatedAt'])
         && data.workspaceId == workspaceId
         && isOptNum(data, 'legacyId')
         && isReqStr(data, 'name', 1, 180)
@@ -145,6 +145,7 @@ service cloud.firestore {
         && data.gst is number && data.gst >= 0 && data.gst <= 100
         && data.minStock is number && data.minStock >= 0
         && isOptStr(data, 'minStockUnit', 40)
+        && (!('itemNature' in data) || data.itemNature in ['PERISHABLE', 'DRY_GROCERY', 'GENERAL'])
         && data.updatedAt == request.time;
     }
 
@@ -194,7 +195,7 @@ service cloud.firestore {
 
     function isValidPurchaseOrder(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'poNo', 'dt', 'supplier', 'status', 'lines', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'legacyId', 'poNo', 'dt', 'supplier', 'expectedDate', 'status', 'notes', 'lines', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'poNo', 'dt', 'supplier', 'expectedDate', 'status', 'notes', 'linkedReqNos', 'lines', 'updatedAt'])
         && data.workspaceId == workspaceId
         && isOptNum(data, 'legacyId')
         && isReqStr(data, 'poNo', 1, 60)
@@ -203,6 +204,7 @@ service cloud.firestore {
         && isOptStr(data, 'expectedDate', 25)
         && isReqStr(data, 'status', 1, 40)
         && isOptStr(data, 'notes', 400)
+        && (!( 'linkedReqNos' in data ) || (data.linkedReqNos is list && data.linkedReqNos.size() <= 50 && (data.linkedReqNos.size() == 0 || data.linkedReqNos[0] is string)))
         && data.lines is list && data.lines.size() <= 150
         && (data.lines.size() == 0 || data.lines[0] is map)
         && data.updatedAt == request.time;
@@ -387,7 +389,7 @@ service cloud.firestore {
         && isReqStr(data, 'pwHash', 1, 300)
         && isOptStr(data, 'authUid', 128)
         && isOptStr(data, 'authEmail', 160)
-        && data.role in ['ADMIN', 'MANAGER', 'KITCHEN_HEAD', 'BAR_MANAGER', 'SERVICE_MANAGER', 'CASHIER', 'STORE', 'ACCOUNTS', 'DEPARTMENT', 'VIEWER', 'VIEW_ALL']
+        && data.role in ['ADMIN', 'MANAGER', 'KITCHEN_HEAD', 'SOUS_CHEF', 'BAR_MANAGER', 'SERVICE_MANAGER', 'CASHIER', 'STORE', 'ACCOUNTS', 'DEPARTMENT', 'VIEWER', 'VIEW_ALL']
         && isOptStr(data, 'department', 120)
         && (!( 'assignedDepartments' in data ) || (data.assignedDepartments is list && data.assignedDepartments.size() <= 30 && (data.assignedDepartments.size() == 0 || data.assignedDepartments[0] is string)))
         && isOptStr(data, 'location', 120)
@@ -404,7 +406,7 @@ service cloud.firestore {
         && data.workspaceId == workspaceId
         && isReqStr(data, 'staffDocId', 1, 128)
         && isReqStr(data, 'username', 1, 80)
-        && data.role in ['ADMIN', 'MANAGER', 'KITCHEN_HEAD', 'BAR_MANAGER', 'SERVICE_MANAGER', 'CASHIER', 'STORE', 'ACCOUNTS', 'DEPARTMENT', 'VIEWER', 'VIEW_ALL']
+        && data.role in ['ADMIN', 'MANAGER', 'KITCHEN_HEAD', 'SOUS_CHEF', 'BAR_MANAGER', 'SERVICE_MANAGER', 'CASHIER', 'STORE', 'ACCOUNTS', 'DEPARTMENT', 'VIEWER', 'VIEW_ALL']
         && isOptStr(data, 'department', 120)
         && (!( 'assignedDepartments' in data ) || (data.assignedDepartments is list && data.assignedDepartments.size() <= 30 && (data.assignedDepartments.size() == 0 || data.assignedDepartments[0] is string)))
         && isOptStr(data, 'location', 120)
@@ -495,7 +497,7 @@ service cloud.firestore {
 
     function isValidStockRequisition(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'reqNo', 'dt', 'department', 'requestedBy', 'priority', 'status', 'lines', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'legacyId', 'reqNo', 'dt', 'neededBy', 'department', 'requestedBy', 'priority', 'status', 'notes', 'storeRemarks', 'linkedIssueNos', 'lines', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'reqNo', 'dt', 'neededBy', 'department', 'requestedBy', 'priority', 'status', 'notes', 'storeRemarks', 'linkedIssueNos', 'requisitionKind', 'requiresChefHeadApproval', 'autoApprovedReason', 'sousChefApprovedBy', 'sousChefApprovedAt', 'deptHeadApprovedBy', 'deptHeadApprovedAt', 'lines', 'updatedAt'])
         && data.workspaceId == workspaceId
         && isOptNum(data, 'legacyId')
         && isReqStr(data, 'reqNo', 1, 60)
@@ -508,6 +510,13 @@ service cloud.firestore {
         && isOptStr(data, 'notes', 400)
         && isOptStr(data, 'storeRemarks', 400)
         && (!( 'linkedIssueNos' in data ) || (data.linkedIssueNos is list && data.linkedIssueNos.size() <= 30 && (data.linkedIssueNos.size() == 0 || data.linkedIssueNos[0] is string)))
+        && (!( 'requisitionKind' in data ) || data.requisitionKind in ['PERISHABLE_MAIN_KITCHEN', 'DRY_GROCERY', 'GENERAL'])
+        && (!( 'requiresChefHeadApproval' in data ) || data.requiresChefHeadApproval is bool)
+        && isOptStr(data, 'autoApprovedReason', 160)
+        && isOptStr(data, 'sousChefApprovedBy', 120)
+        && isOptStr(data, 'sousChefApprovedAt', 40)
+        && isOptStr(data, 'deptHeadApprovedBy', 120)
+        && isOptStr(data, 'deptHeadApprovedAt', 40)
         && data.lines is list && data.lines.size() <= 120
         && (data.lines.size() == 0 || data.lines[0] is map)
         && data.updatedAt == request.time;
@@ -586,7 +595,7 @@ service cloud.firestore {
         allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && isWorkspaceMember(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidItem(incoming(), workspaceId);
         allow update: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidItem(incoming(), workspaceId)
-          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'department', 'brand', 'hsnCode', 'category', 'packSize', 'packQty', 'packCapacityUom', 'uom', 'unit', 'gst', 'minStock', 'minStockUnit', 'updatedAt']));
+          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'department', 'brand', 'hsnCode', 'category', 'packSize', 'packQty', 'packCapacityUom', 'uom', 'unit', 'gst', 'minStock', 'minStockUnit', 'itemNature', 'updatedAt']));
         allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
       }
 
@@ -622,7 +631,7 @@ service cloud.firestore {
         allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && isWorkspaceMember(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidPurchaseOrder(incoming(), workspaceId);
         allow update: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidPurchaseOrder(incoming(), workspaceId)
-          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['poNo', 'dt', 'supplier', 'expectedDate', 'status', 'notes', 'lines', 'updatedAt']));
+          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['poNo', 'dt', 'supplier', 'expectedDate', 'status', 'notes', 'linkedReqNos', 'lines', 'updatedAt']));
         allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
       }
 
@@ -768,7 +777,7 @@ service cloud.firestore {
         allow create: if isValidId(workspaceId) && isValidId(docId) && isValidStockRequisition(incoming(), workspaceId) && isWorkspaceMember(workspaceId);
         allow update: if isValidId(workspaceId) && isValidId(docId) && isValidStockRequisition(incoming(), workspaceId) && isWorkspaceMember(workspaceId) && (
           isAdmin() ||
-          (!(existing().status in ['ISSUED', 'REJECTED']) && incoming().diff(existing()).affectedKeys().hasOnly(['neededBy', 'priority', 'status', 'notes', 'storeRemarks', 'linkedIssueNos', 'lines', 'updatedAt']))
+          (!(existing().status in ['ISSUED', 'REJECTED']) && incoming().diff(existing()).affectedKeys().hasOnly(['neededBy', 'priority', 'status', 'notes', 'storeRemarks', 'linkedIssueNos', 'requisitionKind', 'requiresChefHeadApproval', 'autoApprovedReason', 'sousChefApprovedBy', 'sousChefApprovedAt', 'deptHeadApprovedBy', 'deptHeadApprovedAt', 'lines', 'updatedAt']))
         );
         allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
       }

@@ -4,6 +4,7 @@ export type StaffRole =
   | 'ADMIN'
   | 'MANAGER'
   | 'KITCHEN_HEAD'
+  | 'SOUS_CHEF'
   | 'BAR_MANAGER'
   | 'SERVICE_MANAGER'
   | 'CASHIER'
@@ -17,6 +18,7 @@ export const STAFF_ROLES: StaffRole[] = [
   'ADMIN',
   'MANAGER',
   'KITCHEN_HEAD',
+  'SOUS_CHEF',
   'BAR_MANAGER',
   'SERVICE_MANAGER',
   'STORE',
@@ -30,9 +32,10 @@ export const STAFF_ROLES: StaffRole[] = [
 export const ROLE_LABELS: Record<StaffRole, string> = {
   ADMIN: 'Admin (Full Access)',
   MANAGER: 'Manager (Operations / Assigned Depts)',
-  KITCHEN_HEAD: 'Kitchen Head (Kitchen Depts + Requisition)',
-  BAR_MANAGER: 'Bar Manager (Bar Dept + Requisition)',
-  SERVICE_MANAGER: 'Service Manager (Service Depts + Requisition)',
+  KITCHEN_HEAD: 'Kitchen / Department Head (Auto-Approved Requisitions)',
+  SOUS_CHEF: 'Sous Chef (Approve Dept Requisitions + Main Kitchen)',
+  BAR_MANAGER: 'Bar Manager / Head (Bar Dept + Auto-Approved Requisitions)',
+  SERVICE_MANAGER: 'Service Manager / Head (Service Depts + Auto-Approved Requisitions)',
   STORE: 'Store Keeper (GRN + Dispatch + Requisition)',
   CASHIER: 'Cashier (POS Billing)',
   ACCOUNTS: 'Accounts & Finance',
@@ -94,6 +97,7 @@ export const ROLE_DEFAULT_TABS: Record<StaffRole, TabKey[] | 'ALL' | 'ALL_EXCEPT
   ADMIN: 'ALL',
   MANAGER: 'ALL_EXCEPT_USERS',
   KITCHEN_HEAD: ['stock_requisition'],
+  SOUS_CHEF: ['stock_requisition'],
   BAR_MANAGER: ['stock_requisition'],
   SERVICE_MANAGER: ['stock_requisition'],
   CASHIER: ['dashboard', 'pos_billing', 'reports'],
@@ -218,6 +222,7 @@ export interface ItemDoc {
   gst: number;
   minStock: number;
   minStockUnit?: string;
+  itemNature?: 'PERISHABLE' | 'DRY_GROCERY' | 'GENERAL';
   updatedAt?: unknown;
 }
 
@@ -291,6 +296,7 @@ export interface PurchaseOrderDoc {
   expectedDate?: string;
   status: string;
   notes?: string;
+  linkedReqNos?: string[];
   lines: PurchaseOrderLine[];
   updatedAt?: unknown;
 }
@@ -617,6 +623,13 @@ export interface StockRequisitionDoc {
   notes?: string;
   storeRemarks?: string;
   linkedIssueNos?: string[];
+  requisitionKind?: 'PERISHABLE_MAIN_KITCHEN' | 'DRY_GROCERY' | 'GENERAL';
+  requiresChefHeadApproval?: boolean;
+  autoApprovedReason?: string;
+  sousChefApprovedBy?: string;
+  sousChefApprovedAt?: string;
+  deptHeadApprovedBy?: string;
+  deptHeadApprovedAt?: string;
   lines: StockRequisitionLine[];
   updatedAt?: unknown;
 }
@@ -683,6 +696,7 @@ export function resolveStaffDepartments(
 export const DEPARTMENT_LANDING_ROLES: StaffRole[] = [
   'DEPARTMENT',
   'KITCHEN_HEAD',
+  'SOUS_CHEF',
   'BAR_MANAGER',
   'SERVICE_MANAGER',
 ];

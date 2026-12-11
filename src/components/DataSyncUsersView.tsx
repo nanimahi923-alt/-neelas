@@ -106,6 +106,22 @@ export function DataSyncUsersView({
       .map((d) => d.name);
 
   const suggestDeptsForRole = (role: StaffRole): string[] => {
+    if (role === 'SOUS_CHEF') {
+      return matchDeptsByKeywords([
+        'MAIN KITCHEN',
+        'CENTRAL KITCHEN',
+        'KITCHEN',
+        'TANDOOR',
+        'INDIAN',
+        'CHINESE',
+        'CONTINENTAL',
+        'BAKERY',
+        'CONTI',
+        'BIRYANI',
+        'PANTRY',
+        'PREP',
+      ]);
+    }
     if (role === 'KITCHEN_HEAD') {
       return matchDeptsByKeywords([
         'KITCHEN',
@@ -882,6 +898,15 @@ export function DataSyncUsersView({
                     </option>
                   ))}
                 </select>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  {sRole === 'SOUS_CHEF'
+                    ? 'Approves kitchen Dry Grocery requisitions and raises Main Kitchen Perishable requisitions.'
+                    : sRole === 'KITCHEN_HEAD' || sRole === 'BAR_MANAGER' || sRole === 'SERVICE_MANAGER'
+                    ? 'Department Head requisitions are auto-approved (no approval needed) and can give final Head approval.'
+                    : sRole === 'DEPARTMENT'
+                    ? 'Dry Grocery requisitions require Sous Chef & Department Head approval before Store issue.'
+                    : 'Full role access per selected tabs below.'}
+                </p>
               </div>
               <div>
                 <label className={labelCls}>Location</label>

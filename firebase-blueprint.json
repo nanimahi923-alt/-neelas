@@ -76,6 +76,7 @@
         "gst": { "type": "number" },
         "minStock": { "type": "number" },
         "minStockUnit": { "type": "string", "maxLength": 40 },
+        "itemNature": { "type": "string", "enum": ["PERISHABLE", "DRY_GROCERY", "GENERAL"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workspaceId", "name", "category", "packSize", "packQty", "uom", "gst", "minStock", "updatedAt"]
@@ -145,6 +146,7 @@
         "expectedDate": { "type": "string", "maxLength": 25 },
         "status": { "type": "string", "maxLength": 40 },
         "notes": { "type": "string", "maxLength": 400 },
+        "linkedReqNos": { "type": "array", "description": "Linked Stock Requisition numbers covered by this PO (max 50)." },
         "lines": { "type": "array" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -358,7 +360,7 @@
         "pwHash": { "type": "string", "maxLength": 300 },
         "authUid": { "type": "string", "maxLength": 128 },
         "authEmail": { "type": "string", "maxLength": 160 },
-        "role": { "type": "string", "enum": ["ADMIN", "MANAGER", "KITCHEN_HEAD", "BAR_MANAGER", "SERVICE_MANAGER", "CASHIER", "STORE", "ACCOUNTS", "DEPARTMENT", "VIEWER", "VIEW_ALL"] },
+        "role": { "type": "string", "enum": ["ADMIN", "MANAGER", "KITCHEN_HEAD", "SOUS_CHEF", "BAR_MANAGER", "SERVICE_MANAGER", "CASHIER", "STORE", "ACCOUNTS", "DEPARTMENT", "VIEWER", "VIEW_ALL"] },
         "department": { "type": "string", "maxLength": 120 },
         "assignedDepartments": { "type": "array", "description": "Optional list of assigned department names for multi-department access (max 30)." },
         "location": { "type": "string", "maxLength": 120 },
@@ -378,7 +380,7 @@
         "workspaceId": { "type": "string", "maxLength": 128 },
         "staffDocId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "username": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "role": { "type": "string", "enum": ["ADMIN", "MANAGER", "KITCHEN_HEAD", "BAR_MANAGER", "SERVICE_MANAGER", "CASHIER", "STORE", "ACCOUNTS", "DEPARTMENT", "VIEWER", "VIEW_ALL"] },
+        "role": { "type": "string", "enum": ["ADMIN", "MANAGER", "KITCHEN_HEAD", "SOUS_CHEF", "BAR_MANAGER", "SERVICE_MANAGER", "CASHIER", "STORE", "ACCOUNTS", "DEPARTMENT", "VIEWER", "VIEW_ALL"] },
         "department": { "type": "string", "maxLength": 120 },
         "assignedDepartments": { "type": "array", "description": "Optional list of assigned department names for multi-department access (max 30)." },
         "location": { "type": "string", "maxLength": 120 },
@@ -491,6 +493,13 @@
         "notes": { "type": "string", "maxLength": 400 },
         "storeRemarks": { "type": "string", "maxLength": 400 },
         "linkedIssueNos": { "type": "array", "description": "Linked issue/dispatch slip numbers (max 30)." },
+        "requisitionKind": { "type": "string", "enum": ["PERISHABLE_MAIN_KITCHEN", "DRY_GROCERY", "GENERAL"] },
+        "requiresChefHeadApproval": { "type": "boolean" },
+        "autoApprovedReason": { "type": "string", "maxLength": 160 },
+        "sousChefApprovedBy": { "type": "string", "maxLength": 120 },
+        "sousChefApprovedAt": { "type": "string", "maxLength": 40 },
+        "deptHeadApprovedBy": { "type": "string", "maxLength": 120 },
+        "deptHeadApprovedAt": { "type": "string", "maxLength": 40 },
         "lines": { "type": "array", "description": "Requested item lines (max 120)." },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

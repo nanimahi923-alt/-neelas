@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Edit3, Plus, Printer, Trash2, X } from 'lucide-react';
+import { CheckCircle2, ClipboardList, Edit3, Plus, Printer, Trash2, X } from 'lucide-react';
 import type {
   PurchaseOrderDoc,
   PurchaseOrderLine,
+  StockRequisitionDoc,
   TabKey,
   WorkspaceData,
 } from '../types/inventory';
@@ -22,6 +23,12 @@ import {
   todayStr,
   vendorInvoiceGroups,
 } from '../utils/fifo';
+import {
+  classifyItemNature,
+  hasPendingMandatoryApprovals,
+  isMainKitchenDepartment,
+  itemNatureLabel,
+} from '../utils/itemClassification';
 import {
   btnDangerCls,
   btnPrimaryCls,
@@ -94,6 +101,7 @@ export function PurchaseView({
   const [poGst, setPoGst] = useState('0');
   const [poRateSource, setPoRateSource] = useState('');
   const [poLines, setPoLines] = useState<PurchaseOrderLine[]>([]);
+  const [poLinkedReqNos, setPoLinkedReqNos] = useState<string[]>([]);
   const [savingPo, setSavingPo] = useState(false);
   const [printPo, setPrintPo] = useState<PurchaseOrderDoc | null>(null);
 
@@ -169,7 +177,145 @@ export function PurchaseView({
     return filtered.length ? filtered : sortedItems;
   }, [sortedVendors, sortedItems, supplier]);
 
+  // ==================== REQUISITION -> PO ENFORCEMENT & QUEUE ====================
+  const activeMainKitchenPerishableSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of data.stockRequisitions) {
+      if (r.status === 'REJECTED') continue;
+      if (!isMainKitchenDepartment(r.department)) continue;
+      for (const ln of r.lines) {
+        set.add(normKey(ln.item));
+      }
+    }
+    return set;
+  }, [data.stockRequisitions]);
+
+  const linkedReqPoLookup = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const po of data.purchaseOrders) {
+      for (const rn of po.linkedReqNos || []) {
+        const key = normKey(rn);
+        const list = map.get(key) || [];
+        list.push(po.poNo);
+        map.set(key, list);
+      }
+    }
+    return map;
+  }, [data.purchaseOrders]);
+
+  const readyRequisitionsForPo = useMemo(() => {
+    return [...data.stockRequisitions]
+      .filter((r) => {
+        if (r.status === 'REJECTED' || r.status === 'ISSUED') return false;
+        const isMain = isMainKitchenDepartment(r.department);
+        const hasPerishable = r.lines.some((ln) => {
+          const it = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
+          return classifyItemNature(it, ln.category) === 'PERISHABLE';
+        });
+        if (isMain && hasPerishable) return true;
+        return (
+          !hasPendingMandatoryApprovals(r) &&
+          (r.status === 'APPROVED' || r.status === 'PARTIAL')
+        );
+      })
+      .sort((a, b) => (a.dt > b.dt ? -1 : a.dt < b.dt ? 1 : (b.legacyId || 0) - (a.legacyId || 0)));
+  }, [data.stockRequisitions, sortedItems]);
+
+  const selectedPoItemMaster = useMemo(
+    () => sortedItems.find((i) => normKey(i.name) === normKey(poItem)) || null,
+    [sortedItems, poItem]
+  );
+
+  const selectedPoItemMissingMainReq = useMemo(() => {
+    if (!selectedPoItemMaster) return false;
+    return (
+      classifyItemNature(selectedPoItemMaster) === 'PERISHABLE' &&
+      !activeMainKitchenPerishableSet.has(normKey(selectedPoItemMaster.name))
+    );
+  }, [selectedPoItemMaster, activeMainKitchenPerishableSet]);
+
+  const poDraftMissingPerishables = useMemo(() => {
+    const missing: string[] = [];
+    for (const ln of poLines) {
+      const it = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
+      if (classifyItemNature(it, ln.category) === 'PERISHABLE') {
+        if (!activeMainKitchenPerishableSet.has(normKey(ln.item))) {
+          missing.push(ln.item);
+        }
+      }
+    }
+    return Array.from(new Set(missing));
+  }, [poLines, sortedItems, activeMainKitchenPerishableSet]);
+
   // ==================== PO LOGIC ====================
+  const handlePoSupplierChange = (vendorName: string) => {
+    setPoSupplier(vendorName);
+    if (!vendorName) return;
+    setPoLines((prev) =>
+      prev.map((ln) => {
+        if (ln.rate > 0) return ln;
+        const contract = findContractRate(vendorName, ln.item, poDt);
+        if (!contract) return ln;
+        const nextAmt = ln.qty * contract.rate * (1 + (ln.gst || 0) / 100);
+        return {
+          ...ln,
+          rate: contract.rate,
+          amount: nextAmt,
+          rateSource: 'CONTRACT',
+        };
+      })
+    );
+  };
+
+  const loadRequisitionIntoPo = (req: StockRequisitionDoc) => {
+    setPoLines((prev) => {
+      const next = [...prev];
+      for (const ln of req.lines) {
+        const remQty = Math.max(
+          0,
+          Number(ln.requestedQty || 0) - Number(ln.issuedQty || 0)
+        );
+        const qtyToOrder = remQty > 0 ? remQty : Number(ln.requestedQty || 0);
+        if (qtyToOrder <= 0) continue;
+        const it = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
+        const gst = Number(it?.gst || 0);
+        const contract = poSupplier ? findContractRate(poSupplier, ln.item, poDt) : null;
+        const rate = contract ? contract.rate : 0;
+        const existingIdx = next.findIndex((p) => normKey(p.item) === normKey(ln.item));
+        if (existingIdx >= 0) {
+          const ex = next[existingIdx];
+          const updatedQty = Number((ex.qty + qtyToOrder).toFixed(3));
+          const effRate = ex.rate > 0 ? ex.rate : rate;
+          next[existingIdx] = {
+            ...ex,
+            qty: updatedQty,
+            rate: effRate,
+            amount: updatedQty * effRate * (1 + (ex.gst || 0) / 100),
+          };
+        } else {
+          next.push({
+            item: ln.item,
+            category: ln.category || it?.category || '',
+            packSize: it?.packSize || 'LOOSE',
+            packQty: it?.packQty || 1,
+            uom: ln.uom || it?.uom || 'NOS',
+            qty: qtyToOrder,
+            rate,
+            gst,
+            amount: qtyToOrder * rate * (1 + gst / 100),
+            rateSource: contract ? 'CONTRACT' : '',
+          });
+        }
+      }
+      return next;
+    });
+    setPoLinkedReqNos((prev) => (prev.includes(req.reqNo) ? prev : [...prev, req.reqNo]));
+    setPoNotes((prev) =>
+      prev.trim() ? prev : `Against ${req.reqNo} (${req.department})`
+    );
+    notify('info', `Loaded ${req.reqNo} (${req.department}) into Purchase Order draft.`);
+  };
+
   const handlePoItemSelect = (name: string) => {
     setPoItem(name);
     const it = sortedItems.find((i) => normKey(i.name) === normKey(name));
@@ -219,6 +365,21 @@ export function PurchaseView({
       notify('error', 'Select Vendor and add at least one line item.');
       return;
     }
+    if (poDraftMissingPerishables.length > 0) {
+      const msg = `Perishable item(s) (${poDraftMissingPerishables.join(', ')}) require a Stock Requisition from MAIN KITCHEN before placing a Purchase Order.`;
+      if (!isAdmin) {
+        notify('error', msg);
+        return;
+      }
+      const ok = await requireAdminApproval(
+        'Emergency PO Without Main Kitchen Requisition',
+        poDraftMissingPerishables.join(', ')
+      );
+      if (!ok) {
+        notify('error', msg);
+        return;
+      }
+    }
     setSavingPo(true);
     try {
       const poNo = nextSequenceNo('PO', data.purchaseOrders.map((p) => p.poNo));
@@ -230,10 +391,12 @@ export function PurchaseView({
         expectedDate: clampStr(poExpected, 25),
         status: 'OPEN',
         notes: clampStr(poNotes, 400),
+        linkedReqNos: poLinkedReqNos.slice(0, 50),
         lines: poLines.slice(0, 150),
       });
       notify('success', `Purchase Order ${poNo} created.`);
       setPoLines([]);
+      setPoLinkedReqNos([]);
       setPoNotes('');
       await onReload();
     } finally {
@@ -783,6 +946,9 @@ export function PurchaseView({
                 <p className="text-sm font-semibold text-slate-700">PURCHASE ORDER · {printPo.poNo}</p>
                 <p className="text-xs text-slate-500">
                   Date: {printPo.dt} · Expected: {printPo.expectedDate || 'Immediate'}
+                  {printPo.linkedReqNos && printPo.linkedReqNos.length > 0
+                    ? ` · Requisitions: ${printPo.linkedReqNos.join(', ')}`
+                    : ''}
                 </p>
               </div>
               <div className="text-right">
@@ -826,6 +992,72 @@ export function PurchaseView({
           </div>
         ) : null}
 
+        {/* Requisitions Ready for Purchase Order */}
+        <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3 no-print">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <ClipboardList className="w-4 h-4 text-teal-700" />
+              Requisitions Ready for PO ({readyRequisitionsForPo.length})
+            </div>
+            <span className="text-xs text-slate-500">
+              Main Kitchen Perishables &amp; Approved Dry Grocery Indents
+            </span>
+          </div>
+          {readyRequisitionsForPo.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              No pending Main Kitchen Perishable or Approved Dry Grocery requisitions right now. Perishable items require a Main Kitchen requisition before placing a PO.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-52 overflow-y-auto">
+              {readyRequisitionsForPo.map((r) => {
+                const isMain = isMainKitchenDepartment(r.department);
+                const linkedPos = linkedReqPoLookup.get(normKey(r.reqNo)) || [];
+                const alreadyInDraft = poLinkedReqNos.includes(r.reqNo);
+                return (
+                  <div
+                    key={r.id}
+                    className="border border-slate-200 rounded-md p-2.5 bg-slate-50/70 flex flex-col justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-semibold text-slate-900 num">{r.reqNo}</span>
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] font-semibold rounded border ${
+                            isMain
+                              ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                              : 'text-teal-800 bg-teal-50 border-teal-200'
+                          }`}
+                        >
+                          {isMain ? 'Main Kitchen' : r.department}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 num">
+                        {r.dt} · {r.lines.length} item(s) · {r.status}
+                        {r.autoApprovedReason ? ' · Dept Head Auto' : ''}
+                      </div>
+                      <div className="text-[11px] text-slate-700 mt-1 line-clamp-2">
+                        {r.lines.map((l) => `${l.item} (${formatQty(l.requestedQty)} ${l.uom})`).join(', ')}
+                      </div>
+                      {linkedPos.length > 0 ? (
+                        <div className="text-[10px] font-semibold text-sky-700 mt-1 num">
+                          PO Placed: {linkedPos.join(', ')}
+                        </div>
+                      ) : null}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => loadRequisitionIntoPo(r)}
+                      className={alreadyInDraft ? `${btnSecondaryCls} py-1 text-xs` : `${btnPrimaryCls} py-1 text-xs`}
+                    >
+                      {alreadyInDraft ? 'Loaded in Draft' : 'Load into PO'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 no-print">
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3.5 h-fit">
             <h2 className="text-sm font-semibold text-slate-900">New Purchase Order</h2>
@@ -841,7 +1073,7 @@ export function PurchaseView({
             </div>
             <div>
               <label className={labelCls}>Vendor *</label>
-              <select className={selectCls} value={poSupplier} onChange={(e) => setPoSupplier(e.target.value)}>
+              <select className={selectCls} value={poSupplier} onChange={(e) => handlePoSupplierChange(e.target.value)}>
                 <option value="">Select Vendor</option>
                 {sortedVendors.map((v) => (
                   <option key={v.id} value={v.name}>{v.name}</option>
@@ -853,9 +1085,16 @@ export function PurchaseView({
               <select className={selectCls} value={poItem} onChange={(e) => handlePoItemSelect(e.target.value)}>
                 <option value="">Select Item</option>
                 {sortedItems.map((it) => (
-                  <option key={it.id} value={it.name}>{it.name}</option>
+                  <option key={it.id} value={it.name}>
+                    {it.name} [{itemNatureLabel(classifyItemNature(it))}]
+                  </option>
                 ))}
               </select>
+              {selectedPoItemMissingMainReq ? (
+                <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1">
+                  Perishable item — no active MAIN KITCHEN Stock Requisition found. Raise a Main Kitchen requisition before saving PO.
+                </p>
+              ) : null}
             </div>
             <div className="grid grid-cols-3 gap-2">
               <div>
@@ -874,6 +1113,26 @@ export function PurchaseView({
             <button type="button" onClick={addPoLine} className={`${btnSecondaryCls} w-full`}>
               <Plus className="w-4 h-4" /> Add Line to PO
             </button>
+
+            {poLinkedReqNos.length > 0 ? (
+              <div className="text-xs bg-teal-50 border border-teal-200 text-teal-900 rounded px-2.5 py-1.5 flex items-center justify-between gap-2">
+                <span className="num">Linked Reqs: {poLinkedReqNos.join(', ')}</span>
+                <button
+                  type="button"
+                  onClick={() => setPoLinkedReqNos([])}
+                  className="text-[11px] underline cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+            ) : null}
+
+            {poDraftMissingPerishables.length > 0 ? (
+              <div className="text-xs bg-red-50 border border-red-200 text-red-800 rounded px-2.5 py-1.5">
+                Missing Main Kitchen Requisition for Perishable item(s):{' '}
+                <strong>{poDraftMissingPerishables.join(', ')}</strong>
+              </div>
+            ) : null}
 
             {poLines.length > 0 ? (
               <div className="border border-slate-200 rounded-md divide-y divide-slate-100 max-h-44 overflow-y-auto">
@@ -929,7 +1188,14 @@ export function PurchaseView({
                           <td className="px-4 py-2.5 font-semibold num text-slate-900">{po.poNo}</td>
                           <td className="px-4 py-2.5 num text-slate-600">{po.dt}</td>
                           <td className="px-4 py-2.5 text-slate-800">{po.supplier}</td>
-                          <td className="px-4 py-2.5 text-xs text-slate-600">{po.lines.length} line(s)</td>
+                          <td className="px-4 py-2.5 text-xs text-slate-600">
+                            <div>{po.lines.length} line(s)</div>
+                            {po.linkedReqNos && po.linkedReqNos.length > 0 ? (
+                              <div className="text-[11px] text-teal-700 num">
+                                Req: {po.linkedReqNos.join(', ')}
+                              </div>
+                            ) : null}
+                          </td>
                           <td className="px-4 py-2.5 text-right num font-semibold">{formatINR(tot)}</td>
                           <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
                             <button

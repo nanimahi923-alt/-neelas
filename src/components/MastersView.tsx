@@ -32,6 +32,11 @@ import {
   vendorOutstanding,
 } from '../utils/fifo';
 import {
+  classifyItemNature,
+  itemNatureLabel,
+  type ItemNature,
+} from '../utils/itemClassification';
+import {
   btnDangerCls,
   btnPrimaryCls,
   btnSecondaryCls,
@@ -115,6 +120,7 @@ export function MastersView({
   const [iGst, setIGst] = useState('0');
   const [iMinStock, setIMinStock] = useState('0');
   const [iMinStockUnit, setIMinStockUnit] = useState('KG');
+  const [iNature, setINature] = useState<'' | ItemNature>('');
   const [savingItem, setSavingItem] = useState(false);
 
   const [ivItem, setIvItem] = useState('');
@@ -365,6 +371,7 @@ export function MastersView({
     setIGst('0');
     setIMinStock('0');
     setIMinStockUnit('KG');
+    setINature('');
   };
 
   const startEditItem = (it: ItemDoc) => {
@@ -381,6 +388,7 @@ export function MastersView({
     setIGst(String(it.gst ?? 0));
     setIMinStock(String(it.minStock ?? 0));
     setIMinStockUnit(it.minStockUnit || it.uom);
+    setINature(it.itemNature || '');
   };
 
   const handleSaveItem = async (e: React.FormEvent) => {
@@ -435,6 +443,14 @@ export function MastersView({
         minStock: Math.max(0, minStock),
         minStockUnit: clampStr(iMinStockUnit || cleanUom, 40).toUpperCase(),
       };
+      const existingEditing = editingItemId
+        ? data.items.find((x) => x.id === editingItemId)
+        : undefined;
+      if (iNature) {
+        payload.itemNature = iNature;
+      } else if (existingEditing?.itemNature) {
+        payload.itemNature = classifyItemNature({ category: cleanCat });
+      }
       if (!editingItemId) payload.legacyId = nextLegacyId(data.items);
       await saveSubdoc(wsId, 'items', docId, payload, Boolean(editingItemId));
       notify('success', editingItemId ? `Updated "${cleanName}".` : `Created item "${cleanName}".`);
@@ -1309,6 +1325,21 @@ export function MastersView({
                 </select>
               </div>
             </div>
+            <div>
+              <label className={labelCls}>Requisition / PO Classification</label>
+              <select
+                className={selectCls}
+                value={iNature}
+                onChange={(e) => setINature(e.target.value as '' | ItemNature)}
+              >
+                <option value="">
+                  Auto from Category ({itemNatureLabel(classifyItemNature({ category: iCategory }))})
+                </option>
+                <option value="PERISHABLE">Perishable (Main Kitchen Requisition Only)</option>
+                <option value="DRY_GROCERY">Dry Grocery (Dept Req · Sous Chef &amp; Head Approval)</option>
+                <option value="GENERAL">General / Non-Kitchen (HK, Packing, Bar)</option>
+              </select>
+            </div>
             <div className="flex gap-2 pt-1">
               <button type="submit" disabled={savingItem} className={btnPrimaryCls}>
                 <Plus className="w-4 h-4" />
@@ -1375,7 +1406,25 @@ export function MastersView({
                           <div className="text-xs text-slate-500">Brand: {it.brand}</div>
                         ) : null}
                       </td>
-                      <td className="px-4 py-2.5 text-slate-600">{it.category}</td>
+                      <td className="px-4 py-2.5 text-slate-600">
+                        <div>{it.category}</div>
+                        {(() => {
+                          const nat = classifyItemNature(it);
+                          const badgeCls =
+                            nat === 'PERISHABLE'
+                              ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                              : nat === 'GENERAL'
+                              ? 'text-slate-700 bg-slate-100 border-slate-200'
+                              : 'text-amber-800 bg-amber-50 border-amber-200';
+                          return (
+                            <span
+                              className={`inline-block mt-0.5 px-1.5 py-0.5 text-[10px] font-semibold border rounded ${badgeCls}`}
+                            >
+                              {itemNatureLabel(nat)}
+                            </span>
+                          );
+                        })()}
+                      </td>
                       <td className="px-4 py-2.5 text-xs text-slate-600 num">
                         {it.hsnCode || '-'}
                       </td>
