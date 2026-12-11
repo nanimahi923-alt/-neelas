@@ -826,6 +826,7 @@ export async function batchWriteSubdocs(
       const safeId = sanitizeDocId(op.docId);
       const ref = doc(db, 'workspaces', workspaceId, op.sub, safeId);
       const payload = stripUndefined({ ...op.data, workspaceId });
+      delete payload.id;
       if (op.sub !== 'auditLogs') {
         payload.updatedAt = serverTimestamp();
       }

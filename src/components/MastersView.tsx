@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Edit3,
   Plus,
@@ -33,8 +34,10 @@ import {
 } from '../utils/fifo';
 import {
   classifyItemNature,
+  detectMisclassifiedItems,
   itemNatureLabel,
   STANDARD_HOTEL_TAXONOMY,
+  type ItemAuditSuggestion,
   type ItemNature,
 } from '../utils/itemClassification';
 import {
@@ -111,6 +114,18 @@ export function MastersView({
   // ==================== ITEMS & VARIATIONS ====================
   const [itemSearch, setItemSearch] = useState('');
   const [itemCatFilter, setItemCatFilter] = useState('ALL');
+  const [itemNatureFilter, setItemNatureFilter] = useState<'ALL' | ItemNature>('ALL');
+  const [selectedItemIds, setSelectedItemIds] = useState<Record<string, boolean>>({});
+  const [bulkCategory, setBulkCategory] = useState('');
+  const [bulkSubCategory, setBulkSubCategory] = useState('');
+  const [bulkNature, setBulkNature] = useState<'' | ItemNature>('');
+  const [bulkUpdating, setBulkUpdating] = useState(false);
+  const [auditModalOpen, setAuditModalOpen] = useState(false);
+  const [auditChecked, setAuditChecked] = useState<Record<string, boolean>>({});
+  const [auditEdits, setAuditEdits] = useState<
+    Record<string, { category: string; subCategory: string; nature: ItemNature }>
+  >({});
+  const [fixingAudit, setFixingAudit] = useState(false);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [iName, setIName] = useState('');
   const [iCategory, setICategory] = useState('');
@@ -205,6 +220,12 @@ export function MastersView({
       ) {
         return false;
       }
+      if (
+        itemNatureFilter !== 'ALL' &&
+        classifyItemNature(it, undefined, data.categories) !== itemNatureFilter
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         it.name.toLowerCase().includes(q) ||
@@ -214,7 +235,17 @@ export function MastersView({
         (it.subCategory || '').toLowerCase().includes(q)
       );
     });
-  }, [sortedItems, itemSearch, itemCatFilter]);
+  }, [sortedItems, itemSearch, itemCatFilter, itemNatureFilter, data.categories]);
+
+  const misclassifiedItems: ItemAuditSuggestion[] = useMemo(
+    () => detectMisclassifiedItems(sortedItems, data.categories),
+    [sortedItems, data.categories]
+  );
+
+  const selectedItemCount = useMemo(
+    () => filteredItems.filter((it) => selectedItemIds[it.id]).length,
+    [filteredItems, selectedItemIds]
+  );
 
   const primaryCategoryNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -353,6 +384,45 @@ export function MastersView({
       const existingByKey = new Map(data.categories.map((c) => [normKey(c.name), c]));
       const ops: { sub: 'categories'; docId: string; data: Record<string, unknown> }[] = [];
 
+      // Repair legacy BAKERY or BAKERY & BREAD category if it was wrongly classified as PERISHABLE
+      for (const c of data.categories) {
+        const key = normKey(c.name);
+        if (key === 'BAKERY' && c.itemNature !== 'DRY_GROCERY') {
+          ops.push({
+            sub: 'categories',
+            docId: c.id,
+            data: {
+              legacyId: c.legacyId,
+              name: c.name,
+              parentCategory: 'NON-PERISHABLE / PROVISIONS',
+              itemNature: 'DRY_GROCERY',
+            },
+          });
+        } else if (key === 'BAKERY & BREAD' && c.itemNature === 'PERISHABLE') {
+          ops.push({
+            sub: 'categories',
+            docId: c.id,
+            data: {
+              legacyId: c.legacyId,
+              name: c.name,
+              parentCategory: c.parentCategory || 'PERISHABLE',
+              itemNature: 'PERISHABLE',
+            },
+          });
+        } else if (key === 'GROCERY' && (!c.parentCategory || c.itemNature !== 'DRY_GROCERY')) {
+          ops.push({
+            sub: 'categories',
+            docId: c.id,
+            data: {
+              legacyId: c.legacyId,
+              name: c.name,
+              parentCategory: 'NON-PERISHABLE / PROVISIONS',
+              itemNature: 'DRY_GROCERY',
+            },
+          });
+        }
+      }
+
       for (const grp of STANDARD_HOTEL_TAXONOMY) {
         const pKey = normKey(grp.primaryName);
         const existingPrimary = existingByKey.get(pKey);
@@ -372,7 +442,8 @@ export function MastersView({
             sub: 'categories',
             docId: existingPrimary.id,
             data: {
-              ...existingPrimary,
+              legacyId: existingPrimary.legacyId,
+              name: existingPrimary.name,
               parentCategory: existingPrimary.parentCategory || '',
               itemNature: grp.nature,
             },
@@ -398,7 +469,8 @@ export function MastersView({
               sub: 'categories',
               docId: existingSub.id,
               data: {
-                ...existingSub,
+                legacyId: existingSub.legacyId,
+                name: existingSub.name,
                 parentCategory: existingSub.parentCategory || grp.primaryName,
                 itemNature: existingSub.itemNature || grp.nature,
               },
@@ -420,6 +492,41 @@ export function MastersView({
     }
   };
 
+  const handleQuickUpdateCategoryNature = async (
+    catId: string,
+    catLabel: string,
+    parentCat: string,
+    newNature: ItemNature
+  ) => {
+    const newParent =
+      newNature === 'PERISHABLE'
+        ? parentCat && normKey(parentCat) !== 'NON-PERISHABLE / PROVISIONS'
+          ? parentCat
+          : normKey(catLabel) === 'PERISHABLE'
+          ? ''
+          : 'PERISHABLE'
+        : newNature === 'DRY_GROCERY'
+        ? normKey(catLabel) === 'NON-PERISHABLE / PROVISIONS'
+          ? ''
+          : 'NON-PERISHABLE / PROVISIONS'
+        : normKey(catLabel) === 'GENERAL / NON-KITCHEN'
+        ? ''
+        : 'GENERAL / NON-KITCHEN';
+    await saveSubdoc(
+      wsId,
+      'categories',
+      catId,
+      {
+        name: catLabel,
+        parentCategory: newParent,
+        itemNature: newNature,
+      },
+      true
+    );
+    notify('success', `Updated "${catLabel}" -> ${itemNatureLabel(newNature)}.`);
+    await onReload();
+  };
+
   const handleCleanupCategoryAliases = async () => {
     const updates: { sub: 'items' | 'purchases' | 'openingStock'; docId: string; data: Record<string, unknown> }[] = [];
     for (const it of data.items) {
@@ -428,7 +535,14 @@ export function MastersView({
         updates.push({
           sub: 'items',
           docId: it.id,
-          data: { ...it, category: mapped },
+          data: {
+            category: mapped,
+            itemNature: classifyItemNature(
+              { category: mapped, subCategory: it.subCategory },
+              undefined,
+              data.categories
+            ),
+          },
         });
       }
     }
@@ -439,6 +553,101 @@ export function MastersView({
     await batchWriteSubdocs(wsId, updates);
     notify('success', `Normalized ${updates.length} item category label(s) without changing stock or rates.`);
     await onReload();
+  };
+
+  const openAuditModal = () => {
+    const checked: Record<string, boolean> = {};
+    const edits: Record<string, { category: string; subCategory: string; nature: ItemNature }> = {};
+    for (const s of misclassifiedItems) {
+      checked[s.item.id] = true;
+      edits[s.item.id] = {
+        category: s.suggestedCategory,
+        subCategory: s.suggestedSubCategory,
+        nature: s.suggestedNature,
+      };
+    }
+    setAuditChecked(checked);
+    setAuditEdits(edits);
+    setAuditModalOpen(true);
+  };
+
+  const handleApplyAuditFixes = async () => {
+    const ops: { sub: 'items'; docId: string; data: Record<string, unknown> }[] = [];
+    for (const s of misclassifiedItems) {
+      if (!auditChecked[s.item.id]) continue;
+      const ed = auditEdits[s.item.id];
+      const finalCat = clampStr((ed?.category || s.suggestedCategory).toUpperCase(), 120) || s.item.category;
+      const finalSub = clampStr((ed?.subCategory ?? s.suggestedSubCategory).toUpperCase(), 120);
+      const finalNature = ed?.nature || s.suggestedNature;
+      ops.push({
+        sub: 'items',
+        docId: s.item.id,
+        data: {
+          category: finalCat,
+          subCategory: finalSub,
+          itemNature: finalNature,
+        },
+      });
+    }
+    if (!ops.length) {
+      notify('error', 'Select at least one item to update.');
+      return;
+    }
+    setFixingAudit(true);
+    try {
+      await batchWriteSubdocs(wsId, ops);
+      notify('success', `Fixed category & classification for ${ops.length} item(s).`);
+      setAuditModalOpen(false);
+      await onReload();
+    } finally {
+      setFixingAudit(false);
+    }
+  };
+
+  const handleBulkApplyItems = async () => {
+    const targets = filteredItems.filter((it) => selectedItemIds[it.id]);
+    if (!targets.length) {
+      notify('error', 'Select at least one item checkbox first.');
+      return;
+    }
+    if (!bulkCategory && !bulkSubCategory.trim() && !bulkNature) {
+      notify('error', 'Choose a Category, Sub-Category, or Classification to apply.');
+      return;
+    }
+    setBulkUpdating(true);
+    try {
+      const cleanCat = bulkCategory ? clampStr(bulkCategory.toUpperCase(), 120) : '';
+      const cleanSub = bulkSubCategory.trim() ? clampStr(bulkSubCategory.toUpperCase(), 120) : '';
+      const ops = targets.map((it) => {
+        const nextCat = cleanCat || it.category;
+        const nextSub = cleanSub || it.subCategory || '';
+        const nextNature =
+          bulkNature ||
+          classifyItemNature(
+            { category: nextCat, subCategory: nextSub },
+            undefined,
+            data.categories
+          );
+        return {
+          sub: 'items' as const,
+          docId: it.id,
+          data: {
+            category: nextCat,
+            subCategory: nextSub,
+            itemNature: nextNature,
+          },
+        };
+      });
+      await batchWriteSubdocs(wsId, ops);
+      notify('success', `Bulk-updated ${ops.length} item(s).`);
+      setSelectedItemIds({});
+      setBulkCategory('');
+      setBulkSubCategory('');
+      setBulkNature('');
+      await onReload();
+    } finally {
+      setBulkUpdating(false);
+    }
   };
 
   // ==================== HANDLERS: VENDORS ====================
@@ -1076,7 +1285,15 @@ export function MastersView({
                         normKey(i.category) === normKey(c.name) ||
                         normKey(i.subCategory || '') === normKey(c.name)
                     ).length;
-                    const nat = c.itemNature || classifyItemNature({ category: c.name, subCategory: c.parentCategory }, c.parentCategory, data.categories);
+                    const nat =
+                      normKey(c.name) === 'BAKERY' && c.itemNature === 'PERISHABLE'
+                        ? 'DRY_GROCERY'
+                        : c.itemNature ||
+                          classifyItemNature(
+                            { category: c.name, subCategory: c.parentCategory },
+                            c.parentCategory,
+                            data.categories
+                          );
                     const natCls =
                       nat === 'PERISHABLE'
                         ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
@@ -1090,9 +1307,23 @@ export function MastersView({
                           {c.parentCategory || <span className="text-slate-400">Primary Category</span>}
                         </td>
                         <td className="px-4 py-2.5">
-                          <span className={`inline-block px-1.5 py-0.5 text-[10px] font-semibold border rounded ${natCls}`}>
-                            {itemNatureLabel(nat)}
-                          </span>
+                          <select
+                            aria-label={`Classification for ${c.name}`}
+                            value={nat}
+                            onChange={(e) =>
+                              void handleQuickUpdateCategoryNature(
+                                c.id,
+                                c.name,
+                                c.parentCategory || '',
+                                e.target.value as ItemNature
+                              )
+                            }
+                            className={`px-2 py-0.5 text-[11px] font-semibold border rounded cursor-pointer ${natCls}`}
+                          >
+                            <option value="PERISHABLE">Perishable</option>
+                            <option value="DRY_GROCERY">Non-Perishable / Provisions</option>
+                            <option value="GENERAL">General / Non-Kitchen</option>
+                          </select>
                         </td>
                         <td className="px-4 py-2.5 text-right num text-slate-600">{count}</td>
                         <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
@@ -1426,12 +1657,30 @@ export function MastersView({
 
   // ==================== RENDER ITEM MASTER & VARIATIONS ====================
   if (activeTab === 'masters_items') {
+    const allFilteredChecked =
+      filteredItems.length > 0 && filteredItems.every((it) => Boolean(selectedItemIds[it.id]));
+    const auditCheckedCount = misclassifiedItems.filter((s) => auditChecked[s.item.id]).length;
+
     return (
       <div className="space-y-6">
         {confirmDialog}
         <SectionHeader
           title="Item Master & Brand Variations"
-          subtitle="Create inventory items with Purchase UOM, Conversion Qty, Stock Base UOM, GST %, and Minimum Stock alerts."
+          subtitle="Create inventory items with 2-level Categories (Perishable vs Provisions / Grocery), Purchase UOM, GST %, and Minimum Stock alerts."
+          actions={
+            <button
+              type="button"
+              onClick={openAuditModal}
+              className={`${
+                misclassifiedItems.length > 0 ? btnPrimaryCls : btnSecondaryCls
+              } whitespace-nowrap shrink-0`}
+            >
+              <AlertTriangle className="w-4 h-4" />
+              {misclassifiedItems.length > 0
+                ? `Audit & Fix Wrong Categories (${misclassifiedItems.length})`
+                : 'Audit Categories (All OK)'}
+            </button>
+          }
         />
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
           <form
@@ -1630,59 +1879,172 @@ export function MastersView({
           </form>
 
           <div className="xl:col-span-2 bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-slate-900">
-                Items ({filteredItems.length})
-              </span>
-              <div className="flex flex-wrap gap-2">
-                <select
-                  className={`${selectCls} w-44`}
-                  value={itemCatFilter}
-                  onChange={(e) => setItemCatFilter(e.target.value)}
-                >
-                  <option value="ALL">All Categories</option>
-                  {sortedCats.map((c) => (
-                    <option key={c.id} value={c.name}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <div className="relative w-56">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                  <input
-                    type="text"
-                    className={`${inputCls} pl-9`}
-                    value={itemSearch}
-                    onChange={(e) => setItemSearch(e.target.value)}
-                    placeholder="Search item, HSN, brand..."
-                  />
+            <div className="px-4 py-3 border-b border-slate-200 flex flex-col gap-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-slate-900">
+                  Items ({filteredItems.length})
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    className={`${selectCls} w-44`}
+                    value={itemNatureFilter}
+                    onChange={(e) => setItemNatureFilter(e.target.value as 'ALL' | ItemNature)}
+                  >
+                    <option value="ALL">All Types (Nature)</option>
+                    <option value="PERISHABLE">Perishable Only</option>
+                    <option value="DRY_GROCERY">Non-Perishable / Provisions</option>
+                    <option value="GENERAL">General / Non-Kitchen</option>
+                  </select>
+                  <select
+                    className={`${selectCls} w-44`}
+                    value={itemCatFilter}
+                    onChange={(e) => setItemCatFilter(e.target.value)}
+                  >
+                    <option value="ALL">All Categories</option>
+                    {sortedCats.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="relative w-52">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      className={`${inputCls} pl-9`}
+                      value={itemSearch}
+                      onChange={(e) => setItemSearch(e.target.value)}
+                      placeholder="Search item, category..."
+                    />
+                  </div>
                 </div>
               </div>
+
+              {selectedItemCount > 0 ? (
+                <div className="bg-amber-50 border border-amber-200 rounded-md p-2.5 flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-amber-900 mr-1">
+                    {selectedItemCount} selected:
+                  </span>
+                  <select
+                    className={`${selectCls} w-44 text-xs py-1`}
+                    value={bulkCategory}
+                    onChange={(e) => setBulkCategory(e.target.value)}
+                  >
+                    <option value="">Keep Category</option>
+                    {primaryCategoryNames.map((pName) => (
+                      <option key={`prim_${pName}`} value={pName}>
+                        {pName}
+                      </option>
+                    ))}
+                    {sortedCats.map((c) => (
+                      <option key={`cat_${c.id}`} value={c.name}>
+                        {c.parentCategory ? `${c.parentCategory} → ${c.name}` : c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    list="bulk-subcat-list"
+                    className={`${inputCls} w-40 text-xs py-1`}
+                    value={bulkSubCategory}
+                    onChange={(e) => setBulkSubCategory(e.target.value)}
+                    placeholder="Sub-Cat (e.g. GROCERY)"
+                    maxLength={120}
+                  />
+                  <datalist id="bulk-subcat-list">
+                    {Array.from(
+                      new Set([
+                        ...STANDARD_HOTEL_TAXONOMY.flatMap((g) =>
+                          g.subCategories.map((sc) => sc.name)
+                        ),
+                        ...sortedCats.map((c) => c.name),
+                      ])
+                    )
+                      .sort((a, b) => a.localeCompare(b))
+                      .map((sc) => (
+                        <option key={`bulk_sc_${sc}`} value={sc} />
+                      ))}
+                  </datalist>
+                  <select
+                    className={`${selectCls} w-44 text-xs py-1`}
+                    value={bulkNature}
+                    onChange={(e) => setBulkNature(e.target.value as '' | ItemNature)}
+                  >
+                    <option value="">Auto Nature</option>
+                    <option value="DRY_GROCERY">Non-Perishable / Provisions</option>
+                    <option value="PERISHABLE">Perishable</option>
+                    <option value="GENERAL">General / Non-Kitchen</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={bulkUpdating}
+                    onClick={() => void handleBulkApplyItems()}
+                    className={`${btnPrimaryCls} py-1 px-3 text-xs`}
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {bulkUpdating ? 'Saving...' : `Apply to ${selectedItemCount}`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedItemIds({})}
+                    className="text-xs text-slate-600 hover:underline ml-auto cursor-pointer"
+                  >
+                    Clear Selection
+                  </button>
+                </div>
+              ) : null}
             </div>
 
             <div className="overflow-x-auto max-h-[500px]">
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 sticky top-0">
                   <tr>
-                    <th className="px-4 py-2.5 font-semibold">Item Name</th>
-                    <th className="px-4 py-2.5 font-semibold">Category</th>
-                    <th className="px-4 py-2.5 font-semibold">HSN</th>
-                    <th className="px-4 py-2.5 font-semibold">Pack / Conversion</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">GST</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Min Stock</th>
-                    <th className="px-4 py-2.5 font-semibold text-right">Actions</th>
+                    <th className="px-3 py-2.5 w-8">
+                      <input
+                        type="checkbox"
+                        title="Select all visible items for bulk category update"
+                        checked={allFilteredChecked}
+                        onChange={(e) => {
+                          const next: Record<string, boolean> = { ...selectedItemIds };
+                          for (const it of filteredItems) {
+                            if (e.target.checked) next[it.id] = true;
+                            else delete next[it.id];
+                          }
+                          setSelectedItemIds(next);
+                        }}
+                      />
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold">Item Name</th>
+                    <th className="px-3 py-2.5 font-semibold">Category</th>
+                    <th className="px-3 py-2.5 font-semibold">HSN</th>
+                    <th className="px-3 py-2.5 font-semibold">Pack / Conversion</th>
+                    <th className="px-3 py-2.5 font-semibold text-right">GST</th>
+                    <th className="px-3 py-2.5 font-semibold text-right">Min Stock</th>
+                    <th className="px-3 py-2.5 font-semibold text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredItems.map((it) => (
                     <tr key={it.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-2.5">
+                      <td className="px-3 py-2.5">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedItemIds[it.id])}
+                          onChange={(e) =>
+                            setSelectedItemIds((prev) => ({
+                              ...prev,
+                              [it.id]: e.target.checked,
+                            }))
+                          }
+                        />
+                      </td>
+                      <td className="px-3 py-2.5">
                         <div className="font-medium text-slate-900">{it.name}</div>
                         {it.brand ? (
                           <div className="text-xs text-slate-500">Brand: {it.brand}</div>
                         ) : null}
                       </td>
-                      <td className="px-4 py-2.5 text-slate-600">
+                      <td className="px-3 py-2.5 text-slate-600">
                         <div>{it.category}</div>
                         {it.subCategory ? (
                           <div className="text-[11px] text-slate-500">Sub: {it.subCategory}</div>
@@ -1704,17 +2066,17 @@ export function MastersView({
                           );
                         })()}
                       </td>
-                      <td className="px-4 py-2.5 text-xs text-slate-600 num">
+                      <td className="px-3 py-2.5 text-xs text-slate-600 num">
                         {it.hsnCode || '-'}
                       </td>
-                      <td className="px-4 py-2.5 text-xs text-slate-700 num">
+                      <td className="px-3 py-2.5 text-xs text-slate-700 num">
                         1 {it.packSize} = {formatQty(it.packQty)} {it.uom}
                       </td>
-                      <td className="px-4 py-2.5 text-right num">{it.gst}%</td>
-                      <td className="px-4 py-2.5 text-right num">
+                      <td className="px-3 py-2.5 text-right num">{it.gst}%</td>
+                      <td className="px-3 py-2.5 text-right num">
                         {formatQty(it.minStock)} {it.minStockUnit || it.uom}
                       </td>
-                      <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap space-x-2">
                         <button
                           type="button"
                           onClick={() => startEditItem(it)}
@@ -1739,6 +2101,173 @@ export function MastersView({
             </div>
           </div>
         </div>
+
+        {/* Smart Item Category & Perishable Audit Modal */}
+        {auditModalOpen ? (
+          <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+            <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-5xl w-full max-h-[88vh] flex flex-col overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Category &amp; Perishable Audit ({misclassifiedItems.length} suggestion{misclassifiedItems.length === 1 ? '' : 's'})
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Review Bakery / Gel Color / Dry Grocery / Ghee / Powder / Packing items that appear misclassified, adjust if needed, and fix all checked items in one click.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAuditModalOpen(false)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="overflow-y-auto flex-1">
+                {misclassifiedItems.length === 0 ? (
+                  <div className="p-10 text-center text-sm text-slate-500">
+                    No obvious Bakery / Gel Color / Ghee / Dry Provision misclassifications detected! You can also select items using the checkboxes in the table above to bulk-move any category or sub-category.
+                  </div>
+                ) : (
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+                      <tr>
+                        <th className="px-3 py-2.5 w-8">
+                          <input
+                            type="checkbox"
+                            checked={
+                              misclassifiedItems.length > 0 &&
+                              auditCheckedCount === misclassifiedItems.length
+                            }
+                            onChange={(e) => {
+                              const next: Record<string, boolean> = {};
+                              for (const s of misclassifiedItems) {
+                                next[s.item.id] = e.target.checked;
+                              }
+                              setAuditChecked(next);
+                            }}
+                          />
+                        </th>
+                        <th className="px-3 py-2.5 font-semibold">Item &amp; Current</th>
+                        <th className="px-3 py-2.5 font-semibold">Why Flagged</th>
+                        <th className="px-3 py-2.5 font-semibold">New Category</th>
+                        <th className="px-3 py-2.5 font-semibold">New Sub-Category</th>
+                        <th className="px-3 py-2.5 font-semibold">New Nature</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {misclassifiedItems.map((s) => {
+                        const ed = auditEdits[s.item.id] || {
+                          category: s.suggestedCategory,
+                          subCategory: s.suggestedSubCategory,
+                          nature: s.suggestedNature,
+                        };
+                        return (
+                          <tr key={s.item.id} className="hover:bg-slate-50/60">
+                            <td className="px-3 py-2">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(auditChecked[s.item.id])}
+                                onChange={(e) =>
+                                  setAuditChecked((prev) => ({
+                                    ...prev,
+                                    [s.item.id]: e.target.checked,
+                                  }))
+                                }
+                              />
+                            </td>
+                            <td className="px-3 py-2">
+                              <div className="font-semibold text-slate-900">{s.item.name}</div>
+                              <div className="text-[11px] text-slate-500">
+                                Was: {s.item.category}
+                                {s.item.subCategory ? ` / ${s.item.subCategory}` : ''} ({itemNatureLabel(s.currentNature)})
+                              </div>
+                            </td>
+                            <td className="px-3 py-2 text-[11px] text-amber-800 max-w-[220px]">
+                              {s.reason}
+                            </td>
+                            <td className="px-3 py-2">
+                              <input
+                                type="text"
+                                className={`${inputCls} py-1 text-xs w-44`}
+                                value={ed.category}
+                                onChange={(e) =>
+                                  setAuditEdits((prev) => ({
+                                    ...prev,
+                                    [s.item.id]: { ...ed, category: e.target.value },
+                                  }))
+                                }
+                              />
+                            </td>
+                            <td className="px-3 py-2">
+                              <input
+                                type="text"
+                                className={`${inputCls} py-1 text-xs w-36`}
+                                value={ed.subCategory}
+                                onChange={(e) =>
+                                  setAuditEdits((prev) => ({
+                                    ...prev,
+                                    [s.item.id]: { ...ed, subCategory: e.target.value },
+                                  }))
+                                }
+                              />
+                            </td>
+                            <td className="px-3 py-2">
+                              <select
+                                className={`${selectCls} py-1 text-xs w-40`}
+                                value={ed.nature}
+                                onChange={(e) =>
+                                  setAuditEdits((prev) => ({
+                                    ...prev,
+                                    [s.item.id]: {
+                                      ...ed,
+                                      nature: e.target.value as ItemNature,
+                                    },
+                                  }))
+                                }
+                              >
+                                <option value="DRY_GROCERY">Non-Perishable / Provisions</option>
+                                <option value="PERISHABLE">Perishable</option>
+                                <option value="GENERAL">General / Non-Kitchen</option>
+                              </select>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+
+              <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+                <span className="text-xs text-slate-600">
+                  {auditCheckedCount} item(s) checked for update
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAuditModalOpen(false)}
+                    className={btnSecondaryCls}
+                  >
+                    Close
+                  </button>
+                  {misclassifiedItems.length > 0 ? (
+                    <button
+                      type="button"
+                      disabled={fixingAudit || auditCheckedCount === 0}
+                      onClick={() => void handleApplyAuditFixes()}
+                      className={btnPrimaryCls}
+                    >
+                      <Check className="w-4 h-4" />
+                      {fixingAudit ? 'Updating...' : `Fix ${auditCheckedCount} Item(s)`}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         {/* Item-Vendor Brand Variations */}
         <div className="bg-white border border-slate-200 rounded-lg p-5">
