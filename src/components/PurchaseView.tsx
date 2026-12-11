@@ -182,6 +182,8 @@ export function PurchaseView({
     const set = new Set<string>();
     for (const r of data.stockRequisitions) {
       if (r.status === 'REJECTED') continue;
+      if (r.workflowStage === 'CHEF_REVIEW') continue;
+      if (r.requisitionKind === 'PERISHABLE_DEPT_INDENT') continue;
       if (!isMainKitchenDepartment(r.department)) continue;
       for (const ln of r.lines) {
         set.add(normKey(ln.item));
@@ -207,19 +209,19 @@ export function PurchaseView({
     return [...data.stockRequisitions]
       .filter((r) => {
         if (r.status === 'REJECTED' || r.status === 'ISSUED') return false;
+        if (r.requisitionKind === 'PERISHABLE_DEPT_INDENT') return false;
+        if (r.workflowStage === 'CHEF_REVIEW') return false;
+        if (hasPendingMandatoryApprovals(r)) return false;
         const isMain = isMainKitchenDepartment(r.department);
         const hasPerishable = r.lines.some((ln) => {
           const it = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
-          return classifyItemNature(it, ln.category) === 'PERISHABLE';
+          return classifyItemNature(it, ln.category, data.categories) === 'PERISHABLE';
         });
         if (isMain && hasPerishable) return true;
-        return (
-          !hasPendingMandatoryApprovals(r) &&
-          (r.status === 'APPROVED' || r.status === 'PARTIAL')
-        );
+        return r.status === 'APPROVED' || r.status === 'PARTIAL';
       })
       .sort((a, b) => (a.dt > b.dt ? -1 : a.dt < b.dt ? 1 : (b.legacyId || 0) - (a.legacyId || 0)));
-  }, [data.stockRequisitions, sortedItems]);
+  }, [data.stockRequisitions, sortedItems, data.categories]);
 
   const selectedPoItemMaster = useMemo(
     () => sortedItems.find((i) => normKey(i.name) === normKey(poItem)) || null,
@@ -229,23 +231,23 @@ export function PurchaseView({
   const selectedPoItemMissingMainReq = useMemo(() => {
     if (!selectedPoItemMaster) return false;
     return (
-      classifyItemNature(selectedPoItemMaster) === 'PERISHABLE' &&
+      classifyItemNature(selectedPoItemMaster, undefined, data.categories) === 'PERISHABLE' &&
       !activeMainKitchenPerishableSet.has(normKey(selectedPoItemMaster.name))
     );
-  }, [selectedPoItemMaster, activeMainKitchenPerishableSet]);
+  }, [selectedPoItemMaster, activeMainKitchenPerishableSet, data.categories]);
 
   const poDraftMissingPerishables = useMemo(() => {
     const missing: string[] = [];
     for (const ln of poLines) {
       const it = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
-      if (classifyItemNature(it, ln.category) === 'PERISHABLE') {
+      if (classifyItemNature(it, ln.category, data.categories) === 'PERISHABLE') {
         if (!activeMainKitchenPerishableSet.has(normKey(ln.item))) {
           missing.push(ln.item);
         }
       }
     }
     return Array.from(new Set(missing));
-  }, [poLines, sortedItems, activeMainKitchenPerishableSet]);
+  }, [poLines, sortedItems, activeMainKitchenPerishableSet, data.categories]);
 
   // ==================== PO LOGIC ====================
   const handlePoSupplierChange = (vendorName: string) => {
@@ -1013,30 +1015,45 @@ export function PurchaseView({
                 const isMain = isMainKitchenDepartment(r.department);
                 const linkedPos = linkedReqPoLookup.get(normKey(r.reqNo)) || [];
                 const alreadyInDraft = poLinkedReqNos.includes(r.reqNo);
+                const sourceCount = r.sourceReqNos?.length || 0;
                 return (
                   <div
                     key={r.id}
                     className="border border-slate-200 rounded-md p-2.5 bg-slate-50/70 flex flex-col justify-between gap-2 text-xs"
                   >
                     <div>
-                      <div className="flex items-center justify-between gap-1">
+                      <div className="flex items-center justify-between gap-1 flex-wrap">
                         <span className="font-semibold text-slate-900 num">{r.reqNo}</span>
-                        <span
-                          className={`px-1.5 py-0.5 text-[10px] font-semibold rounded border ${
-                            isMain
-                              ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
-                              : 'text-teal-800 bg-teal-50 border-teal-200'
-                          }`}
-                        >
-                          {isMain ? 'Main Kitchen' : r.department}
-                        </span>
+                        <div className="flex items-center gap-1">
+                          {sourceCount > 0 ? (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded border text-amber-800 bg-amber-50 border-amber-200 num">
+                              Consolidated ({sourceCount} Dept{sourceCount > 1 ? 's' : ''})
+                            </span>
+                          ) : null}
+                          <span
+                            className={`px-1.5 py-0.5 text-[10px] font-semibold rounded border ${
+                              isMain
+                                ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                                : 'text-teal-800 bg-teal-50 border-teal-200'
+                            }`}
+                          >
+                            {isMain ? 'Main Kitchen' : r.department}
+                          </span>
+                        </div>
                       </div>
                       <div className="text-[11px] text-slate-500 mt-0.5 num">
                         {r.dt} · {r.lines.length} item(s) · {r.status}
-                        {r.autoApprovedReason ? ' · Dept Head Auto' : ''}
+                        {r.autoApprovedReason ? ' · Chef/Head' : ''}
                       </div>
                       <div className="text-[11px] text-slate-700 mt-1 line-clamp-2">
-                        {r.lines.map((l) => `${l.item} (${formatQty(l.requestedQty)} ${l.uom})`).join(', ')}
+                        {r.lines
+                          .map(
+                            (l) =>
+                              `${l.item} (${formatQty(l.requestedQty)} ${l.uom})${
+                                l.note ? ` [${l.note}]` : ''
+                              }`
+                          )
+                          .join(', ')}
                       </div>
                       {linkedPos.length > 0 ? (
                         <div className="text-[10px] font-semibold text-sky-700 mt-1 num">
@@ -1049,7 +1066,7 @@ export function PurchaseView({
                       onClick={() => loadRequisitionIntoPo(r)}
                       className={alreadyInDraft ? `${btnSecondaryCls} py-1 text-xs` : `${btnPrimaryCls} py-1 text-xs`}
                     >
-                      {alreadyInDraft ? 'Loaded in Draft' : 'Load into PO'}
+                      {alreadyInDraft ? 'Loaded in Draft' : 'Load Total into PO'}
                     </button>
                   </div>
                 );
@@ -1086,7 +1103,7 @@ export function PurchaseView({
                 <option value="">Select Item</option>
                 {sortedItems.map((it) => (
                   <option key={it.id} value={it.name}>
-                    {it.name} [{itemNatureLabel(classifyItemNature(it))}]
+                    {it.name} [{itemNatureLabel(classifyItemNature(it, undefined, data.categories))}]
                   </option>
                 ))}
               </select>

@@ -190,6 +190,8 @@ export interface CategoryDoc {
   workspaceId: string;
   legacyId?: number;
   name: string;
+  parentCategory?: string;
+  itemNature?: 'PERISHABLE' | 'DRY_GROCERY' | 'GENERAL';
   updatedAt?: unknown;
 }
 
@@ -214,6 +216,7 @@ export interface ItemDoc {
   brand?: string;
   hsnCode?: string;
   category: string;
+  subCategory?: string;
   packSize: string;
   packQty: number;
   packCapacityUom?: string;
@@ -603,11 +606,28 @@ export type StockRequisitionStatus = 'PENDING' | 'APPROVED' | 'PARTIAL' | 'ISSUE
 export interface StockRequisitionLine {
   item: string;
   category?: string;
+  subCategory?: string;
   uom: string;
   requestedQty: number;
+  chefOriginalQty?: number;
   issuedQty?: number;
   note?: string;
 }
+
+export interface ConsolidatedRequisitionBreakdown {
+  department: string;
+  reqNo: string;
+  item: string;
+  qty: number;
+  uom: string;
+}
+
+export type RequisitionWorkflowStage =
+  | 'CHEF_REVIEW'
+  | 'STORE_QUEUE'
+  | 'MAIN_KITCHEN_DIST'
+  | 'COMPLETED'
+  | 'REJECTED';
 
 export interface StockRequisitionDoc {
   id: string;
@@ -623,7 +643,16 @@ export interface StockRequisitionDoc {
   notes?: string;
   storeRemarks?: string;
   linkedIssueNos?: string[];
-  requisitionKind?: 'PERISHABLE_MAIN_KITCHEN' | 'DRY_GROCERY' | 'GENERAL';
+  requisitionKind?: 'PERISHABLE_MAIN_KITCHEN' | 'PERISHABLE_DEPT_INDENT' | 'DRY_GROCERY' | 'GENERAL';
+  workflowStage?: RequisitionWorkflowStage;
+  consolidatedIntoReqNo?: string;
+  sourceReqNos?: string[];
+  consolidatedBreakdown?: ConsolidatedRequisitionBreakdown[];
+  chefAdjustedBy?: string;
+  chefApprovedBy?: string;
+  chefApprovedAt?: string;
+  kitchenHandedOverBy?: string;
+  kitchenHandedOverAt?: string;
   requiresChefHeadApproval?: boolean;
   autoApprovedReason?: string;
   sousChefApprovedBy?: string;

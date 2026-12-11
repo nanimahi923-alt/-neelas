@@ -114,6 +114,17 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidCategory(data, workspaceId) {
+      return data.keys().hasAll(['workspaceId', 'name', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'name', 'parentCategory', 'itemNature', 'updatedAt'])
+        && data.workspaceId == workspaceId
+        && isOptNum(data, 'legacyId')
+        && isReqStr(data, 'name', 1, 120)
+        && isOptStr(data, 'parentCategory', 120)
+        && (!('itemNature' in data) || data.itemNature in ['PERISHABLE', 'DRY_GROCERY', 'GENERAL'])
+        && data.updatedAt == request.time;
+    }
+
     function isValidSupplier(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'name', 'openingBalance', 'updatedAt'])
         && data.keys().hasOnly(['workspaceId', 'legacyId', 'name', 'phone', 'openingBalance', 'openingDate', 'categories', 'updatedAt'])
@@ -129,7 +140,7 @@ service cloud.firestore {
 
     function isValidItem(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'name', 'category', 'packSize', 'packQty', 'uom', 'gst', 'minStock', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'legacyId', 'name', 'department', 'brand', 'hsnCode', 'category', 'packSize', 'packQty', 'packCapacityUom', 'uom', 'unit', 'gst', 'minStock', 'minStockUnit', 'itemNature', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'name', 'department', 'brand', 'hsnCode', 'category', 'subCategory', 'packSize', 'packQty', 'packCapacityUom', 'uom', 'unit', 'gst', 'minStock', 'minStockUnit', 'itemNature', 'updatedAt'])
         && data.workspaceId == workspaceId
         && isOptNum(data, 'legacyId')
         && isReqStr(data, 'name', 1, 180)
@@ -137,6 +148,7 @@ service cloud.firestore {
         && isOptStr(data, 'brand', 120)
         && isOptStr(data, 'hsnCode', 30)
         && isReqStr(data, 'category', 1, 120)
+        && isOptStr(data, 'subCategory', 120)
         && isReqStr(data, 'packSize', 1, 40)
         && data.packQty is number && data.packQty > 0
         && isOptStr(data, 'packCapacityUom', 40)
@@ -497,7 +509,7 @@ service cloud.firestore {
 
     function isValidStockRequisition(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'reqNo', 'dt', 'department', 'requestedBy', 'priority', 'status', 'lines', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'legacyId', 'reqNo', 'dt', 'neededBy', 'department', 'requestedBy', 'priority', 'status', 'notes', 'storeRemarks', 'linkedIssueNos', 'requisitionKind', 'requiresChefHeadApproval', 'autoApprovedReason', 'sousChefApprovedBy', 'sousChefApprovedAt', 'deptHeadApprovedBy', 'deptHeadApprovedAt', 'lines', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'reqNo', 'dt', 'neededBy', 'department', 'requestedBy', 'priority', 'status', 'notes', 'storeRemarks', 'linkedIssueNos', 'requisitionKind', 'workflowStage', 'consolidatedIntoReqNo', 'sourceReqNos', 'consolidatedBreakdown', 'chefAdjustedBy', 'chefApprovedBy', 'chefApprovedAt', 'kitchenHandedOverBy', 'kitchenHandedOverAt', 'requiresChefHeadApproval', 'autoApprovedReason', 'sousChefApprovedBy', 'sousChefApprovedAt', 'deptHeadApprovedBy', 'deptHeadApprovedAt', 'lines', 'updatedAt'])
         && data.workspaceId == workspaceId
         && isOptNum(data, 'legacyId')
         && isReqStr(data, 'reqNo', 1, 60)
@@ -510,7 +522,16 @@ service cloud.firestore {
         && isOptStr(data, 'notes', 400)
         && isOptStr(data, 'storeRemarks', 400)
         && (!( 'linkedIssueNos' in data ) || (data.linkedIssueNos is list && data.linkedIssueNos.size() <= 30 && (data.linkedIssueNos.size() == 0 || data.linkedIssueNos[0] is string)))
-        && (!( 'requisitionKind' in data ) || data.requisitionKind in ['PERISHABLE_MAIN_KITCHEN', 'DRY_GROCERY', 'GENERAL'])
+        && (!( 'requisitionKind' in data ) || data.requisitionKind in ['PERISHABLE_MAIN_KITCHEN', 'PERISHABLE_DEPT_INDENT', 'DRY_GROCERY', 'GENERAL'])
+        && (!( 'workflowStage' in data ) || data.workflowStage in ['CHEF_REVIEW', 'STORE_QUEUE', 'MAIN_KITCHEN_DIST', 'COMPLETED', 'REJECTED'])
+        && isOptStr(data, 'consolidatedIntoReqNo', 60)
+        && (!( 'sourceReqNos' in data ) || (data.sourceReqNos is list && data.sourceReqNos.size() <= 60 && (data.sourceReqNos.size() == 0 || data.sourceReqNos[0] is string)))
+        && (!( 'consolidatedBreakdown' in data ) || (data.consolidatedBreakdown is list && data.consolidatedBreakdown.size() <= 250 && (data.consolidatedBreakdown.size() == 0 || data.consolidatedBreakdown[0] is map)))
+        && isOptStr(data, 'chefAdjustedBy', 120)
+        && isOptStr(data, 'chefApprovedBy', 120)
+        && isOptStr(data, 'chefApprovedAt', 40)
+        && isOptStr(data, 'kitchenHandedOverBy', 120)
+        && isOptStr(data, 'kitchenHandedOverAt', 40)
         && (!( 'requiresChefHeadApproval' in data ) || data.requiresChefHeadApproval is bool)
         && isOptStr(data, 'autoApprovedReason', 160)
         && isOptStr(data, 'sousChefApprovedBy', 120)
@@ -575,9 +596,9 @@ service cloud.firestore {
       match /categories/{docId} {
         allow get: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
         allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && isWorkspaceMember(workspaceId);
-        allow create: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidSimpleMaster(incoming(), workspaceId);
-        allow update: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidSimpleMaster(incoming(), workspaceId)
-          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']));
+        allow create: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidCategory(incoming(), workspaceId);
+        allow update: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidCategory(incoming(), workspaceId)
+          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'parentCategory', 'itemNature', 'updatedAt']));
         allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
       }
 
@@ -595,7 +616,7 @@ service cloud.firestore {
         allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && isWorkspaceMember(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidItem(incoming(), workspaceId);
         allow update: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidItem(incoming(), workspaceId)
-          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'department', 'brand', 'hsnCode', 'category', 'packSize', 'packQty', 'packCapacityUom', 'uom', 'unit', 'gst', 'minStock', 'minStockUnit', 'itemNature', 'updatedAt']));
+          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'department', 'brand', 'hsnCode', 'category', 'subCategory', 'packSize', 'packQty', 'packCapacityUom', 'uom', 'unit', 'gst', 'minStock', 'minStockUnit', 'itemNature', 'updatedAt']));
         allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
       }
 
@@ -777,7 +798,7 @@ service cloud.firestore {
         allow create: if isValidId(workspaceId) && isValidId(docId) && isValidStockRequisition(incoming(), workspaceId) && isWorkspaceMember(workspaceId);
         allow update: if isValidId(workspaceId) && isValidId(docId) && isValidStockRequisition(incoming(), workspaceId) && isWorkspaceMember(workspaceId) && (
           isAdmin() ||
-          (!(existing().status in ['ISSUED', 'REJECTED']) && incoming().diff(existing()).affectedKeys().hasOnly(['neededBy', 'priority', 'status', 'notes', 'storeRemarks', 'linkedIssueNos', 'requisitionKind', 'requiresChefHeadApproval', 'autoApprovedReason', 'sousChefApprovedBy', 'sousChefApprovedAt', 'deptHeadApprovedBy', 'deptHeadApprovedAt', 'lines', 'updatedAt']))
+          (!(existing().status in ['REJECTED']) && incoming().diff(existing()).affectedKeys().hasOnly(['neededBy', 'priority', 'status', 'notes', 'storeRemarks', 'linkedIssueNos', 'requisitionKind', 'workflowStage', 'consolidatedIntoReqNo', 'sourceReqNos', 'consolidatedBreakdown', 'chefAdjustedBy', 'chefApprovedBy', 'chefApprovedAt', 'kitchenHandedOverBy', 'kitchenHandedOverAt', 'requiresChefHeadApproval', 'autoApprovedReason', 'sousChefApprovedBy', 'sousChefApprovedAt', 'deptHeadApprovedBy', 'deptHeadApprovedAt', 'lines', 'updatedAt']))
         );
         allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
       }

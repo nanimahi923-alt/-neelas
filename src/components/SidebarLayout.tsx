@@ -24,8 +24,11 @@ import {
   Truck,
   Users,
   UtensilsCrossed,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
+import tirumalaBg from '../assets/images/tirumala_temple_hills_theme_1796967682774.jpg';
 import { resolveStaffDepartments, type StaffSession, type TabKey, type WorkspaceDoc } from '../types/inventory';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -87,6 +90,8 @@ export function SidebarLayout({
   staffSession,
   userEmail,
   refreshing,
+  soundMuted = false,
+  onToggleSoundMute,
   canSwitchWorkspace = true,
   canSwitchStaff = true,
   onSelectTab,
@@ -102,6 +107,8 @@ export function SidebarLayout({
   staffSession: StaffSession;
   userEmail: string;
   refreshing: boolean;
+  soundMuted?: boolean;
+  onToggleSoundMute?: () => void;
   canSwitchWorkspace?: boolean;
   canSwitchStaff?: boolean;
   onSelectTab: (tab: TabKey) => void;
@@ -113,13 +120,19 @@ export function SidebarLayout({
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const isOnline = useOnlineStatus();
+  const canHearAlerts =
+    staffSession.role === 'ADMIN' ||
+    staffSession.role === 'STORE' ||
+    staffSession.role === 'MANAGER' ||
+    staffSession.role === 'SOUS_CHEF' ||
+    staffSession.role === 'KITCHEN_HEAD';
 
   const activeLabel =
     NAV_GROUPS.flatMap((g) => g.items).find((i) => i.key === activeTab)?.label || 'Dashboard';
 
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-white border-r border-slate-200 w-64">
-      <div className="px-4 py-3.5 border-b border-slate-200">
+    <div className="flex flex-col h-full bg-white/95 backdrop-blur-sm border-r border-amber-200/75 w-64">
+      <div className="px-4 py-3.5 border-b border-amber-200/70 bg-gradient-to-r from-amber-50/70 via-white to-teal-50/40">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-[11px] font-bold uppercase tracking-wider text-teal-700 truncate">
@@ -240,9 +253,19 @@ export function SidebarLayout({
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-screen relative bg-[#faf6ec] flex">
+      {/* Lord Sri Venkateswara Swamy Tirumala Hills & Temple Sacred Backdrop */}
+      <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden no-print tirumala-bg-layer">
+        <img
+          src={tirumalaBg}
+          alt=""
+          className="w-full h-full object-cover object-center opacity-28"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#faf5e6]/80 via-[#fbf8ef]/72 to-[#f3efe2]/84" />
+      </div>
+
       {/* Desktop sidebar */}
-      <aside className="hidden lg:block shrink-0 no-print">{sidebarContent}</aside>
+      <aside className="hidden lg:block shrink-0 relative z-10 no-print">{sidebarContent}</aside>
 
       {/* Mobile drawer */}
       {mobileOpen ? (
@@ -253,8 +276,8 @@ export function SidebarLayout({
       ) : null}
 
       {/* Main area */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-14 bg-white border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-3 sticky top-0 z-20 no-print">
+      <div className="flex-1 min-w-0 flex flex-col relative z-10">
+        <header className="h-14 bg-white/92 backdrop-blur-sm border-b border-amber-200/75 px-4 lg:px-6 flex items-center justify-between gap-3 sticky top-0 z-20 no-print">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -272,6 +295,29 @@ export function SidebarLayout({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {canHearAlerts && onToggleSoundMute ? (
+              <button
+                type="button"
+                onClick={onToggleSoundMute}
+                title={
+                  soundMuted
+                    ? 'Requisition Bell Muted — click to enable & test chime'
+                    : 'Requisition Bell Sound Active — click to mute'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
+                  soundMuted
+                    ? 'text-slate-500 bg-white border-slate-300 hover:bg-slate-50'
+                    : 'text-amber-900 bg-amber-50 border-amber-300 hover:bg-amber-100'
+                }`}
+              >
+                {soundMuted ? (
+                  <VolumeX className="w-3.5 h-3.5 text-slate-500" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5 text-amber-700" />
+                )}
+                <span className="hidden md:inline">{soundMuted ? 'Muted' : 'Alerts On'}</span>
+              </button>
+            ) : null}
             <PWAInstallButton compact />
             {allowedTabs.has('data_sync') ? (
               <button

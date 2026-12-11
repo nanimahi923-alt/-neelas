@@ -34,6 +34,7 @@ import {
 import {
   classifyItemNature,
   itemNatureLabel,
+  STANDARD_HOTEL_TAXONOMY,
   type ItemNature,
 } from '../utils/itemClassification';
 import {
@@ -90,8 +91,11 @@ export function MastersView({
 
   // ==================== CATEGORIES ====================
   const [catName, setCatName] = useState('');
+  const [catParent, setCatParent] = useState('');
+  const [catNature, setCatNature] = useState<'' | ItemNature>('');
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
   const [savingCat, setSavingCat] = useState(false);
+  const [seedingTax, setSeedingTax] = useState(false);
 
   // ==================== VENDORS ====================
   const [vendorSearch, setVendorSearch] = useState('');
@@ -110,6 +114,7 @@ export function MastersView({
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [iName, setIName] = useState('');
   const [iCategory, setICategory] = useState('');
+  const [iSubCategory, setISubCategory] = useState('');
   const [iDept, setIDept] = useState('');
   const [iBrand, setIBrand] = useState('');
   const [iHsnCode, setIHsnCode] = useState('');
@@ -193,16 +198,56 @@ export function MastersView({
   const filteredItems = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
     return sortedItems.filter((it) => {
-      if (itemCatFilter !== 'ALL' && normKey(it.category) !== normKey(itemCatFilter)) return false;
+      if (
+        itemCatFilter !== 'ALL' &&
+        normKey(it.category) !== normKey(itemCatFilter) &&
+        normKey(it.subCategory || '') !== normKey(itemCatFilter)
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         it.name.toLowerCase().includes(q) ||
         (it.hsnCode || '').toLowerCase().includes(q) ||
         (it.brand || '').toLowerCase().includes(q) ||
-        (it.category || '').toLowerCase().includes(q)
+        (it.category || '').toLowerCase().includes(q) ||
+        (it.subCategory || '').toLowerCase().includes(q)
       );
     });
   }, [sortedItems, itemSearch, itemCatFilter]);
+
+  const primaryCategoryNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const grp of STANDARD_HOTEL_TAXONOMY) {
+      map.set(normKey(grp.primaryName), grp.primaryName);
+    }
+    for (const c of sortedCats) {
+      if (!c.parentCategory) {
+        map.set(normKey(c.name), c.name);
+      } else {
+        map.set(normKey(c.parentCategory), c.parentCategory);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
+  }, [sortedCats]);
+
+  const subCategorySuggestions = useMemo(() => {
+    const catKey = normKey(iCategory);
+    const out = new Set<string>();
+    for (const c of sortedCats) {
+      if (!catKey || (c.parentCategory && normKey(c.parentCategory) === catKey)) {
+        out.add(c.name);
+      }
+    }
+    for (const grp of STANDARD_HOTEL_TAXONOMY) {
+      if (!catKey || normKey(grp.primaryName) === catKey) {
+        for (const sub of grp.subCategories) {
+          out.add(sub.name);
+        }
+      }
+    }
+    return Array.from(out).sort((a, b) => a.localeCompare(b));
+  }, [sortedCats, iCategory]);
 
   // ==================== HANDLERS: DEPARTMENTS ====================
   const handleSaveDepartment = async (e: React.FormEvent) => {
@@ -239,11 +284,23 @@ export function MastersView({
   };
 
   // ==================== HANDLERS: CATEGORIES ====================
+  const resetCatForm = () => {
+    setCatName('');
+    setCatParent('');
+    setCatNature('');
+    setEditingCatId(null);
+  };
+
   const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = clampStr(catName.toUpperCase(), 120);
+    const cleanParent = clampStr(catParent.toUpperCase(), 120);
     if (!clean || clean === 'UNCATEGORIZED') {
-      notify('error', 'Enter a valid category name.');
+      notify('error', 'Enter a valid category or sub-category name.');
+      return;
+    }
+    if (cleanParent && normKey(cleanParent) === normKey(clean)) {
+      notify('error', 'Parent Category cannot be the same as Category Name.');
       return;
     }
     const dup = data.categories.find(
@@ -254,21 +311,112 @@ export function MastersView({
       return;
     }
     if (editingCatId) {
-      const ok = await requireAdminApproval('Rename Category', clean);
+      const ok = await requireAdminApproval('Update Category', clean);
       if (!ok) return;
     }
     setSavingCat(true);
     try {
       const docId = editingCatId || sanitizeDocId(`cat_${normKey(clean)}`);
-      const payload: Record<string, unknown> = { name: clean };
+      const resolvedNature =
+        catNature ||
+        classifyItemNature(
+          { category: clean, subCategory: cleanParent ? clean : undefined },
+          cleanParent || clean,
+          data.categories
+        );
+      const payload: Record<string, unknown> = {
+        name: clean,
+        parentCategory: cleanParent,
+        itemNature: resolvedNature,
+      };
       if (!editingCatId) payload.legacyId = nextLegacyId(data.categories);
       await saveSubdoc(wsId, 'categories', docId, payload, Boolean(editingCatId));
-      notify('success', editingCatId ? `Updated category "${clean}".` : `Created category "${clean}".`);
-      setCatName('');
-      setEditingCatId(null);
+      notify(
+        'success',
+        editingCatId
+          ? `Updated category "${clean}".`
+          : cleanParent
+          ? `Created sub-category "${clean}" under ${cleanParent}.`
+          : `Created primary category "${clean}".`
+      );
+      resetCatForm();
       await onReload();
     } finally {
       setSavingCat(false);
+    }
+  };
+
+  const handleSeedStandardTaxonomy = async () => {
+    setSeedingTax(true);
+    try {
+      let nextLeg = nextLegacyId(data.categories);
+      const existingByKey = new Map(data.categories.map((c) => [normKey(c.name), c]));
+      const ops: { sub: 'categories'; docId: string; data: Record<string, unknown> }[] = [];
+
+      for (const grp of STANDARD_HOTEL_TAXONOMY) {
+        const pKey = normKey(grp.primaryName);
+        const existingPrimary = existingByKey.get(pKey);
+        if (!existingPrimary) {
+          ops.push({
+            sub: 'categories',
+            docId: sanitizeDocId(`cat_${pKey}`),
+            data: {
+              legacyId: nextLeg++,
+              name: grp.primaryName,
+              parentCategory: '',
+              itemNature: grp.nature,
+            },
+          });
+        } else if (!existingPrimary.itemNature) {
+          ops.push({
+            sub: 'categories',
+            docId: existingPrimary.id,
+            data: {
+              ...existingPrimary,
+              parentCategory: existingPrimary.parentCategory || '',
+              itemNature: grp.nature,
+            },
+          });
+        }
+
+        for (const sub of grp.subCategories) {
+          const sKey = normKey(sub.name);
+          const existingSub = existingByKey.get(sKey);
+          if (!existingSub) {
+            ops.push({
+              sub: 'categories',
+              docId: sanitizeDocId(`cat_${sKey}`),
+              data: {
+                legacyId: nextLeg++,
+                name: sub.name,
+                parentCategory: grp.primaryName,
+                itemNature: grp.nature,
+              },
+            });
+          } else if (!existingSub.parentCategory || !existingSub.itemNature) {
+            ops.push({
+              sub: 'categories',
+              docId: existingSub.id,
+              data: {
+                ...existingSub,
+                parentCategory: existingSub.parentCategory || grp.primaryName,
+                itemNature: existingSub.itemNature || grp.nature,
+              },
+            });
+          }
+        }
+      }
+
+      if (!ops.length) {
+        notify('info', 'All standard Perishable & Provisions 2-level categories are already loaded.');
+        return;
+      }
+
+      await batchWriteSubdocs(wsId, ops);
+      notify('success', `Loaded/updated ${ops.length} Perishable & Provisions category/sub-category entries.`);
+      await onReload();
+    } finally {
+      setSeedingTax(false);
     }
   };
 
@@ -361,6 +509,7 @@ export function MastersView({
     setEditingItemId(null);
     setIName('');
     setICategory(sortedCats[0]?.name || '');
+    setISubCategory('');
     setIDept('');
     setIBrand('');
     setIHsnCode('');
@@ -378,6 +527,7 @@ export function MastersView({
     setEditingItemId(it.id);
     setIName(it.name);
     setICategory(it.category);
+    setISubCategory(it.subCategory || '');
     setIDept(it.department || '');
     setIBrand(it.brand || '');
     setIHsnCode(it.hsnCode || '');
@@ -394,7 +544,8 @@ export function MastersView({
   const handleSaveItem = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = clampStr(iName, 180);
-    const cleanCat = clampStr(iCategory, 120);
+    const cleanCat = clampStr(iCategory.toUpperCase(), 120);
+    const cleanSubCat = clampStr(iSubCategory.toUpperCase(), 120);
     const cleanUom = clampStr(iUom.toUpperCase(), 40);
     const cleanPack = clampStr(iPackSize.toUpperCase() || 'LOOSE', 40);
     const packQty = Number(iPackQty || 1);
@@ -428,12 +579,20 @@ export function MastersView({
     setSavingItem(true);
     try {
       const docId = editingItemId || sanitizeDocId(`item_${normKey(cleanName)}`);
+      const resolvedNature =
+        iNature ||
+        classifyItemNature(
+          { category: cleanCat, subCategory: cleanSubCat },
+          undefined,
+          data.categories
+        );
       const payload: Record<string, unknown> = {
         name: cleanName,
         department: clampStr(iDept, 120),
         brand: clampStr(iBrand, 120),
         hsnCode: clampStr(iHsnCode, 30),
         category: cleanCat,
+        subCategory: cleanSubCat,
         packSize: cleanPack,
         packQty,
         packCapacityUom: clampStr(iPackCapUom || cleanUom, 40).toUpperCase(),
@@ -442,15 +601,8 @@ export function MastersView({
         gst,
         minStock: Math.max(0, minStock),
         minStockUnit: clampStr(iMinStockUnit || cleanUom, 40).toUpperCase(),
+        itemNature: resolvedNature,
       };
-      const existingEditing = editingItemId
-        ? data.items.find((x) => x.id === editingItemId)
-        : undefined;
-      if (iNature) {
-        payload.itemNature = iNature;
-      } else if (existingEditing?.itemNature) {
-        payload.itemNature = classifyItemNature({ category: cleanCat });
-      }
       if (!editingItemId) payload.legacyId = nextLegacyId(data.items);
       await saveSubdoc(wsId, 'items', docId, payload, Boolean(editingItemId));
       notify('success', editingItemId ? `Updated "${cleanName}".` : `Created item "${cleanName}".`);
@@ -762,40 +914,126 @@ export function MastersView({
   // ==================== RENDER CATEGORIES ====================
   if (activeTab === 'masters_categories') {
     return (
-      <div>
+      <div className="space-y-6">
         {confirmDialog}
         <SectionHeader
-          title="Item Categories Master"
-          subtitle="Organize items cleanly and filter vendor supplies during Purchase Entry."
+          title="Category & Sub-Category Master"
+          subtitle="Define 2-level Category -> Sub-Category hierarchy separating Perishable vs Non-Perishable / Provisions goods."
           actions={
-            <button
-              type="button"
-              onClick={() => void handleCleanupCategoryAliases()}
-              className={btnSecondaryCls}
-            >
-              <Sparkles className="w-4 h-4 text-teal-700" />
-              Normalize Duplicate Aliases
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={seedingTax}
+                onClick={() => void handleSeedStandardTaxonomy()}
+                className={`${btnPrimaryCls} whitespace-nowrap shrink-0`}
+              >
+                <Sparkles className="w-4 h-4" />
+                {seedingTax ? 'Loading...' : 'Load Standard 2-Level Categories'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCleanupCategoryAliases()}
+                className={`${btnSecondaryCls} whitespace-nowrap shrink-0`}
+              >
+                Normalize Aliases
+              </button>
+            </div>
           }
         />
+
+        {/* Standard Perishable vs Non-Perishable / Provisions Food Guide */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {STANDARD_HOTEL_TAXONOMY.map((grp) => {
+            const borderTone =
+              grp.nature === 'PERISHABLE'
+                ? 'border-emerald-200 bg-emerald-50/50'
+                : grp.nature === 'DRY_GROCERY'
+                ? 'border-amber-200 bg-amber-50/50'
+                : 'border-slate-200 bg-slate-50/70';
+            const titleTone =
+              grp.nature === 'PERISHABLE'
+                ? 'text-emerald-900'
+                : grp.nature === 'DRY_GROCERY'
+                ? 'text-amber-900'
+                : 'text-slate-900';
+            return (
+              <div key={grp.primaryName} className={`border rounded-lg p-4 space-y-2 ${borderTone}`}>
+                <div className={`text-xs font-bold uppercase tracking-wider ${titleTone}`}>
+                  {grp.primaryName}
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">{grp.description}</p>
+                <div className="space-y-1 pt-1 border-t border-slate-200/70">
+                  {grp.subCategories.map((sub) => (
+                    <div key={sub.name} className="text-[11px] leading-snug">
+                      <span className="font-semibold text-slate-800">{sub.name}:</span>{' '}
+                      <span className="text-slate-600">{sub.examples}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <form
             onSubmit={handleSaveCategory}
             className="bg-white border border-slate-200 rounded-lg p-5 h-fit space-y-4"
           >
             <h2 className="text-sm font-semibold text-slate-900">
-              {editingCatId ? 'Rename Category' : 'Create Category'}
+              {editingCatId ? 'Edit Category / Sub-Category' : 'Create Category / Sub-Category'}
             </h2>
             <div>
-              <label className={labelCls}>Category Name *</label>
+              <label className={labelCls}>Main / Primary Category (Level 1)</label>
+              <select
+                className={selectCls}
+                value={catParent}
+                onChange={(e) => {
+                  const p = e.target.value;
+                  setCatParent(p);
+                  if (p) {
+                    setCatNature(
+                      classifyItemNature({ category: p }, p, data.categories)
+                    );
+                  }
+                }}
+              >
+                <option value="">Primary Top-Level Category (None)</option>
+                {primaryCategoryNames.map((pName) => (
+                  <option key={pName} value={pName}>
+                    Under: {pName}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Leave empty for Level 1 (e.g. PERISHABLE), or pick a parent to create a Level 2 Sub-Category.
+              </p>
+            </div>
+            <div>
+              <label className={labelCls}>Category / Sub-Category Name *</label>
               <input
                 type="text"
                 className={inputCls}
                 value={catName}
                 onChange={(e) => setCatName(e.target.value)}
-                placeholder="e.g. GROCERY, SPICES, DAIRY PRODUCTS"
+                placeholder="e.g. VEGETABLES, SEA FOODS, SPICES & MASALAS"
                 maxLength={120}
               />
+            </div>
+            <div>
+              <label className={labelCls}>Item Classification *</label>
+              <select
+                className={selectCls}
+                value={catNature}
+                onChange={(e) => setCatNature(e.target.value as '' | ItemNature)}
+              >
+                <option value="">
+                  Auto ({itemNatureLabel(classifyItemNature({ category: catName, subCategory: catParent }, catParent, data.categories))})
+                </option>
+                <option value="PERISHABLE">Perishable (Fresh Veg, Meat, Seafood, Dairy, Frozen)</option>
+                <option value="DRY_GROCERY">Non-Perishable / Provisions (Rice, Dal, Spices, Oils)</option>
+                <option value="GENERAL">General / Non-Kitchen (HK, Packing, Bar)</option>
+              </select>
             </div>
             <div className="flex gap-2">
               <button type="submit" disabled={savingCat} className={btnPrimaryCls}>
@@ -805,10 +1043,7 @@ export function MastersView({
               {editingCatId ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditingCatId(null);
-                    setCatName('');
-                  }}
+                  onClick={resetCatForm}
                   className={btnSecondaryCls}
                 >
                   Cancel
@@ -820,33 +1055,54 @@ export function MastersView({
           <div className="lg:col-span-2 bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200">
               <span className="text-sm font-semibold text-slate-900">
-                Categories ({sortedCats.length})
+                Categories &amp; Sub-Categories ({sortedCats.length})
               </span>
             </div>
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto max-h-[560px]">
               <table className="w-full text-sm text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 sticky top-0">
                   <tr>
-                    <th className="px-4 py-2.5 font-semibold">Category Name</th>
-                    <th className="px-4 py-2.5 font-semibold">Items Count</th>
+                    <th className="px-4 py-2.5 font-semibold">Category / Sub-Category</th>
+                    <th className="px-4 py-2.5 font-semibold">Main Category</th>
+                    <th className="px-4 py-2.5 font-semibold">Nature</th>
+                    <th className="px-4 py-2.5 font-semibold text-right">Items</th>
                     <th className="px-4 py-2.5 font-semibold text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {sortedCats.map((c) => {
                     const count = data.items.filter(
-                      (i) => normKey(i.category) === normKey(c.name)
+                      (i) =>
+                        normKey(i.category) === normKey(c.name) ||
+                        normKey(i.subCategory || '') === normKey(c.name)
                     ).length;
+                    const nat = c.itemNature || classifyItemNature({ category: c.name, subCategory: c.parentCategory }, c.parentCategory, data.categories);
+                    const natCls =
+                      nat === 'PERISHABLE'
+                        ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                        : nat === 'GENERAL'
+                        ? 'text-slate-700 bg-slate-100 border-slate-200'
+                        : 'text-amber-800 bg-amber-50 border-amber-200';
                     return (
                       <tr key={c.id} className="hover:bg-slate-50/70">
                         <td className="px-4 py-2.5 font-medium text-slate-800">{c.name}</td>
-                        <td className="px-4 py-2.5 num text-slate-600">{count}</td>
-                        <td className="px-4 py-2.5 text-right space-x-2">
+                        <td className="px-4 py-2.5 text-xs text-slate-600">
+                          {c.parentCategory || <span className="text-slate-400">Primary Category</span>}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span className={`inline-block px-1.5 py-0.5 text-[10px] font-semibold border rounded ${natCls}`}>
+                            {itemNatureLabel(nat)}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 text-right num text-slate-600">{count}</td>
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
                           <button
                             type="button"
                             onClick={() => {
                               setEditingCatId(c.id);
                               setCatName(c.name);
+                              setCatParent(c.parentCategory || '');
+                              setCatNature(c.itemNature || '');
                             }}
                             className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
                           >
@@ -867,8 +1123,8 @@ export function MastersView({
                   })}
                   {!sortedCats.length ? (
                     <tr>
-                      <td colSpan={3} className="px-4 py-8 text-center text-slate-400">
-                        No categories found.
+                      <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
+                        No categories found. Click &quot;Load Standard 2-Level Categories&quot; above to seed Perishable &amp; Provisions categories.
                       </td>
                     </tr>
                   ) : null}
@@ -1202,27 +1458,47 @@ export function MastersView({
                 <select
                   className={selectCls}
                   value={iCategory}
-                  onChange={(e) => setICategory(e.target.value)}
+                  onChange={(e) => {
+                    setICategory(e.target.value);
+                    setISubCategory('');
+                  }}
                 >
                   <option value="">Select Category</option>
                   {sortedCats.map((c) => (
                     <option key={c.id} value={c.name}>
-                      {c.name}
+                      {c.parentCategory ? `${c.parentCategory} → ${c.name}` : c.name}
                     </option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className={labelCls}>Brand</label>
+                <label className={labelCls}>Sub-Category (Level 2)</label>
                 <input
                   type="text"
+                  list="item-subcat-list"
                   className={inputCls}
-                  value={iBrand}
-                  onChange={(e) => setIBrand(e.target.value)}
-                  placeholder="Optional"
+                  value={iSubCategory}
+                  onChange={(e) => setISubCategory(e.target.value)}
+                  placeholder="e.g. VEGETABLES, SPICES"
                   maxLength={120}
                 />
+                <datalist id="item-subcat-list">
+                  {subCategorySuggestions.map((sc) => (
+                    <option key={sc} value={sc} />
+                  ))}
+                </datalist>
               </div>
+            </div>
+            <div>
+              <label className={labelCls}>Brand</label>
+              <input
+                type="text"
+                className={inputCls}
+                value={iBrand}
+                onChange={(e) => setIBrand(e.target.value)}
+                placeholder="Optional"
+                maxLength={120}
+              />
             </div>
             <div className="grid grid-cols-3 gap-2.5">
               <div>
@@ -1333,10 +1609,10 @@ export function MastersView({
                 onChange={(e) => setINature(e.target.value as '' | ItemNature)}
               >
                 <option value="">
-                  Auto from Category ({itemNatureLabel(classifyItemNature({ category: iCategory }))})
+                  Auto from Category ({itemNatureLabel(classifyItemNature({ category: iCategory, subCategory: iSubCategory }, undefined, data.categories))})
                 </option>
-                <option value="PERISHABLE">Perishable (Main Kitchen Requisition Only)</option>
-                <option value="DRY_GROCERY">Dry Grocery (Dept Req · Sous Chef &amp; Head Approval)</option>
+                <option value="PERISHABLE">Perishable (Kitchen Indent -&gt; Main Kitchen Chef Consolidation -&gt; Store)</option>
+                <option value="DRY_GROCERY">Non-Perishable / Provisions (Dept Req · Sous/Exec Chef Approval)</option>
                 <option value="GENERAL">General / Non-Kitchen (HK, Packing, Bar)</option>
               </select>
             </div>
@@ -1408,8 +1684,11 @@ export function MastersView({
                       </td>
                       <td className="px-4 py-2.5 text-slate-600">
                         <div>{it.category}</div>
+                        {it.subCategory ? (
+                          <div className="text-[11px] text-slate-500">Sub: {it.subCategory}</div>
+                        ) : null}
                         {(() => {
-                          const nat = classifyItemNature(it);
+                          const nat = classifyItemNature(it, undefined, data.categories);
                           const badgeCls =
                             nat === 'PERISHABLE'
                               ? 'text-emerald-800 bg-emerald-50 border-emerald-200'

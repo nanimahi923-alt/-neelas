@@ -30,6 +30,7 @@ import type {
   WorkspaceMode,
 } from '../types/inventory';
 import { firebaseProjectId } from '../firebase';
+import tirumalaBg from '../assets/images/tirumala_temple_hills_theme_1796967682774.jpg';
 import { isPlatformPartnerEmail, PLATFORM_PARTNER_EMAIL } from '../services/firestoreService';
 import { verifyPassword } from '../utils/crypto';
 import { normKey } from '../utils/fifo';
@@ -164,10 +165,22 @@ export function AuthGate({
     );
   }, [workspaces, siteSearch]);
 
+  const tirumalaBackdrop = (
+    <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden tirumala-bg-layer">
+      <img
+        src={tirumalaBg}
+        alt=""
+        className="w-full h-full object-cover object-center opacity-32"
+      />
+      <div className="absolute inset-0 bg-gradient-to-b from-[#faf5e6]/78 via-[#fbf8ef]/70 to-[#f3efe2]/82" />
+    </div>
+  );
+
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="bg-white border border-slate-200 rounded-xl px-6 py-5 shadow-sm flex items-center gap-3">
+      <div className="min-h-screen relative bg-[#faf6ec] flex items-center justify-center p-6">
+        {tirumalaBackdrop}
+        <div className="relative z-10 bg-white/95 backdrop-blur-sm border border-amber-200/80 rounded-xl px-6 py-5 shadow-md flex items-center gap-3">
           <div className="w-5 h-5 border-2 border-teal-700 border-t-transparent rounded-full animate-spin shrink-0" />
           <div className="text-sm text-slate-700 font-medium">
             Loading Neela&apos;s INVENTORY Cloud...
@@ -180,8 +193,9 @@ export function AuthGate({
   // Stage 1: Petpooja / IDS style Commercial SaaS Portal Entry
   if (!firebaseUser) {
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col">
-        <header className="bg-white border-b border-slate-200 px-6 py-3.5">
+      <div className="min-h-screen relative bg-[#faf6ec] flex flex-col">
+        {tirumalaBackdrop}
+        <header className="relative z-10 bg-white/92 backdrop-blur-sm border-b border-amber-200/75 px-6 py-3.5">
           <div className="max-w-6xl mx-auto flex items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="w-9 h-9 rounded-md bg-teal-700 text-white flex items-center justify-center font-display font-bold text-sm">
@@ -210,50 +224,50 @@ export function AuthGate({
           </div>
         </header>
 
-        <main className="flex-1 flex items-center justify-center p-4 sm:p-8">
+        <main className="relative z-10 flex-1 flex items-center justify-center p-4 sm:p-8">
           <div className="max-w-6xl w-full grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
             {/* Left Commercial SaaS Overview */}
             <div className="lg:col-span-7 space-y-6">
               <div>
-                <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-teal-700 mb-2">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-teal-800 mb-2">
                   <Layers className="w-3.5 h-3.5" />
                   Multi-Outlet Cloud Inventory Platform
                 </div>
                 <h1 className="text-3xl sm:text-4xl font-display font-bold text-slate-900 tracking-tight leading-tight">
                   One Platform to Power Every Restaurant &amp; Central Store Outlet
                 </h1>
-                <p className="mt-3 text-base text-slate-600 leading-relaxed max-w-2xl">
+                <p className="mt-3 text-base text-slate-700 leading-relaxed max-w-2xl">
                   Built on the multi-tenant SaaS model for food &amp; beverage brands like{' '}
-                  <strong className="text-slate-800">KARRSN FOOD BEVERAGE</strong> and independent outlets. Every client receives an isolated store workspace, shareable outlet link, custom staff logins, and live FIFO inventory.
+                  <strong className="text-slate-900">KARRSN FOOD BEVERAGE</strong> and independent outlets. Every client receives an isolated store workspace, shareable outlet link, custom staff logins, and live FIFO inventory.
                 </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="bg-white border border-slate-200 rounded-lg p-4">
+                <div className="bg-white/95 backdrop-blur-sm border border-amber-200/75 rounded-lg p-4 shadow-sm">
                   <Building2 className="w-5 h-5 text-teal-700 mb-2" />
                   <h2 className="text-sm font-semibold text-slate-900">Multi-Outlet Client Isolation</h2>
-                  <p className="text-xs text-slate-500 mt-1">
+                  <p className="text-xs text-slate-600 mt-1">
                     Each restaurant or outlet client operates its own private Masters, Vendors, GRNs, Stock, and Staff Logins.
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-lg p-4">
+                <div className="bg-white/95 backdrop-blur-sm border border-amber-200/75 rounded-lg p-4 shadow-sm">
                   <Truck className="w-5 h-5 text-teal-700 mb-2" />
                   <h2 className="text-sm font-semibold text-slate-900">Central Store &amp; Party Costing</h2>
-                  <p className="text-xs text-slate-500 mt-1">
+                  <p className="text-xs text-slate-600 mt-1">
                     Dispatch between Central Store &amp; branches, plus 320/500-guest Party Menu FIFO costing &amp; kitchen indents.
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-lg p-4">
+                <div className="bg-white/95 backdrop-blur-sm border border-amber-200/75 rounded-lg p-4 shadow-sm">
                   <Database className="w-5 h-5 text-teal-700 mb-2" />
                   <h2 className="text-sm font-semibold text-slate-900">Lossless Desktop `.db` Sync</h2>
-                  <p className="text-xs text-slate-500 mt-1">
+                  <p className="text-xs text-slate-600 mt-1">
                     Import existing desktop SQLite databases without losing a single invoice, baseline, or staff password.
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-lg p-4">
+                <div className="bg-white/95 backdrop-blur-sm border border-amber-200/75 rounded-lg p-4 shadow-sm">
                   <Wifi className="w-5 h-5 text-teal-700 mb-2" />
                   <h2 className="text-sm font-semibold text-slate-900">Any WiFi or 4G/5G Mobile Data</h2>
-                  <p className="text-xs text-slate-500 mt-1">
+                  <p className="text-xs text-slate-600 mt-1">
                     Access live stock, purchase registers, and reports securely from desktop, tablet, or mobile browsers anywhere.
                   </p>
                 </div>
@@ -262,7 +276,7 @@ export function AuthGate({
 
             {/* Right Login / Create Account Portal Card */}
             <div className="lg:col-span-5">
-              <div className="bg-white border border-slate-200 rounded-lg p-7 shadow-sm">
+              <div className="bg-white/95 backdrop-blur-sm border border-amber-200/80 rounded-lg p-7 shadow-md">
                 <div className="flex items-center gap-3 pb-4 border-b border-slate-100">
                   <div className="w-10 h-10 rounded-md bg-teal-700 text-white flex items-center justify-center shrink-0">
                     <KeyRound className="w-5 h-5" />
@@ -502,8 +516,9 @@ export function AuthGate({
     };
 
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-white border border-slate-200 rounded-lg p-7 shadow-sm">
+      <div className="min-h-screen relative bg-[#faf6ec] flex items-center justify-center p-4">
+        {tirumalaBackdrop}
+        <div className="relative z-10 max-w-md w-full bg-white/95 backdrop-blur-sm border border-amber-200/80 rounded-lg p-7 shadow-md">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-teal-700 mb-2">
             Neela&apos;s INVENTORY · Outlet Terminal Login
           </div>
@@ -637,10 +652,11 @@ export function AuthGate({
   const centralCount = workspaces.filter((w) => w.mode === 'CENTRAL_STORE').length;
 
   return (
-    <div className="min-h-screen bg-slate-50 py-8 px-4">
-      <div className="max-w-5xl mx-auto space-y-6">
+    <div className="min-h-screen relative bg-[#faf6ec] py-8 px-4">
+      {tirumalaBackdrop}
+      <div className="relative z-10 max-w-5xl mx-auto space-y-6">
         {/* Top Partner / Portal Header */}
-        <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+        <div className="bg-white/95 backdrop-blur-sm border border-amber-200/80 rounded-lg p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-md bg-teal-700 text-white flex items-center justify-center font-display font-bold text-sm shrink-0">
               NI

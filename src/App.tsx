@@ -6,7 +6,10 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { auth, googleProvider } from './firebase';
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { Bell, ClipboardList, Volume2, VolumeX, X } from 'lucide-react';
+import { auth, db, googleProvider } from './firebase';
+import tirumalaBg from './assets/images/tirumala_temple_hills_theme_1796967682774.jpg';
 import {
   ensureWorkspace,
   getStaffAccessForUid,
@@ -42,7 +45,13 @@ import {
   STAFF_AUTH_EMAIL_DOMAIN,
   toStaffAuthEmail,
 } from './utils/crypto';
-import { generateId, normKey, nowDateTimeStr } from './utils/fifo';
+import {
+  isRequisitionSoundMuted,
+  playRequisitionAlertSound,
+  setRequisitionSoundMuted,
+  unlockRequisitionAudio,
+} from './utils/alertSound';
+import { formatQty, generateId, normKey, nowDateTimeStr } from './utils/fifo';
 import { AdminApprovalModal, type ApprovalRequest } from './components/AdminApprovalModal';
 import { AuthGate } from './components/AuthGate';
 import { DashboardView } from './components/DashboardView';
@@ -176,6 +185,26 @@ function InventoryAppInner() {
   const [pendingRequisitionForIssue, setPendingRequisitionForIssue] =
     useState<StockRequisitionDoc | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [reqAlert, setReqAlert] = useState<{
+    title: string;
+    subtitle: string;
+    reqs: StockRequisitionDoc[];
+  } | null>(null);
+  const [soundMuted, setSoundMuted] = useState<boolean>(() => isRequisitionSoundMuted());
+  const seenReqStateRef = useRef<Map<string, string>>(new Map());
+  const initialReqSyncDoneRef = useRef<boolean>(false);
+
+  const toggleSoundMute = useCallback(() => {
+    setSoundMuted((prev) => {
+      const next = !prev;
+      setRequisitionSoundMuted(next);
+      if (!next) {
+        unlockRequisitionAudio();
+        playRequisitionAlertSound();
+      }
+      return next;
+    });
+  }, []);
 
   const notify = useCallback((kind: 'success' | 'error' | 'info', text: string) => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
@@ -602,6 +631,159 @@ function InventoryAppInner() {
     [operatorSession]
   );
 
+  const staffSessionRef = useRef<StaffSession>(staffSession);
+  useEffect(() => {
+    staffSessionRef.current = staffSession;
+  }, [staffSession]);
+
+  const soundMutedRef = useRef<boolean>(soundMuted);
+  useEffect(() => {
+    soundMutedRef.current = soundMuted;
+  }, [soundMuted]);
+
+  // Unlock Web Audio on first user interaction for instant alert chimes
+  useEffect(() => {
+    const handleUnlock = () => {
+      unlockRequisitionAudio();
+    };
+    window.addEventListener('pointerdown', handleUnlock, { passive: true });
+    window.addEventListener('keydown', handleUnlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlock);
+      window.removeEventListener('keydown', handleUnlock);
+    };
+  }, []);
+
+  // Real-time listener on latest stockRequisitions for live Store / Chef popup & sound alerts
+  useEffect(() => {
+    seenReqStateRef.current.clear();
+    initialReqSyncDoneRef.current = false;
+    setReqAlert(null);
+
+    if (!selectedWsId || !firebaseUser) return;
+
+    const reqQuery = query(
+      collection(db, 'workspaces', selectedWsId, 'stockRequisitions'),
+      orderBy('dt', 'desc'),
+      limit(60)
+    );
+
+    const unsub = onSnapshot(
+      reqQuery,
+      (snap) => {
+        const liveDocs = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<StockRequisitionDoc, 'id'>),
+        })) as StockRequisitionDoc[];
+
+        setWsData((prev) => {
+          if (!prev || prev.workspace.workspaceId !== selectedWsId) return prev;
+          const liveMap = new Map(liveDocs.map((docItem) => [docItem.id, docItem]));
+          const preservedOlder = prev.stockRequisitions.filter((oldDoc) => !liveMap.has(oldDoc.id));
+          return {
+            ...prev,
+            stockRequisitions: [...liveDocs, ...preservedOlder],
+          };
+        });
+
+        const seen = seenReqStateRef.current;
+        if (!initialReqSyncDoneRef.current) {
+          for (const docItem of liveDocs) {
+            seen.set(
+              docItem.id,
+              `${docItem.status}|${docItem.workflowStage || ''}|${docItem.consolidatedIntoReqNo || ''}`
+            );
+          }
+          initialReqSyncDoneRef.current = true;
+          return;
+        }
+
+        const newlyAlertable: StockRequisitionDoc[] = [];
+        const sess = staffSessionRef.current;
+        const isStoreReceiver =
+          sess.role === 'STORE' || sess.role === 'ADMIN' || sess.role === 'MANAGER';
+        const isChefReceiver =
+          sess.role === 'SOUS_CHEF' || sess.role === 'KITCHEN_HEAD' || sess.role === 'ADMIN';
+
+        for (const docItem of liveDocs) {
+          const prevSig = seen.get(docItem.id);
+          const nextSig = `${docItem.status}|${docItem.workflowStage || ''}|${docItem.consolidatedIntoReqNo || ''}`;
+          seen.set(docItem.id, nextSig);
+
+          if (docItem.status === 'REJECTED' || docItem.status === 'ISSUED') continue;
+
+          const isNew = !prevSig;
+          const prevStage = prevSig ? prevSig.split('|')[1] || '' : '';
+          const currStage = docItem.workflowStage || '';
+          const promotedToStore =
+            prevSig && prevStage !== 'STORE_QUEUE' && currStage === 'STORE_QUEUE';
+
+          const isChefReviewIndent =
+            currStage === 'CHEF_REVIEW' ||
+            (docItem.requisitionKind === 'PERISHABLE_DEPT_INDENT' && !docItem.consolidatedIntoReqNo);
+
+          const isStoreQueueReq =
+            currStage === 'STORE_QUEUE' ||
+            docItem.requisitionKind === 'PERISHABLE_MAIN_KITCHEN' ||
+            (!isChefReviewIndent && (docItem.status === 'APPROVED' || docItem.status === 'PENDING'));
+
+          if (isChefReceiver && isNew && isChefReviewIndent) {
+            if (normKey(docItem.requestedBy) !== normKey(sess.username) || sess.role === 'ADMIN') {
+              newlyAlertable.push(docItem);
+              continue;
+            }
+          }
+
+          if (isStoreReceiver && ((isNew && isStoreQueueReq) || promotedToStore)) {
+            if (normKey(docItem.requestedBy) !== normKey(sess.username) || sess.role === 'STORE' || sess.role === 'ADMIN') {
+              newlyAlertable.push(docItem);
+            }
+          }
+        }
+
+        if (newlyAlertable.length > 0) {
+          const hasConsolidated = newlyAlertable.some(
+            (r) => r.requisitionKind === 'PERISHABLE_MAIN_KITCHEN' && (r.sourceReqNos?.length || 0) > 0
+          );
+          const hasChefReview = newlyAlertable.some(
+            (r) => r.workflowStage === 'CHEF_REVIEW' || r.requisitionKind === 'PERISHABLE_DEPT_INDENT'
+          );
+          const title = hasConsolidated
+            ? 'Consolidated Main Kitchen Requisition Received'
+            : hasChefReview && !isStoreReceiver
+            ? 'New Kitchen Indent Needs Chef Approval'
+            : 'New Stock Requisition Received';
+          const subtitle = hasConsolidated
+            ? 'Main Kitchen Chef consolidated department perishables into a single total Store requisition.'
+            : isStoreReceiver
+            ? 'Department requisition is ready for Store issue / Purchase Order.'
+            : 'Review quantities, adjust if needed, and approve or consolidate for Store.';
+
+          setReqAlert((prev) => {
+            const merged = prev
+              ? [
+                  ...newlyAlertable,
+                  ...prev.reqs.filter((oldR) => !newlyAlertable.some((n) => n.id === oldR.id)),
+                ].slice(0, 8)
+              : newlyAlertable.slice(0, 8);
+            return { title, subtitle, reqs: merged };
+          });
+
+          if (!soundMutedRef.current) {
+            playRequisitionAlertSound();
+          }
+        }
+      },
+      (err) => {
+        console.warn('Live requisition listener paused:', err);
+      }
+    );
+
+    return () => {
+      unsub();
+    };
+  }, [selectedWsId, firebaseUser]);
+
   const allowedTabs = useMemo(() => resolveAllowedTabs(staffSession), [staffSession]);
   const lastDeptLandedUserRef = useRef<string>('');
 
@@ -909,8 +1091,16 @@ function InventoryAppInner() {
       (operatorSession !== null || !effectiveWorkspace || effectiveStaffUsers === null)
     ) {
       return (
-        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-          <div className="max-w-sm w-full bg-white border border-slate-200 rounded-xl p-6 text-center shadow-sm space-y-3">
+        <div className="min-h-screen relative bg-[#faf6ec] flex items-center justify-center p-6">
+          <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden tirumala-bg-layer">
+            <img
+              src={tirumalaBg}
+              alt=""
+              className="w-full h-full object-cover object-center opacity-28"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#faf5e6]/80 via-[#fbf8ef]/75 to-[#f3efe2]/85" />
+          </div>
+          <div className="relative z-10 max-w-sm w-full bg-white/95 backdrop-blur-sm border border-amber-200/80 rounded-xl p-6 text-center shadow-md space-y-3">
             {loadingData ? (
               <div className="w-8 h-8 border-2 border-teal-700 border-t-transparent rounded-full animate-spin mx-auto" />
             ) : null}
@@ -1045,6 +1235,112 @@ function InventoryAppInner() {
         onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))}
       />
 
+      {reqAlert && reqAlert.reqs.length > 0 ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+          <div className="bg-white border-2 border-amber-400 rounded-xl max-w-lg w-full shadow-2xl overflow-hidden">
+            <div className="bg-gradient-to-r from-amber-50 via-teal-50 to-amber-50 px-5 py-3.5 border-b border-amber-200 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-full bg-amber-100 border border-amber-300 text-amber-800 flex items-center justify-center shrink-0 animate-bounce">
+                  <Bell className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">{reqAlert.title}</h3>
+                  <p className="text-xs text-slate-600 mt-0.5">{reqAlert.subtitle}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReqAlert(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                aria-label="Close requisition alert"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-2.5 max-h-72 overflow-y-auto bg-white">
+              {reqAlert.reqs.map((r) => (
+                <div
+                  key={r.id}
+                  className="border border-slate-200 rounded-lg p-3 bg-slate-50/80 space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm text-slate-900 num">{r.reqNo}</span>
+                      <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-teal-100 text-teal-900 border border-teal-200">
+                        {r.department}
+                      </span>
+                      {r.priority !== 'NORMAL' ? (
+                        <span className="px-2 py-0.5 text-[11px] font-bold rounded bg-red-100 text-red-800 border border-red-200">
+                          {r.priority}
+                        </span>
+                      ) : null}
+                    </div>
+                    <span className="text-[11px] text-slate-500 num">
+                      By {r.requestedBy} · {r.dt}
+                    </span>
+                  </div>
+                  {r.sourceReqNos && r.sourceReqNos.length > 0 ? (
+                    <div className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 num">
+                      Consolidated Total from: {r.sourceReqNos.join(', ')}
+                    </div>
+                  ) : null}
+                  <div className="text-xs text-slate-700">
+                    {r.lines
+                      .slice(0, 5)
+                      .map((l) => `${l.item}: ${formatQty(l.requestedQty)} ${l.uom}`)
+                      .join(' · ')}
+                    {r.lines.length > 5 ? ` (+${r.lines.length - 5} more)` : ''}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={toggleSoundMute}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+              >
+                {soundMuted ? (
+                  <>
+                    <VolumeX className="w-3.5 h-3.5 text-red-600" />
+                    Sound Muted (Unmute)
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="w-3.5 h-3.5 text-teal-700" />
+                    Bell Sound On (Mute)
+                  </>
+                )}
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReqAlert(null)}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+                {allowedTabs.has('stock_requisition') ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('stock_requisition');
+                      setReqAlert(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-md hover:bg-teal-800 cursor-pointer"
+                  >
+                    <ClipboardList className="w-3.5 h-3.5" />
+                    View in Stock Requisition
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <AdminApprovalModal
         request={approvalReq}
         staffUsers={wsData.staffUsers}
@@ -1089,6 +1385,8 @@ function InventoryAppInner() {
         staffSession={staffSession}
         userEmail={isDirectStaffAccount ? 'Direct Outlet Login' : firebaseUser.email || ''}
         refreshing={loadingData}
+        soundMuted={soundMuted}
+        onToggleSoundMute={toggleSoundMute}
         canSwitchWorkspace={canSwitchWorkspace}
         canSwitchStaff={!isDirectStaffAccount}
         onSelectTab={setActiveTab}

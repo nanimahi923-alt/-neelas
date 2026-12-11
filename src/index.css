@@ -9,7 +9,7 @@
 @layer base {
   html, body {
     font-family: var(--font-sans);
-    background-color: #f8fafc;
+    background-color: #faf6ec;
     color: #0f172a;
     -webkit-font-smoothing: antialiased;
   }
@@ -26,7 +26,8 @@
 }
 
 @media print {
-  .no-print {
+  .no-print,
+  .tirumala-bg-layer {
     display: none !important;
   }
   .print-only {

@@ -381,6 +381,16 @@ export function DispatchView({
           : anyIssued
           ? 'PARTIAL'
           : pendingRequisition.status;
+        const isConsolidatedMainKitchen =
+          pendingRequisition.requisitionKind === 'PERISHABLE_MAIN_KITCHEN' &&
+          (pendingRequisition.sourceReqNos?.length || 0) > 0;
+        const nextWorkflowStage = isConsolidatedMainKitchen
+          ? anyIssued
+            ? 'MAIN_KITCHEN_DIST'
+            : pendingRequisition.workflowStage || 'STORE_QUEUE'
+          : allIssued
+          ? 'COMPLETED'
+          : pendingRequisition.workflowStage || 'STORE_QUEUE';
         const nextLinked = Array.from(
           new Set([...(pendingRequisition.linkedIssueNos || []), issueNo])
         ).slice(-30);
@@ -391,6 +401,7 @@ export function DispatchView({
           pendingRequisition.id,
           {
             status: nextStatus,
+            workflowStage: nextWorkflowStage,
             linkedIssueNos: nextLinked,
             lines: updatedLines,
           },
@@ -584,12 +595,19 @@ export function DispatchView({
 
         {pendingRequisition ? (
           <div className="bg-teal-50 border border-teal-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 text-sm text-teal-900">
-              <ClipboardList className="w-4 h-4 text-teal-700 shrink-0" />
-              <span>
-                Fulfilling Requisition <strong className="num">{pendingRequisition.reqNo}</strong> for{' '}
-                <strong>{pendingRequisition.department}</strong> (Requested by {pendingRequisition.requestedBy})
-              </span>
+            <div className="flex items-start gap-2.5 text-sm text-teal-900">
+              <ClipboardList className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+              <div>
+                <span>
+                  Fulfilling Requisition <strong className="num">{pendingRequisition.reqNo}</strong> for{' '}
+                  <strong>{pendingRequisition.department}</strong> (Requested by {pendingRequisition.requestedBy})
+                </span>
+                {pendingRequisition.sourceReqNos && pendingRequisition.sourceReqNos.length > 0 ? (
+                  <div className="text-xs text-teal-800 mt-0.5 num">
+                    Consolidated Store Total covering Kitchen Indents: {pendingRequisition.sourceReqNos.join(', ')}
+                  </div>
+                ) : null}
+              </div>
             </div>
             <button
               type="button"
