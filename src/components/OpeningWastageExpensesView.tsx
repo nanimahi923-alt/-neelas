@@ -16,6 +16,7 @@ import {
   normKey,
   nowTimeHm,
   todayStr,
+  vendorInvoiceGroups,
   vendorOutstanding,
 } from '../utils/fifo';
 import {
@@ -211,7 +212,8 @@ export function OpeningWastageExpensesView({
 
   // Expense
   const [exDt, setExDt] = useState(today);
-  const [exCat, setExCat] = useState('ELECTRICITY');
+  const [exCat, setExCat] = useState('TRANSPORT CHARGES');
+  const [exCustomCat, setExCustomCat] = useState('');
   const [exDept, setExDept] = useState('');
   const [exDesc, setExDesc] = useState('');
   const [exAmt, setExAmt] = useState('');
@@ -919,31 +921,81 @@ export function OpeningWastageExpensesView({
   }
 
   // ==================== EXPENSES ====================
+  const EXPENSE_PRESETS = [
+    'TRANSPORT CHARGES',
+    'DELIVERY CHARGES',
+    'ELECTRICITY',
+    'GAS / FUEL',
+    'RENT',
+    'SALARIES & WAGES',
+    'REPAIRS & MAINTENANCE',
+    'INTERNET & SOFTWARE',
+    'MISC EXPENSES',
+    'CUSTOM',
+  ];
+
+  const grnTransportRows = useMemo(
+    () =>
+      vendorInvoiceGroups(data)
+        .filter((g) => Number(g.charge?.transport || 0) > 0)
+        .map((g) => ({
+          id: `grn_t_${g.invoice}_${g.supplier}_${g.dt}`,
+          dt: g.dt,
+          category: 'TRANSPORT CHARGES',
+          department: 'STORE / GRN',
+          description: `GRN ${g.grnNo || ''} · Inv ${g.invoice} (${g.supplier})`.trim(),
+          amount: Number(g.charge?.transport || 0),
+          isGrnTransport: true as const,
+        })),
+    [data]
+  );
+
+  const combinedExpenseRows = useMemo(() => {
+    const manual = data.expenses.map((ex) => ({
+      id: ex.id,
+      dt: ex.dt,
+      category: ex.category,
+      department: ex.department || '',
+      description: ex.description || '',
+      amount: ex.amount,
+      isGrnTransport: false as const,
+    }));
+    return [...manual, ...grnTransportRows].sort((a, b) => (a.dt > b.dt ? -1 : 1));
+  }, [data.expenses, grnTransportRows]);
+
+  const manualExpTotal = data.expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
+  const grnTransportTotal = grnTransportRows.reduce((s, r) => s + r.amount, 0);
+
   const handleSaveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
+    const resolvedCat = (exCat === 'CUSTOM' ? exCustomCat : exCat).trim().toUpperCase();
     const amt = Number(exAmt || 0);
-    if (!exCat.trim() || amt <= 0) {
+    if (!resolvedCat || amt <= 0) {
       notify('error', 'Category and positive Amount required.');
       return;
     }
     await saveSubdoc(wsId, 'expenses', generateId('exp'), {
       legacyId: nextLegacyId(data.expenses),
       dt: exDt,
-      category: clampStr(exCat.toUpperCase(), 120),
+      category: clampStr(resolvedCat, 120),
       department: clampStr(exDept, 120),
       description: clampStr(exDesc, 300),
       amount: amt,
     });
-    notify('success', `Expense ${formatINR(amt)} recorded.`);
+    notify('success', `Expense ${formatINR(amt)} (${resolvedCat}) recorded.`);
     setExDesc('');
     setExAmt('');
+    if (exCat === 'CUSTOM') setExCustomCat('');
     await onReload();
   };
 
   return (
     <div className="space-y-6">
       {confirmDialog}
-      <SectionHeader title="Operating Expenses" subtitle="Track utilities, salaries, gas, rent, and store overheads for Profit & Loss." />
+      <SectionHeader
+        title="Operating Expenses"
+        subtitle="Track Transport Charges, Delivery Charges, utilities, salaries, gas, rent, and store overheads for Profit & Loss."
+      />
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <form onSubmit={handleSaveExpense} className="bg-white border border-slate-200 rounded-lg p-5 h-fit space-y-3">
           <h2 className="text-sm font-semibold text-slate-900">Add Expense</h2>
@@ -953,8 +1005,26 @@ export function OpeningWastageExpensesView({
           </div>
           <div>
             <label className={labelCls}>Expense Category *</label>
-            <input type="text" className={inputCls} value={exCat} onChange={(e) => setExCat(e.target.value)} placeholder="GAS, RENT, SALARY..." />
+            <select className={selectCls} value={exCat} onChange={(e) => setExCat(e.target.value)}>
+              {EXPENSE_PRESETS.map((p) => (
+                <option key={p} value={p}>
+                  {p === 'CUSTOM' ? 'Custom Expense Category...' : p}
+                </option>
+              ))}
+            </select>
           </div>
+          {exCat === 'CUSTOM' ? (
+            <div>
+              <label className={labelCls}>Custom Category Name *</label>
+              <input
+                type="text"
+                className={inputCls}
+                value={exCustomCat}
+                onChange={(e) => setExCustomCat(e.target.value)}
+                placeholder="e.g. LOADING / UNLOADING, PORTER..."
+              />
+            </div>
+          ) : null}
           <div>
             <label className={labelCls}>Department</label>
             <select className={selectCls} value={exDept} onChange={(e) => setExDept(e.target.value)}>
@@ -964,7 +1034,13 @@ export function OpeningWastageExpensesView({
           </div>
           <div>
             <label className={labelCls}>Description</label>
-            <input type="text" className={inputCls} value={exDesc} onChange={(e) => setExDesc(e.target.value)} />
+            <input
+              type="text"
+              className={inputCls}
+              value={exDesc}
+              onChange={(e) => setExDesc(e.target.value)}
+              placeholder="e.g. Auto / Tempo delivery from market"
+            />
           </div>
           <div>
             <label className={labelCls}>Amount (₹) *</label>
@@ -974,8 +1050,21 @@ export function OpeningWastageExpensesView({
         </form>
 
         <div className="lg:col-span-2 bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 text-sm font-semibold text-slate-900">
-            Expenses ({data.expenses.length})
+          <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-semibold text-slate-900">
+              Expenses ({combinedExpenseRows.length})
+            </span>
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+              <span>
+                Manual: <strong className="num text-slate-900">{formatINR(manualExpTotal)}</strong>
+              </span>
+              <span>
+                GRN Transport / Delivery: <strong className="num text-rose-700">{formatINR(grnTransportTotal)}</strong>
+              </span>
+              <span>
+                Total: <strong className="num text-teal-800">{formatINR(manualExpTotal + grnTransportTotal)}</strong>
+              </span>
+            </div>
           </div>
           <div className="overflow-x-auto max-h-[500px]">
             <table className="w-full text-sm text-left">
@@ -990,16 +1079,26 @@ export function OpeningWastageExpensesView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {[...data.expenses]
-                  .sort((a, b) => (a.dt > b.dt ? -1 : 1))
-                  .map((ex) => (
-                    <tr key={ex.id}>
-                      <td className="px-3.5 py-2 num text-slate-600">{ex.dt}</td>
-                      <td className="px-3.5 py-2 font-medium text-slate-900">{ex.category}</td>
-                      <td className="px-3.5 py-2 text-xs text-slate-600">{ex.department || '-'}</td>
-                      <td className="px-3.5 py-2 text-xs text-slate-600">{ex.description || '-'}</td>
-                      <td className="px-3.5 py-2 text-right num font-semibold">{formatINR(ex.amount)}</td>
-                      <td className="px-3.5 py-2 text-right">
+                {combinedExpenseRows.map((ex) => (
+                  <tr key={ex.id}>
+                    <td className="px-3.5 py-2 num text-slate-600">{ex.dt}</td>
+                    <td className="px-3.5 py-2 font-medium text-slate-900">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span>{ex.category}</span>
+                        {ex.isGrnTransport ? (
+                          <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 rounded">
+                            GRN
+                          </span>
+                        ) : null}
+                      </div>
+                    </td>
+                    <td className="px-3.5 py-2 text-xs text-slate-600">{ex.department || '-'}</td>
+                    <td className="px-3.5 py-2 text-xs text-slate-600">{ex.description || '-'}</td>
+                    <td className="px-3.5 py-2 text-right num font-semibold">{formatINR(ex.amount)}</td>
+                    <td className="px-3.5 py-2 text-right">
+                      {ex.isGrnTransport ? (
+                        <span className="text-[11px] text-slate-400">From GRN</span>
+                      ) : (
                         <button
                           type="button"
                           onClick={() =>
@@ -1021,9 +1120,10 @@ export function OpeningWastageExpensesView({
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
-                      </td>
-                    </tr>
-                  ))}
+                      )}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

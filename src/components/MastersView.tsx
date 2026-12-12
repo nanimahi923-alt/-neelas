@@ -67,21 +67,50 @@ const CATEGORY_ALIASES: Record<string, string> = {
   VEGETABLE: 'VEGETABLES',
   FRUITS: 'FRESH FRUITS',
   FRUIT: 'FRESH FRUITS',
-  'SEA FOOD': 'SEA FOODS',
-  SEAFOOD: 'SEA FOODS',
-  'JUICE S': 'JUICES',
-  SYPUS: 'SYRUPS',
+  'SEA FOODS': 'SEA FOOD',
+  SEAFOOD: 'SEA FOOD',
+  SEAFOODS: 'SEA FOOD',
+  FISH: 'SEA FOOD',
+  BEVERAGE: 'BEVERAGES',
+  JUICE: 'BEVERAGES',
+  JUICES: 'BEVERAGES',
+  'JUICE S': 'BEVERAGES',
+  SYRUP: 'BEVERAGES',
+  SYRUPS: 'BEVERAGES',
+  SYPUS: 'BEVERAGES',
+  'SOFT DRINK': 'BEVERAGES',
+  'SOFT DRINKS': 'BEVERAGES',
+  'COLD DRINK': 'BEVERAGES',
+  'COLD DRINKS': 'BEVERAGES',
   DAIRYPRODUCTS: 'DAIRY PRODUCTS',
+  DAIRY: 'DAIRY PRODUCTS',
   'HERBS AND FLOWERS': 'HERBS & FLOWERS',
-  'FROZEN & CHEESE': 'CHEESE & FROZEN ITEMS',
-  'CHEESE & FROZEN': 'CHEESE & FROZEN ITEMS',
-  'CHEESE AND FROZEN ITEMS': 'CHEESE & FROZEN ITEMS',
+  'CHEESE & FROZEN ITEMS': 'FROZEN & CHEESE',
+  'CHEESE AND FROZEN ITEMS': 'FROZEN & CHEESE',
+  'CHEESE & FROZEN': 'FROZEN & CHEESE',
   'DRY FRUITS AND NUTS': 'DRY FRUITS & NUTS',
   'DAIRY FRUITS AND NUTS': 'DRY FRUITS & NUTS',
   'DAIRY FRUITS& NUTS': 'DRY FRUITS & NUTS',
   'DRY FRUITS& NUTS': 'DRY FRUITS & NUTS',
-  MEAT: 'MUTTON & MEAT',
-  MUTTON: 'MUTTON & MEAT',
+  'MUTTON & MEAT': 'MEAT',
+  MUTTON: 'MEAT',
+  'POULTRY & EGGS': 'POULTRY',
+  CHICKEN: 'POULTRY',
+  EGGS: 'POULTRY',
+  'HK MATERIALS': 'HK MATERIAL',
+  HOUSEKEEPING: 'HK MATERIAL',
+  'PACKING MATERIAL': 'PACKAGING MATERIAL',
+  'PACKING MATERIALS': 'PACKAGING MATERIAL',
+  'PACKAGING MATERIALS': 'PACKAGING MATERIAL',
+  'CANNED FOODS': 'GROCERY',
+  'TINNED & CANNED GOODS': 'GROCERY',
+  OILS: 'GROCERY',
+  'COOKING OILS & GHEE': 'GROCERY',
+  'SPICES & MASALAS': 'GROCERY',
+  'SPICES AND MASALAS': 'GROCERY',
+  TRANSPORT: 'TRANSPORT CHARGES',
+  FREIGHT: 'TRANSPORT CHARGES',
+  DELIVERY: 'DELIVERY CHARGES',
 };
 
 export function MastersView({
@@ -419,43 +448,78 @@ export function MastersView({
       let nextLeg = nextLegacyId(data.categories);
       const existingByKey = new Map(data.categories.map((c) => [normKey(c.name), c]));
       const ops: { sub: 'categories'; docId: string; data: Record<string, unknown> }[] = [];
+      const queuedIds = new Set<string>();
 
-      // Repair legacy BAKERY or BAKERY & BREAD category if it was wrongly classified as PERISHABLE
+      const queueCatUpdate = (
+        docId: string,
+        legacyId: number | undefined,
+        name: string,
+        parentCategory: string,
+        itemNature: ItemNature
+      ) => {
+        if (queuedIds.has(docId)) return;
+        queuedIds.add(docId);
+        ops.push({
+          sub: 'categories',
+          docId,
+          data: {
+            legacyId,
+            name,
+            parentCategory,
+            itemNature,
+          },
+        });
+      };
+
+      // Repair existing category docs to align with PROVISION / NON-PERISHABLE / PERISHABLE / EXPENSES
       for (const c of data.categories) {
         const key = normKey(c.name);
-        if (key === 'BAKERY' && c.itemNature !== 'DRY_GROCERY') {
-          ops.push({
-            sub: 'categories',
-            docId: c.id,
-            data: {
-              legacyId: c.legacyId,
-              name: c.name,
-              parentCategory: 'NON-PERISHABLE / PROVISIONS',
-              itemNature: 'DRY_GROCERY',
-            },
-          });
-        } else if (key === 'BAKERY & BREAD' && c.itemNature === 'PERISHABLE') {
-          ops.push({
-            sub: 'categories',
-            docId: c.id,
-            data: {
-              legacyId: c.legacyId,
-              name: c.name,
-              parentCategory: c.parentCategory || 'PERISHABLE',
-              itemNature: 'PERISHABLE',
-            },
-          });
-        } else if (key === 'GROCERY' && (!c.parentCategory || c.itemNature !== 'DRY_GROCERY')) {
-          ops.push({
-            sub: 'categories',
-            docId: c.id,
-            data: {
-              legacyId: c.legacyId,
-              name: c.name,
-              parentCategory: 'NON-PERISHABLE / PROVISIONS',
-              itemNature: 'DRY_GROCERY',
-            },
-          });
+        if (
+          key === 'BAKERY' ||
+          key === 'BAKERY & BREAD' ||
+          key === 'GROCERY' ||
+          key === 'CANNED FOODS' ||
+          key === 'TINNED & CANNED GOODS' ||
+          key === 'OILS' ||
+          key === 'COOKING OILS & GHEE' ||
+          key === 'DRY FRUITS & NUTS' ||
+          key === 'DAIRY PRODUCTS' ||
+          key === 'BEVERAGES' ||
+          key === 'SYRUPS' ||
+          key === 'JUICES' ||
+          key === 'SOFT DRINKS'
+        ) {
+          if (normKey(c.parentCategory || '') !== 'NON-PERISHABLE' || c.itemNature !== 'DRY_GROCERY') {
+            queueCatUpdate(c.id, c.legacyId, c.name, 'NON-PERISHABLE', 'DRY_GROCERY');
+          }
+        } else if (
+          key === 'HK MATERIAL' ||
+          key === 'HK MATERIALS' ||
+          key === 'STATIONERY' ||
+          key === 'PACKAGING MATERIAL' ||
+          key === 'PACKING MATERIAL' ||
+          key === 'PACKING MATERIALS'
+        ) {
+          if (normKey(c.parentCategory || '') !== 'PROVISION' || c.itemNature !== 'GENERAL') {
+            queueCatUpdate(c.id, c.legacyId, c.name, 'PROVISION', 'GENERAL');
+          }
+        } else if (
+          key === 'POULTRY' ||
+          key === 'MEAT' ||
+          key === 'MUTTON & MEAT' ||
+          key === 'SEA FOOD' ||
+          key === 'SEA FOODS' ||
+          key === 'FROZEN & CHEESE' ||
+          key === 'CHEESE & FROZEN ITEMS' ||
+          key === 'VEGETABLES'
+        ) {
+          if (normKey(c.parentCategory || '') !== 'PERISHABLE' || c.itemNature !== 'PERISHABLE') {
+            queueCatUpdate(c.id, c.legacyId, c.name, 'PERISHABLE', 'PERISHABLE');
+          }
+        } else if (key === 'TRANSPORT CHARGES' || key === 'DELIVERY CHARGES') {
+          if (normKey(c.parentCategory || '') !== 'EXPENSES' || c.itemNature !== 'GENERAL') {
+            queueCatUpdate(c.id, c.legacyId, c.name, 'EXPENSES', 'GENERAL');
+          }
         }
       }
 
@@ -463,27 +527,28 @@ export function MastersView({
         const pKey = normKey(grp.primaryName);
         const existingPrimary = existingByKey.get(pKey);
         if (!existingPrimary) {
-          ops.push({
-            sub: 'categories',
-            docId: sanitizeDocId(`cat_${pKey}`),
-            data: {
-              legacyId: nextLeg++,
-              name: grp.primaryName,
-              parentCategory: '',
-              itemNature: grp.nature,
-            },
-          });
-        } else if (!existingPrimary.itemNature) {
-          ops.push({
-            sub: 'categories',
-            docId: existingPrimary.id,
-            data: {
-              legacyId: existingPrimary.legacyId,
-              name: existingPrimary.name,
-              parentCategory: existingPrimary.parentCategory || '',
-              itemNature: grp.nature,
-            },
-          });
+          const docId = sanitizeDocId(`cat_${pKey}`);
+          if (!queuedIds.has(docId)) {
+            queuedIds.add(docId);
+            ops.push({
+              sub: 'categories',
+              docId,
+              data: {
+                legacyId: nextLeg++,
+                name: grp.primaryName,
+                parentCategory: '',
+                itemNature: grp.nature,
+              },
+            });
+          }
+        } else if (existingPrimary.itemNature !== grp.nature) {
+          queueCatUpdate(
+            existingPrimary.id,
+            existingPrimary.legacyId,
+            existingPrimary.name,
+            existingPrimary.parentCategory || '',
+            grp.nature
+          );
         }
 
         for (const sub of grp.subCategories) {
@@ -491,38 +556,42 @@ export function MastersView({
           const existingSub =
             existingByKey.get(sKey) || findEquivalentCategory(sub.name, data.categories);
           if (!existingSub) {
-            ops.push({
-              sub: 'categories',
-              docId: sanitizeDocId(`cat_${sKey}`),
-              data: {
-                legacyId: nextLeg++,
-                name: sub.name,
-                parentCategory: grp.primaryName,
-                itemNature: grp.nature,
-              },
-            });
-          } else if (!existingSub.parentCategory || !existingSub.itemNature) {
-            ops.push({
-              sub: 'categories',
-              docId: existingSub.id,
-              data: {
-                legacyId: existingSub.legacyId,
-                name: existingSub.name,
-                parentCategory: existingSub.parentCategory || grp.primaryName,
-                itemNature: existingSub.itemNature || grp.nature,
-              },
-            });
+            const docId = sanitizeDocId(`cat_${sKey}`);
+            if (!queuedIds.has(docId)) {
+              queuedIds.add(docId);
+              ops.push({
+                sub: 'categories',
+                docId,
+                data: {
+                  legacyId: nextLeg++,
+                  name: sub.name,
+                  parentCategory: grp.primaryName,
+                  itemNature: grp.nature,
+                },
+              });
+            }
+          } else if (
+            normKey(existingSub.parentCategory || '') !== normKey(grp.primaryName) ||
+            existingSub.itemNature !== grp.nature
+          ) {
+            queueCatUpdate(
+              existingSub.id,
+              existingSub.legacyId,
+              existingSub.name,
+              grp.primaryName,
+              grp.nature
+            );
           }
         }
       }
 
       if (!ops.length) {
-        notify('info', 'All standard Perishable & Provisions 2-level categories are already loaded.');
+        notify('info', 'All standard Provision, Non-Perishable, Perishable & Expenses categories are already loaded.');
         return;
       }
 
       await batchWriteSubdocs(wsId, ops);
-      notify('success', `Loaded/updated ${ops.length} Perishable & Provisions category/sub-category entries.`);
+      notify('success', `Loaded/updated ${ops.length} category/sub-category entries across Provision, Non-Perishable, Perishable & Expenses.`);
       await onReload();
     } finally {
       setSeedingTax(false);
@@ -535,20 +604,32 @@ export function MastersView({
     parentCat: string,
     newNature: ItemNature
   ) => {
+    const labelKey = normKey(catLabel);
+    const isExpenseCat =
+      labelKey === 'EXPENSES' ||
+      labelKey.includes('TRANSPORT') ||
+      labelKey.includes('DELIVERY');
     const newParent =
       newNature === 'PERISHABLE'
-        ? parentCat && normKey(parentCat) !== 'NON-PERISHABLE / PROVISIONS'
+        ? parentCat &&
+          normKey(parentCat) !== 'NON-PERISHABLE' &&
+          normKey(parentCat) !== 'NON-PERISHABLE / PROVISIONS' &&
+          normKey(parentCat) !== 'PROVISION'
           ? parentCat
-          : normKey(catLabel) === 'PERISHABLE'
+          : labelKey === 'PERISHABLE'
           ? ''
           : 'PERISHABLE'
         : newNature === 'DRY_GROCERY'
-        ? normKey(catLabel) === 'NON-PERISHABLE / PROVISIONS'
+        ? labelKey === 'NON-PERISHABLE' || labelKey === 'NON-PERISHABLE / PROVISIONS'
           ? ''
-          : 'NON-PERISHABLE / PROVISIONS'
-        : normKey(catLabel) === 'GENERAL / NON-KITCHEN'
+          : 'NON-PERISHABLE'
+        : isExpenseCat
+        ? labelKey === 'EXPENSES'
+          ? ''
+          : 'EXPENSES'
+        : labelKey === 'PROVISION'
         ? ''
-        : 'GENERAL / NON-KITCHEN';
+        : 'PROVISION';
     await saveSubdoc(
       wsId,
       'categories',
@@ -567,28 +648,59 @@ export function MastersView({
   const handleCleanupCategoryAliases = async () => {
     const updates: { sub: 'items' | 'purchases' | 'openingStock'; docId: string; data: Record<string, unknown> }[] = [];
     for (const it of data.items) {
-      const mapped = CATEGORY_ALIASES[normKey(it.category)];
-      if (mapped && normKey(it.category) !== normKey(mapped)) {
+      const mappedCat = CATEGORY_ALIASES[normKey(it.category)] || it.category;
+      const mappedSub = it.subCategory
+        ? CATEGORY_ALIASES[normKey(it.subCategory)] || it.subCategory
+        : it.subCategory || '';
+      const resolvedNature = classifyItemNature(
+        { category: mappedCat, subCategory: mappedSub, itemNature: it.itemNature },
+        undefined,
+        data.categories
+      );
+      if (
+        normKey(mappedCat) !== normKey(it.category) ||
+        (it.subCategory && normKey(mappedSub) !== normKey(it.subCategory)) ||
+        it.itemNature !== resolvedNature
+      ) {
         updates.push({
           sub: 'items',
           docId: it.id,
           data: {
-            category: mapped,
-            itemNature: classifyItemNature(
-              { category: mapped, subCategory: it.subCategory },
-              undefined,
-              data.categories
-            ),
+            category: mappedCat,
+            subCategory: mappedSub,
+            itemNature: resolvedNature,
           },
         });
       }
     }
+    for (const pu of data.purchases) {
+      if (!pu.category) continue;
+      const mapped = CATEGORY_ALIASES[normKey(pu.category)];
+      if (mapped && normKey(pu.category) !== normKey(mapped)) {
+        updates.push({
+          sub: 'purchases',
+          docId: pu.id,
+          data: { category: mapped },
+        });
+      }
+    }
+    for (const op of data.openingStock) {
+      if (!op.category) continue;
+      const mapped = CATEGORY_ALIASES[normKey(op.category)];
+      if (mapped && normKey(op.category) !== normKey(mapped)) {
+        updates.push({
+          sub: 'openingStock',
+          docId: op.id,
+          data: { category: mapped },
+        });
+      }
+    }
     if (!updates.length) {
-      notify('info', 'All item categories are already normalized.');
+      notify('info', 'All item categories & natures are already normalized.');
       return;
     }
     await batchWriteSubdocs(wsId, updates);
-    notify('success', `Normalized ${updates.length} item category label(s) without changing stock or rates.`);
+    notify('success', `Normalized ${updates.length} item & stock category record(s) without changing stock or rates.`);
     await onReload();
   };
 
@@ -638,8 +750,10 @@ export function MastersView({
         (resolvedNature === 'PERISHABLE'
           ? 'PERISHABLE'
           : resolvedNature === 'GENERAL'
-          ? 'GENERAL / NON-KITCHEN'
-          : 'NON-PERISHABLE / PROVISIONS');
+          ? targetKey.includes('TRANSPORT') || targetKey.includes('DELIVERY')
+            ? 'EXPENSES'
+            : 'PROVISION'
+          : 'NON-PERISHABLE');
 
       if (!seenTargetKeys.has(targetKey)) {
         seenTargetKeys.add(targetKey);
@@ -1711,7 +1825,7 @@ export function MastersView({
         {mergeDuplicatesModal}
         <SectionHeader
           title="Category & Sub-Category Master"
-          subtitle="Define 2-level Category -> Sub-Category hierarchy separating Perishable vs Non-Perishable / Provisions goods."
+          subtitle="2-level Category -> Sub-Category hierarchy: Provision, Non-Perishable, Perishable, and Expenses."
           actions={
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -1780,20 +1894,24 @@ export function MastersView({
           </div>
         ) : null}
 
-        {/* Standard Perishable vs Non-Perishable / Provisions Food Guide */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {/* Standard Provision, Non-Perishable, Perishable & Expenses Guide */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {STANDARD_HOTEL_TAXONOMY.map((grp) => {
             const borderTone =
               grp.nature === 'PERISHABLE'
                 ? 'border-emerald-200 bg-emerald-50/50'
                 : grp.nature === 'DRY_GROCERY'
                 ? 'border-amber-200 bg-amber-50/50'
+                : grp.primaryName === 'EXPENSES'
+                ? 'border-rose-200 bg-rose-50/50'
                 : 'border-slate-200 bg-slate-50/70';
             const titleTone =
               grp.nature === 'PERISHABLE'
                 ? 'text-emerald-900'
                 : grp.nature === 'DRY_GROCERY'
                 ? 'text-amber-900'
+                : grp.primaryName === 'EXPENSES'
+                ? 'text-rose-900'
                 : 'text-slate-900';
             return (
               <div key={grp.primaryName} className={`border rounded-lg p-4 space-y-2 ${borderTone}`}>
@@ -1869,9 +1987,9 @@ export function MastersView({
                 <option value="">
                   Auto ({itemNatureLabel(classifyItemNature({ category: catName, subCategory: catParent }, catParent, data.categories))})
                 </option>
-                <option value="PERISHABLE">Perishable (Fresh Veg, Meat, Seafood, Dairy, Frozen)</option>
-                <option value="DRY_GROCERY">Non-Perishable / Provisions (Rice, Dal, Spices, Oils)</option>
-                <option value="GENERAL">General / Non-Kitchen (HK, Packing, Bar)</option>
+                <option value="PERISHABLE">Perishable (Poultry, Meat, Sea Food, Frozen &amp; Cheese)</option>
+                <option value="DRY_GROCERY">Non-Perishable (Grocery, Dairy Products, Beverages)</option>
+                <option value="GENERAL">Provision / Expenses (HK, Stationery, Packaging, Transport)</option>
               </select>
             </div>
             <div className="flex gap-2">
@@ -1915,15 +2033,11 @@ export function MastersView({
                         normKey(i.category) === normKey(c.name) ||
                         normKey(i.subCategory || '') === normKey(c.name)
                     ).length;
-                    const nat =
-                      normKey(c.name) === 'BAKERY' && c.itemNature === 'PERISHABLE'
-                        ? 'DRY_GROCERY'
-                        : c.itemNature ||
-                          classifyItemNature(
-                            { category: c.name, subCategory: c.parentCategory },
-                            c.parentCategory,
-                            data.categories
-                          );
+                    const nat = classifyItemNature(
+                      { category: c.name, subCategory: c.parentCategory, itemNature: c.itemNature },
+                      c.parentCategory,
+                      data.categories
+                    );
                     const natCls =
                       nat === 'PERISHABLE'
                         ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
@@ -1951,8 +2065,8 @@ export function MastersView({
                             className={`px-2 py-0.5 text-[11px] font-semibold border rounded cursor-pointer ${natCls}`}
                           >
                             <option value="PERISHABLE">Perishable</option>
-                            <option value="DRY_GROCERY">Non-Perishable / Provisions</option>
-                            <option value="GENERAL">General / Non-Kitchen</option>
+                            <option value="DRY_GROCERY">Non-Perishable</option>
+                            <option value="GENERAL">Provision / Expenses</option>
                           </select>
                         </td>
                         <td className="px-4 py-2.5 text-right num text-slate-600">{count}</td>
@@ -2503,9 +2617,9 @@ export function MastersView({
                 <option value="">
                   Auto from Category ({itemNatureLabel(classifyItemNature({ category: iCategory, subCategory: iSubCategory }, undefined, data.categories))})
                 </option>
-                <option value="PERISHABLE">Perishable (Kitchen Indent -&gt; Main Kitchen Chef Consolidation -&gt; Store)</option>
-                <option value="DRY_GROCERY">Non-Perishable / Provisions (Dept Req · Sous/Exec Chef Approval)</option>
-                <option value="GENERAL">General / Non-Kitchen (HK, Packing, Bar)</option>
+                <option value="PERISHABLE">Perishable (Poultry, Meat, Sea Food, Frozen &amp; Cheese)</option>
+                <option value="DRY_GROCERY">Non-Perishable (Grocery, Dairy Products, Beverages)</option>
+                <option value="GENERAL">Provision / Expenses (HK, Stationery, Packaging, Transport)</option>
               </select>
             </div>
             {sortedVendors.length > 0 ? (
@@ -2566,8 +2680,8 @@ export function MastersView({
                   >
                     <option value="ALL">All Types (Nature)</option>
                     <option value="PERISHABLE">Perishable Only</option>
-                    <option value="DRY_GROCERY">Non-Perishable / Provisions</option>
-                    <option value="GENERAL">General / Non-Kitchen</option>
+                    <option value="DRY_GROCERY">Non-Perishable Only</option>
+                    <option value="GENERAL">Provision &amp; Expenses</option>
                   </select>
                   <select
                     className={`${selectCls} w-44`}
@@ -2645,9 +2759,9 @@ export function MastersView({
                     onChange={(e) => setBulkNature(e.target.value as '' | ItemNature)}
                   >
                     <option value="">Auto Nature</option>
-                    <option value="DRY_GROCERY">Non-Perishable / Provisions</option>
+                    <option value="DRY_GROCERY">Non-Perishable</option>
                     <option value="PERISHABLE">Perishable</option>
-                    <option value="GENERAL">General / Non-Kitchen</option>
+                    <option value="GENERAL">Provision / Expenses</option>
                   </select>
                   <button
                     type="button"
@@ -2901,9 +3015,9 @@ export function MastersView({
                                   }))
                                 }
                               >
-                                <option value="DRY_GROCERY">Non-Perishable / Provisions</option>
+                                <option value="DRY_GROCERY">Non-Perishable</option>
                                 <option value="PERISHABLE">Perishable</option>
-                                <option value="GENERAL">General / Non-Kitchen</option>
+                                <option value="GENERAL">Provision / Expenses</option>
                               </select>
                             </td>
                           </tr>

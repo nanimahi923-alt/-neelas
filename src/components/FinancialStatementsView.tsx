@@ -174,8 +174,7 @@ export function FinancialStatementsView({
       (s, g) => s + Number(g.charge?.roundOff || 0),
       0
     );
-    const periodNetPurchaseCharges =
-      periodPurchaseTransport - periodPurchaseDiscounts + periodPurchaseRoundOff;
+    const periodNetPurchaseCharges = periodPurchaseRoundOff - periodPurchaseDiscounts;
 
     // 4. Period Revenue (POS Paid Bills, Excl. GST)
     const periodPaidBills = data.posBills.filter((b) => b.status === 'PAID' && inPeriod(b.dt));
@@ -207,7 +206,7 @@ export function FinancialStatementsView({
     const grossProfit = periodTotalRevenue - periodMaterialCogs;
     const grossMarginPct = periodTotalRevenue > 0 ? (grossProfit / periodTotalRevenue) * 100 : 0;
 
-    // 6. Period Operating Expenses grouped by category
+    // 6. Period Operating Expenses grouped by category (including GRN Transport / Delivery charges)
     const expCatMap = new Map<string, number>();
     let periodExpensesTotal = 0;
     for (const ex of data.expenses) {
@@ -216,6 +215,13 @@ export function FinancialStatementsView({
       const cat = String(ex.category || 'GENERAL').trim().toUpperCase() || 'GENERAL';
       expCatMap.set(cat, (expCatMap.get(cat) || 0) + amt);
       periodExpensesTotal += amt;
+    }
+    if (periodPurchaseTransport > 0.005) {
+      expCatMap.set(
+        'TRANSPORT CHARGES (GRN)',
+        (expCatMap.get('TRANSPORT CHARGES (GRN)') || 0) + periodPurchaseTransport
+      );
+      periodExpensesTotal += periodPurchaseTransport;
     }
     const expenseBreakdown = Array.from(expCatMap.entries())
       .map(([category, amount]) => ({ category, amount }))
@@ -399,7 +405,7 @@ export function FinancialStatementsView({
       ['PROFIT & LOSS', 'Income', 'Total Operating Revenue', Number(financials.periodTotalRevenue.toFixed(2))],
       ['PROFIT & LOSS', 'COGS', 'Opening Stock (FIFO)', Number(financials.periodOpeningStock.toFixed(2))],
       ['PROFIT & LOSS', 'COGS', 'Purchases (Taxable)', Number(financials.periodPurchaseLotCost.toFixed(2))],
-      ['PROFIT & LOSS', 'COGS', 'Freight / Transport - Discounts + RoundOff', Number(financials.periodNetPurchaseCharges.toFixed(2))],
+      ['PROFIT & LOSS', 'COGS', 'Invoice Round-Off Less Discounts', Number(financials.periodNetPurchaseCharges.toFixed(2))],
       ['PROFIT & LOSS', 'COGS', 'Less: Closing Stock (FIFO)', Number((-financials.closingStockValue).toFixed(2))],
       ['PROFIT & LOSS', 'COGS', 'Cost of Goods Sold (Net of Wastage)', Number(financials.periodMaterialCogs.toFixed(2))],
       ['PROFIT & LOSS', 'Summary', 'GROSS PROFIT / (LOSS)', Number(financials.grossProfit.toFixed(2))],
@@ -652,7 +658,7 @@ export function FinancialStatementsView({
                   {Math.abs(financials.periodNetPurchaseCharges) > 0.01 ? (
                     <tr>
                       <td className="py-2 text-slate-600">
-                        (+) Purchase Freight / Round-Off Less Discounts
+                        (+) Purchase Round-Off Less Discounts
                       </td>
                       <td className="py-2 text-right num text-slate-800">
                         {formatINR(financials.periodNetPurchaseCharges)}

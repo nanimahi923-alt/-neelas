@@ -847,12 +847,15 @@ export function PurchaseView({
 
       const existingCat = data.categories.find((c) => normKey(c.name) === normKey(cleanCat));
       if (!existingCat) {
+        const catUp = normKey(cleanCat);
         const parentCat =
           resolvedNature === 'PERISHABLE'
             ? 'PERISHABLE'
             : resolvedNature === 'GENERAL'
-            ? 'GENERAL / NON-KITCHEN'
-            : 'NON-PERISHABLE / PROVISIONS';
+            ? catUp.includes('TRANSPORT') || catUp.includes('DELIVERY') || catUp === 'EXPENSES'
+              ? 'EXPENSES'
+              : 'PROVISION'
+            : 'NON-PERISHABLE';
         ops.push({
           sub: 'categories',
           docId: sanitizeDocId(`cat_${normKey(cleanCat)}`),
@@ -3304,7 +3307,7 @@ export function PurchaseView({
                 <input type="number" step="0.01" className={`${inputCls} num`} value={discountGst} onChange={(e) => setDiscountGst(e.target.value)} />
               </div>
               <div>
-                <label className={labelCls}>Transport (₹)</label>
+                <label className={labelCls}>Transport / Delivery (₹) → Expenses</label>
                 <input type="number" step="0.01" className={`${inputCls} num`} value={transport} onChange={(e) => setTransport(e.target.value)} />
               </div>
               <div>
@@ -3577,9 +3580,9 @@ export function PurchaseView({
                       )}
                       )
                     </option>
-                    <option value="DRY_GROCERY">Non-Perishable / Provisions</option>
+                    <option value="DRY_GROCERY">Non-Perishable</option>
                     <option value="PERISHABLE">Perishable (Main Kitchen Requisition)</option>
-                    <option value="GENERAL">General / Non-Kitchen</option>
+                    <option value="GENERAL">Provision / Expenses</option>
                   </select>
                 </div>
               </div>

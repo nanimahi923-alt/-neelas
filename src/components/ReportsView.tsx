@@ -441,10 +441,77 @@ export function ReportsView({
     }
 
     const cols = ['Date', 'Category', 'Department', 'Description', 'Amount (₹)'];
-    const rows = data.expenses
-      .filter((e) => inRange(e.dt) && matchesDept(e.department))
+    const manualRows = data.expenses
+      .filter(
+        (e) =>
+          inRange(e.dt) &&
+          matchesDept(e.department) &&
+          (catFilter === 'ALL' || normKey(e.category) === normKey(catFilter))
+      )
+      .map((e) => ({
+        dt: e.dt,
+        row: [
+          e.dt,
+          e.category,
+          e.department || '',
+          e.description || '',
+          Number(e.amount.toFixed(2)),
+        ] as (string | number)[],
+      }));
+
+    const grnTransportRows =
+      !isDeptScoped &&
+      (effectiveDeptFilter === 'ALL' || effectiveDeptFilter === 'STORE / GRN') &&
+      (catFilter === 'ALL' ||
+        normKey(catFilter) === 'TRANSPORT CHARGES' ||
+        normKey(catFilter) === 'DELIVERY CHARGES' ||
+        normKey(catFilter) === 'EXPENSES')
+        ? vendorInvoiceGroups(data)
+            .filter(
+              (g) =>
+                inRange(g.dt) &&
+                Number(g.charge?.transport || 0) > 0 &&
+                (vendorFilter === 'ALL' || normKey(g.supplier) === normKey(vendorFilter))
+            )
+            .map((g) => ({
+              dt: g.dt,
+              row: [
+                g.dt,
+                'TRANSPORT CHARGES',
+                'STORE / GRN',
+                `GRN ${g.grnNo || ''} · Inv ${g.invoice} (${g.supplier})`.trim(),
+                Number(Number(g.charge?.transport || 0).toFixed(2)),
+              ] as (string | number)[],
+            }))
+        : [];
+
+    const grnExpenseLineRows = !isDeptScoped
+      ? data.purchases
+          .filter((p) => {
+            if (!inRange(p.dt)) return false;
+            const ck = normKey(itemCatMap.get(normKey(p.item)) || p.category);
+            const isExpItem =
+              ck === 'EXPENSES' || ck === 'TRANSPORT CHARGES' || ck === 'DELIVERY CHARGES';
+            if (!isExpItem) return false;
+            if (catFilter !== 'ALL' && ck !== normKey(catFilter)) return false;
+            if (vendorFilter !== 'ALL' && normKey(p.supplier) !== normKey(vendorFilter)) return false;
+            return effectiveDeptFilter === 'ALL' || effectiveDeptFilter === 'STORE / GRN';
+          })
+          .map((p) => ({
+            dt: p.dt,
+            row: [
+              p.dt,
+              itemCatMap.get(normKey(p.item)) || p.category || 'EXPENSES',
+              'STORE / GRN',
+              `${p.item} · Inv ${p.invoice} (${p.supplier})`,
+              Number((Number(p.qty || 0) * Number(p.rate || 0)).toFixed(2)),
+            ] as (string | number)[],
+          }))
+      : [];
+
+    const rows = [...manualRows, ...grnTransportRows, ...grnExpenseLineRows]
       .sort((a, b) => (a.dt > b.dt ? -1 : 1))
-      .map((e) => [e.dt, e.category, e.department || '', e.description || '', Number(e.amount.toFixed(2))]);
+      .map((x) => x.row);
     return { columns: cols, rows };
   }, [reportType, data, fromDt, toDt, effectiveDeptFilter, isDeptScoped, assignedDeptKeys, catFilter, vendorFilter, itemVendorMap, itemCatMap, itemHsnMap]);
 

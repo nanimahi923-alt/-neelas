@@ -1240,7 +1240,7 @@ export function StockRequisitionView({
                         : 'text-amber-800'
                     }
                   >
-                    {selectedNature ? itemNatureLabel(selectedNature) : 'Non-Perishable / Provisions'}
+                    {selectedNature ? itemNatureLabel(selectedNature) : 'Non-Perishable'}
                   </strong>
                 </span>
                 <span>
@@ -1729,7 +1729,7 @@ export function StockRequisitionView({
                             </span>
                           ) : r.requisitionKind === 'DRY_GROCERY' ? (
                             <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded">
-                              Non-Perishable / Provisions
+                              Non-Perishable
                             </span>
                           ) : null}
                           {r.consolidatedIntoReqNo ? (

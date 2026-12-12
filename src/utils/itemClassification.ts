@@ -11,57 +11,67 @@ export interface StandardTaxonomyGroup {
 
 export const STANDARD_HOTEL_TAXONOMY: StandardTaxonomyGroup[] = [
   {
-    primaryName: 'PERISHABLE',
-    nature: 'PERISHABLE',
+    primaryName: 'PROVISION',
+    nature: 'GENERAL',
     description:
-      'Daily fresh items — requested by kitchens -> consolidated by Main Kitchen Chef -> total qty to Store.',
+      'Housekeeping, stationery, and packaging materials.',
     subCategories: [
-      { name: 'VEGETABLES', examples: 'Local Tomato, Onion, Potato, Carrot, Beans, Capsicum' },
-      { name: 'LEMON, GINGER & PEELED GARLIC', examples: 'Lemon, Fresh Ginger, Peeled Garlic' },
-      { name: 'HERBS & FLOWERS', examples: 'Coriander, Mint, Curry Leaves, Basil, Garnish Herbs' },
-      { name: 'FRESH FRUITS', examples: 'Apple, Orange, Pineapple, Watermelon, Banana' },
-      { name: 'POULTRY & EGGS', examples: 'Chicken Curry Cut, Boneless Chicken, Eggs' },
-      { name: 'MUTTON & MEAT', examples: 'Mutton Boneless, Mutton Curry Cut, Lamb' },
-      { name: 'SEA FOODS', examples: 'Fish Fillet, Prawns, Pomfret, Crab' },
-      { name: 'DAIRY PRODUCTS', examples: 'Fresh Milk, Curd, Paneer, Fresh Cream, Fresh Butter' },
-      { name: 'CHEESE & FROZEN ITEMS', examples: 'Mozzarella, Cheddar, Frozen Peas, French Fries, Sweet Corn' },
-      { name: 'FRESH BREAD & BUNS', examples: 'Fresh Pav, Burger Buns, Sandwich Bread, Fresh Croissant' },
+      { name: 'HK MATERIAL', examples: 'Floor Cleaner, Dishwash Liquid, Tissues, Garbage Bags' },
+      { name: 'STATIONERY', examples: 'Billing Rolls, A4 Paper, Cash Vouchers, Pens, Registers' },
+      {
+        name: 'PACKAGING MATERIAL',
+        examples: 'Food Containers, Butter Paper, Foil, Cling Wrap, Plasto Pack, Carry Bags',
+      },
     ],
   },
   {
-    primaryName: 'NON-PERISHABLE / PROVISIONS',
+    primaryName: 'NON-PERISHABLE',
     nature: 'DRY_GROCERY',
     description:
-      'Shelf-stable provisions, grocery & dry bakery goods — kitchen requisitions approved by Sous Chef / Executive Chef.',
+      'Shelf-stable grocery (incl. Canned/Tins & Oils), dairy products, and beverages — kitchen requisitions approved by Sous Chef / Executive Chef.',
     subCategories: [
       {
         name: 'GROCERY',
         examples:
-          'Gel Color, Baking Powder, Baking Soda, Cocoa, Chocolate, Veg Gelatine, Yeast, Bread Crumbs, Cornflour, Pasta, Noodles, Papad',
+          'Rice, Dal, Spices, Cooking Oils & Ghee, Canned Foods / Tins, Sauces, Dry Fruits & Nuts, Baking Goods, Gel Color, Sugar & Salt',
       },
       {
-        name: 'BAKERY & CONFECTIONERY',
-        examples:
-          'Fondant, Cake Gel, Cake Premix, Sprinkles, Glaze, Vanilla Essence, Isomalt, Glucose Syrup, Whipping Powder',
+        name: 'DAIRY PRODUCTS',
+        examples: 'Milk, Curd, Paneer, Fresh Cream, Butter, Condensed Milk',
       },
-      { name: 'RICE, DAL & GRAINS', examples: 'Basmati Rice, Sona Masoori, Toor Dal, Maida, Besan, Atta' },
-      { name: 'SPICES & MASALAS', examples: 'Turmeric, Chilli Powder, Jeera, Garam Masala, Pepper, Cardamom' },
-      { name: 'COOKING OILS & GHEE', examples: 'Sunflower Oil, Refined Oil, Groundnut Oil, Tinned Ghee' },
-      { name: 'DRY FRUITS & NUTS', examples: 'Cashew, Almonds, Raisins, Pistachio, Melon Seeds' },
-      { name: 'SAUCES, CONDIMENTS & VINEGAR', examples: 'Soy Sauce, Tomato Ketchup, Vinegar, Mayo, Chilli Paste' },
-      { name: 'TINNED & CANNED GOODS', examples: 'Coconut Milk Tin, Mango Pulp, Olives, Jalapenos, Baked Beans' },
-      { name: 'SUGAR, SALT & DRY BEVERAGES', examples: 'Sugar, Iodized Salt, Tea Dust, Coffee Powder, Honey' },
+      {
+        name: 'BEVERAGES',
+        examples: 'Soft Drinks, Juices, Syrups, Water, Soda, Mixers, Tea & Coffee',
+      },
     ],
   },
   {
-    primaryName: 'GENERAL / NON-KITCHEN',
-    nature: 'GENERAL',
-    description: 'Housekeeping, Packing, Bar Liquor, and Stationery materials.',
+    primaryName: 'PERISHABLE',
+    nature: 'PERISHABLE',
+    description:
+      'Daily fresh kitchen items — requested by kitchens -> consolidated by Main Kitchen Chef -> total qty to Store.',
     subCategories: [
-      { name: 'HK MATERIALS', examples: 'Floor Cleaner, Dishwash Liquid, Tissues, Garbage Bags' },
-      { name: 'PACKING MATERIALS', examples: 'Food Containers, Butter Paper, Foil, Cling Wrap, Carry Bags' },
-      { name: 'BAR & LIQUOR', examples: 'Spirits, Wines, Beers, Mixers, Syrups' },
-      { name: 'STATIONERY & MISC', examples: 'Billing Rolls, Pens, Registers' },
+      { name: 'POULTRY', examples: 'Chicken Curry Cut, Boneless Chicken, Whole Chicken, Eggs' },
+      { name: 'MEAT', examples: 'Mutton Boneless, Mutton Curry Cut, Lamb' },
+      { name: 'SEA FOOD', examples: 'Fish Fillet, Prawns, Pomfret, Crab' },
+      {
+        name: 'FROZEN & CHEESE',
+        examples: 'Mozzarella, Cheddar, Cream Cheese, Frozen Peas, French Fries, Sweet Corn',
+      },
+      {
+        name: 'VEGETABLES',
+        examples: 'Local Tomato, Onion, Potato, Herbs, Lemon, Ginger, Peeled Garlic, Fresh Fruits',
+      },
+    ],
+  },
+  {
+    primaryName: 'EXPENSES',
+    nature: 'GENERAL',
+    description:
+      'Transport, freight, delivery, and overhead charges tracked under Operating Expenses.',
+    subCategories: [
+      { name: 'TRANSPORT CHARGES', examples: 'Auto / Tempo Freight, Porter, Loading & Unloading, Vendor Transport' },
+      { name: 'DELIVERY CHARGES', examples: 'Courier Charges, Local Delivery Fees, Shipping / Dispatch Fees' },
     ],
   },
 ];
@@ -70,9 +80,19 @@ const NON_PERISHABLE_CAT_KEYWORDS = [
   'NON-PERISHABLE',
   'NON PERISHABLE',
   'NON_PERISHABLE',
-  'PROVISION',
   'DRY GROCERY',
   'GROCERY',
+  'DAIRY',
+  'MILK',
+  'CURD',
+  'PANEER',
+  'CREAM',
+  'FRESH BUTTER',
+  'BEVERAGE',
+  'SOFT DRINK',
+  'COLD DRINK',
+  'JUICE',
+  'SYRUP',
   'BAKERY',
   'BAKING',
   'CONFECTIONERY',
@@ -104,9 +124,6 @@ const NON_PERISHABLE_CAT_KEYWORDS = [
   'SUGAR',
   'SALT',
   'VINEGAR',
-  'SYRUP',
-  'BEVERAGE',
-  'JUICE',
 ];
 
 const PERISHABLE_CAT_KEYWORDS = [
@@ -122,12 +139,6 @@ const PERISHABLE_CAT_KEYWORDS = [
   'MEAT',
   'POULTRY',
   'EGG',
-  'DAIRY',
-  'MILK',
-  'PANEER',
-  'CURD',
-  'CREAM',
-  'FRESH BUTTER',
   'HERB',
   'FRESH FLOWER',
   'LEMON',
@@ -143,10 +154,17 @@ const PERISHABLE_CAT_KEYWORDS = [
 ];
 
 const GENERAL_CAT_KEYWORDS = [
+  'PROVISION',
   'HK MATERIAL',
   'HOUSEKEEPING',
   'PACKING',
+  'PACKAGING',
   'STATIONERY',
+  'EXPENSE',
+  'TRANSPORT',
+  'DELIVERY CHARGE',
+  'FREIGHT',
+  'COURIER',
   'LIQUOR',
   'ALCOHOL',
   'SPIRIT',
@@ -162,16 +180,29 @@ export function classifyItemNature(
   fallbackCategory?: string,
   categoriesMaster?: CategoryDoc[]
 ): ItemNature {
+  const catClean = (item?.category || fallbackCategory || '').trim().toUpperCase();
+  const subClean = (item?.subCategory || '').trim().toUpperCase();
+
+  // Guard legacy items whose category was explicitly moved to NON-PERISHABLE (DAIRY PRODUCTS / BEVERAGES) or PROVISION / EXPENSES
+  const isLegacyNonPerishableForced =
+    catClean === 'DAIRY PRODUCTS' ||
+    catClean === 'BEVERAGES' ||
+    catClean === 'SYRUPS' ||
+    catClean === 'JUICES' ||
+    catClean === 'SOFT DRINKS' ||
+    subClean === 'DAIRY PRODUCTS' ||
+    subClean === 'BEVERAGES';
+
   if (
     item?.itemNature === 'PERISHABLE' ||
     item?.itemNature === 'DRY_GROCERY' ||
     item?.itemNature === 'GENERAL'
   ) {
+    if (isLegacyNonPerishableForced && item.itemNature === 'PERISHABLE') {
+      return 'DRY_GROCERY';
+    }
     return item.itemNature;
   }
-
-  const catClean = (item?.category || fallbackCategory || '').trim().toUpperCase();
-  const subClean = (item?.subCategory || '').trim().toUpperCase();
 
   if (categoriesMaster && categoriesMaster.length > 0) {
     // Always check explicit Level-2 Sub-Category first before falling back to Level-1 Category
@@ -185,11 +216,19 @@ export function classifyItemNature(
 
     if (matched) {
       const mName = matched.name.trim().toUpperCase();
-      // Guard legacy stale 'BAKERY' category rows that were wrongly saved as PERISHABLE
-      const isLegacyWrongBakery =
-        mName === 'BAKERY' &&
+      // Guard legacy stale rows saved with wrong itemNature
+      const isLegacyWrongPerishable =
+        (mName === 'BAKERY' ||
+          mName === 'DAIRY PRODUCTS' ||
+          mName === 'BEVERAGES' ||
+          mName === 'SYRUPS' ||
+          mName === 'JUICES' ||
+          mName === 'SOFT DRINKS') &&
         matched.itemNature === 'PERISHABLE';
-      if (!isLegacyWrongBakery && matched.itemNature) {
+      if (isLegacyWrongPerishable) {
+        return 'DRY_GROCERY';
+      }
+      if (matched.itemNature) {
         return matched.itemNature;
       }
       if (matched.parentCategory) {
@@ -362,6 +401,19 @@ function includesAny(text: string, tokens: string[]): boolean {
   return tokens.some((tk) => text.includes(tk));
 }
 
+const EXPENSE_CHARGE_TOKENS = [
+  'TRANSPORT CHARGE',
+  'TRANSPORTATION',
+  'DELIVERY CHARGE',
+  'FREIGHT CHARGE',
+  'AUTO CHARGE',
+  'PORTER CHARGE',
+  'COURIER CHARGE',
+  'SHIPPING CHARGE',
+  'LOADING CHARGE',
+  'UNLOADING CHARGE',
+];
+
 export function suggestItemAudit(
   it: ItemDoc,
   categoriesMaster?: CategoryDoc[]
@@ -371,19 +423,39 @@ export function suggestItemAudit(
   const subUp = (it.subCategory || '').trim().toUpperCase();
   const currentNature = classifyItemNature(it, undefined, categoriesMaster);
 
-  // 1. Packing / HK accidentally marked perishable (e.g. BUTTER PAPER matching BUTTER)
+  // 0. Transport / Delivery / Freight charge items belong under EXPENSES
+  if (
+    (includesAny(nameUp, EXPENSE_CHARGE_TOKENS) ||
+      catUp.includes('TRANSPORT') ||
+      catUp.includes('DELIVERY')) &&
+    catUp !== 'EXPENSES' &&
+    catUp !== 'TRANSPORT CHARGES' &&
+    catUp !== 'DELIVERY CHARGES'
+  ) {
+    const isDelivery = nameUp.includes('DELIVERY') || nameUp.includes('COURIER') || nameUp.includes('SHIPPING');
+    return {
+      item: it,
+      currentNature,
+      suggestedCategory: 'EXPENSES',
+      suggestedSubCategory: isDelivery ? 'DELIVERY CHARGES' : 'TRANSPORT CHARGES',
+      suggestedNature: 'GENERAL',
+      reason: 'Transport / Delivery charge should be tracked under EXPENSES category',
+    };
+  }
+
+  // 1. Packing / HK accidentally marked perishable or non-perishable (e.g. BUTTER PAPER matching BUTTER)
   if (includesAny(nameUp, PACKING_NAME_TOKENS) && currentNature !== 'GENERAL') {
     return {
       item: it,
       currentNature,
-      suggestedCategory: 'GENERAL / NON-KITCHEN',
-      suggestedSubCategory: 'PACKING MATERIALS',
+      suggestedCategory: 'PROVISION',
+      suggestedSubCategory: 'PACKAGING MATERIAL',
       suggestedNature: 'GENERAL',
-      reason: 'Packing material should be General / Non-Kitchen (not Perishable)',
+      reason: 'Packaging material belongs in PROVISION -> PACKAGING MATERIAL (not Perishable)',
     };
   }
 
-  // 2. Ghee accidentally under DAIRY PRODUCTS / Perishable
+  // 2. Ghee accidentally under DAIRY PRODUCTS / Perishable -> Grocery
   if (
     (nameUp === 'GHEE' || /\bGHEE\b/.test(nameUp)) &&
     (currentNature === 'PERISHABLE' || catUp.includes('DAIRY'))
@@ -391,14 +463,35 @@ export function suggestItemAudit(
     return {
       item: it,
       currentNature,
-      suggestedCategory: 'NON-PERISHABLE / PROVISIONS',
-      suggestedSubCategory: 'COOKING OILS & GHEE',
+      suggestedCategory: 'NON-PERISHABLE',
+      suggestedSubCategory: 'GROCERY',
       suggestedNature: 'DRY_GROCERY',
-      reason: 'Ghee is shelf-stable Provisions (Cooking Oils & Ghee), not Perishable Dairy',
+      reason: 'Ghee is shelf-stable Grocery under NON-PERISHABLE, not Dairy/Perishable',
     };
   }
 
-  // 3. Gel Color, Baking Powder, Cocoa, Chocolate, Fondant, Gelatine, Bread Crumbs, Essence, etc.
+  // 3. Syrups, Juices, Soft Drinks not yet unified into BEVERAGES
+  if (
+    catUp === 'SYRUPS' ||
+    catUp === 'SYRUP' ||
+    catUp === 'SYPUS' ||
+    catUp === 'JUICES' ||
+    catUp === 'JUICE' ||
+    catUp === 'JUICE S' ||
+    catUp === 'SOFT DRINKS' ||
+    catUp === 'SOFT DRINK'
+  ) {
+    return {
+      item: it,
+      currentNature,
+      suggestedCategory: 'BEVERAGES',
+      suggestedSubCategory: 'BEVERAGES',
+      suggestedNature: 'DRY_GROCERY',
+      reason: 'Syrups, Juices & Soft Drinks unify into single BEVERAGES category under NON-PERISHABLE',
+    };
+  }
+
+  // 4. Gel Color, Baking Powder, Cocoa, Chocolate, Fondant, Gelatine, Bread Crumbs, Essence, etc.
   if (includesAny(nameUp, DRY_BAKERY_GROCERY_TOKENS)) {
     const needsNatureFix = currentNature !== 'DRY_GROCERY';
     const needsBakeryFix =
@@ -411,48 +504,42 @@ export function suggestItemAudit(
       return {
         item: it,
         currentNature,
-        suggestedCategory: 'NON-PERISHABLE / PROVISIONS',
+        suggestedCategory: 'NON-PERISHABLE',
         suggestedSubCategory: 'GROCERY',
         suggestedNature: 'DRY_GROCERY',
-        reason: 'Dry bakery / gel color / grocery item belongs in Provision -> Sub-Category: GROCERY',
+        reason: 'Dry bakery / gel color / grocery item belongs in NON-PERISHABLE -> GROCERY',
       };
     }
   }
 
-  // 4. Dry spice powders (Garlic Powder, Ginger Powder, Onion Powder, etc.)
+  // 5. Dry spice powders (Garlic Powder, Ginger Powder, Onion Powder, etc.)
   if (includesAny(nameUp, DRY_SPICE_OR_POWDER_TOKENS) && currentNature === 'PERISHABLE') {
     return {
       item: it,
       currentNature,
-      suggestedCategory: 'NON-PERISHABLE / PROVISIONS',
-      suggestedSubCategory: 'SPICES & MASALAS',
+      suggestedCategory: 'NON-PERISHABLE',
+      suggestedSubCategory: 'GROCERY',
       suggestedNature: 'DRY_GROCERY',
-      reason: 'Dry powder / masala is Non-Perishable Provisions (not fresh perishable)',
+      reason: 'Dry powder / masala is Non-Perishable Grocery (not fresh perishable)',
     };
   }
 
-  // 5. Tinned / Canned / Vinegar / Syrups accidentally marked Perishable (e.g. Coconut Milk, Mango Pulp, Elder Flower Syrup)
+  // 6. Tinned / Canned / Vinegar / Syrups accidentally marked Perishable (e.g. Coconut Milk, Mango Pulp, Elder Flower Syrup)
   if (includesAny(nameUp, CANNED_AND_CONDIMENT_TOKENS) && currentNature === 'PERISHABLE') {
-    const isTin =
-      nameUp.includes('PULP') ||
-      nameUp.includes('PUREE') ||
-      nameUp.includes('COCONUT MILK') ||
-      nameUp.includes('OLIVE') ||
-      nameUp.includes('CAPER') ||
-      nameUp.includes('BEAN') ||
-      nameUp.includes('CHERRY') ||
-      nameUp.includes('BAMBOO');
+    const isBeverageSyrup = nameUp.includes('ELDER FLOWER') || nameUp.includes('SYRUP');
     return {
       item: it,
       currentNature,
-      suggestedCategory: 'NON-PERISHABLE / PROVISIONS',
-      suggestedSubCategory: isTin ? 'TINNED & CANNED GOODS' : 'SAUCES, CONDIMENTS & VINEGAR',
+      suggestedCategory: isBeverageSyrup ? 'BEVERAGES' : 'NON-PERISHABLE',
+      suggestedSubCategory: isBeverageSyrup ? 'BEVERAGES' : 'GROCERY',
       suggestedNature: 'DRY_GROCERY',
-      reason: 'Tinned / syrup / condiment item belongs in Non-Perishable Provisions',
+      reason: isBeverageSyrup
+        ? 'Syrup / drink belongs in NON-PERISHABLE -> BEVERAGES'
+        : 'Tinned / canned / condiment item belongs in NON-PERISHABLE -> GROCERY',
     };
   }
 
-  // 6. Any other item sitting in BAKERY / BAKERY & BREAD still marked PERISHABLE (except fresh daily bread/buns/pav)
+  // 7. Any other item sitting in BAKERY / BAKERY & BREAD still marked PERISHABLE (except fresh daily bread/buns/pav)
   if (
     (catUp.includes('BAKERY') || subUp.includes('BAKERY')) &&
     currentNature === 'PERISHABLE' &&
@@ -461,14 +548,29 @@ export function suggestItemAudit(
     return {
       item: it,
       currentNature,
-      suggestedCategory: 'NON-PERISHABLE / PROVISIONS',
+      suggestedCategory: 'NON-PERISHABLE',
       suggestedSubCategory: 'GROCERY',
       suggestedNature: 'DRY_GROCERY',
-      reason: 'Bakery category item is Provisions (Sub-Category: GROCERY), not Perishable',
+      reason: 'Bakery category item is NON-PERISHABLE -> GROCERY, not Perishable',
     };
   }
 
-  // 7. Items whose category/subCategory is explicitly dry grocery / provisions but saved itemNature === 'PERISHABLE'
+  // 8. Dairy Products items still explicitly saved with itemNature === 'PERISHABLE'
+  if (
+    it.itemNature === 'PERISHABLE' &&
+    (catUp.includes('DAIRY') || subUp.includes('DAIRY'))
+  ) {
+    return {
+      item: it,
+      currentNature: 'PERISHABLE',
+      suggestedCategory: it.category || 'DAIRY PRODUCTS',
+      suggestedSubCategory: 'DAIRY PRODUCTS',
+      suggestedNature: 'DRY_GROCERY',
+      reason: 'Dairy Products belong under NON-PERISHABLE category',
+    };
+  }
+
+  // 9. Items whose category/subCategory is explicitly dry grocery / non-perishable but saved itemNature === 'PERISHABLE'
   if (
     it.itemNature === 'PERISHABLE' &&
     (NON_PERISHABLE_CAT_KEYWORDS.some((kw) => catUp.includes(kw) || subUp.includes(kw)) &&
@@ -477,10 +579,10 @@ export function suggestItemAudit(
     return {
       item: it,
       currentNature,
-      suggestedCategory: catUp.includes('BAKERY') ? 'NON-PERISHABLE / PROVISIONS' : it.category,
-      suggestedSubCategory: it.subCategory || (catUp.includes('BAKERY') ? 'GROCERY' : 'GROCERY'),
+      suggestedCategory: catUp.includes('BAKERY') ? 'NON-PERISHABLE' : it.category,
+      suggestedSubCategory: it.subCategory || 'GROCERY',
       suggestedNature: 'DRY_GROCERY',
-      reason: 'Category indicates Non-Perishable / Provisions, but item was saved as Perishable',
+      reason: 'Category indicates Non-Perishable, but item was saved as Perishable',
     };
   }
 
@@ -501,8 +603,8 @@ export function detectMisclassifiedItems(
 
 export function itemNatureLabel(nature: ItemNature): string {
   if (nature === 'PERISHABLE') return 'Perishable';
-  if (nature === 'GENERAL') return 'General / Non-Kitchen';
-  return 'Non-Perishable / Provisions';
+  if (nature === 'GENERAL') return 'Provision / Expenses';
+  return 'Non-Perishable';
 }
 
 export function isMainKitchenDepartment(deptName?: string | null): boolean {
@@ -631,7 +733,7 @@ function getCategoryFamilyDescriptor(rawName: string): {
   ) {
     return {
       key: 'FAM_MUTTON_MEAT',
-      standardName: 'MUTTON & MEAT',
+      standardName: 'MEAT',
       reason: 'Meat / Mutton duplicate',
     };
   }
@@ -644,8 +746,8 @@ function getCategoryFamilyDescriptor(rawName: string): {
   ) {
     return {
       key: 'FAM_DRY_FRUITS_NUTS',
-      standardName: 'DRY FRUITS & NUTS',
-      reason: 'Dry Fruits & Nuts spelling / spacing duplicate',
+      standardName: 'GROCERY',
+      reason: 'Dry Fruits & Nuts duplicate -> Grocery',
     };
   }
 
@@ -674,8 +776,8 @@ function getCategoryFamilyDescriptor(rawName: string): {
   ) {
     return {
       key: 'FAM_SEA_FOODS',
-      standardName: 'SEA FOODS',
-      reason: 'Sea Foods spacing / plural duplicate',
+      standardName: 'SEA FOOD',
+      reason: 'Sea Food spacing / plural duplicate',
     };
   }
 
@@ -683,17 +785,24 @@ function getCategoryFamilyDescriptor(rawName: string): {
     clean === 'POULTRY' ||
     clean === 'CHICKEN' ||
     clean === 'EGGS' ||
+    clean === 'EGG' ||
     clean === 'POULTRY AND EGGS' ||
     clean === 'CHICKEN AND EGGS'
   ) {
     return {
       key: 'FAM_POULTRY_EGGS',
-      standardName: 'POULTRY & EGGS',
+      standardName: 'POULTRY',
       reason: 'Poultry / Chicken / Eggs duplicate',
     };
   }
 
-  if (clean === 'DAIRY' || clean === 'DAIRY PRODUCT' || clean === 'DAIRY PRODUCTS' || compact === 'DAIRYPRODUCTS') {
+  if (
+    clean === 'DAIRY' ||
+    clean === 'DAIRY PRODUCT' ||
+    clean === 'DAIRY PRODUCTS' ||
+    clean === 'DARIY PRODUCTS' ||
+    compact === 'DAIRYPRODUCTS'
+  ) {
     return {
       key: 'FAM_DAIRY_PRODUCTS',
       standardName: 'DAIRY PRODUCTS',
@@ -711,8 +820,29 @@ function getCategoryFamilyDescriptor(rawName: string): {
   ) {
     return {
       key: 'FAM_CHEESE_FROZEN',
-      standardName: 'CHEESE & FROZEN ITEMS',
-      reason: 'Cheese & Frozen Items duplicate',
+      standardName: 'FROZEN & CHEESE',
+      reason: 'Frozen & Cheese duplicate',
+    };
+  }
+
+  if (
+    clean === 'BEVERAGE' ||
+    clean === 'BEVERAGES' ||
+    clean === 'SOFT DRINK' ||
+    clean === 'SOFT DRINKS' ||
+    clean === 'COLD DRINK' ||
+    clean === 'COLD DRINKS' ||
+    clean === 'JUICE' ||
+    clean === 'JUICE S' ||
+    clean === 'JUICES' ||
+    clean === 'SYPUS' ||
+    clean === 'SYRUP' ||
+    clean === 'SYRUPS'
+  ) {
+    return {
+      key: 'FAM_BEVERAGES',
+      standardName: 'BEVERAGES',
+      reason: 'Syrups, Juices & Soft Drinks unified into BEVERAGES',
     };
   }
 
@@ -745,8 +875,8 @@ function getCategoryFamilyDescriptor(rawName: string): {
   ) {
     return {
       key: 'FAM_SPICES_MASALAS',
-      standardName: 'SPICES & MASALAS',
-      reason: 'Spices & Masalas duplicate',
+      standardName: 'GROCERY',
+      reason: 'Spices & Masalas -> Grocery',
     };
   }
 
@@ -760,59 +890,39 @@ function getCategoryFamilyDescriptor(rawName: string): {
   ) {
     return {
       key: 'FAM_OILS_GHEE',
-      standardName: 'COOKING OILS & GHEE',
-      reason: 'Cooking Oils & Ghee duplicate',
-    };
-  }
-
-  if (
-    clean === 'RICE' ||
-    clean === 'RICE AND DAL' ||
-    clean === 'RICE DAL AND GRAINS' ||
-    clean === 'GRAINS' ||
-    clean === 'PULSES' ||
-    clean === 'DAL AND PULSES'
-  ) {
-    return {
-      key: 'FAM_RICE_DAL_GRAINS',
-      standardName: 'RICE, DAL & GRAINS',
-      reason: 'Rice, Dal & Grains duplicate',
-    };
-  }
-
-  if (
-    clean === 'SAUCE' ||
-    clean === 'SAUCES' ||
-    clean === 'CONDIMENTS' ||
-    clean === 'SAUCES AND CONDIMENTS' ||
-    clean === 'SAUCES CONDIMENTS AND VINEGAR'
-  ) {
-    return {
-      key: 'FAM_SAUCES_CONDIMENTS',
-      standardName: 'SAUCES, CONDIMENTS & VINEGAR',
-      reason: 'Sauces & Condiments duplicate',
+      standardName: 'GROCERY',
+      reason: 'Cooking Oils & Ghee -> Grocery',
     };
   }
 
   if (
     clean === 'TINNED' ||
     clean === 'CANNED' ||
+    clean === 'CANNED FOOD' ||
+    clean === 'CANNED FOODS' ||
     clean === 'TINNED GOODS' ||
     clean === 'CANNED GOODS' ||
     clean === 'TINNED AND CANNED GOODS'
   ) {
     return {
       key: 'FAM_TINNED_CANNED',
-      standardName: 'TINNED & CANNED GOODS',
-      reason: 'Tinned & Canned Goods duplicate',
+      standardName: 'GROCERY',
+      reason: 'Canned Foods & Tins -> Grocery',
     };
   }
 
-  if (clean === 'PACKING' || clean === 'PACKING MATERIAL' || clean === 'PACKING MATERIALS') {
+  if (
+    clean === 'PACKING' ||
+    clean === 'PACKING MATERIAL' ||
+    clean === 'PACKING MATERIALS' ||
+    clean === 'PACKAGING' ||
+    clean === 'PACKAGING MATERIAL' ||
+    clean === 'PACKAGING MATERIALS'
+  ) {
     return {
       key: 'FAM_PACKING_MATERIALS',
-      standardName: 'PACKING MATERIALS',
-      reason: 'Packing Materials duplicate',
+      standardName: 'PACKAGING MATERIAL',
+      reason: 'Packaging Material duplicate',
     };
   }
 
@@ -826,17 +936,37 @@ function getCategoryFamilyDescriptor(rawName: string): {
   ) {
     return {
       key: 'FAM_HK_MATERIALS',
-      standardName: 'HK MATERIALS',
-      reason: 'Housekeeping / HK Materials duplicate',
+      standardName: 'HK MATERIAL',
+      reason: 'HK Material duplicate',
     };
   }
 
-  if (clean === 'JUICE' || clean === 'JUICE S' || clean === 'JUICES') {
-    return { key: 'FAM_JUICES', standardName: 'JUICES', reason: 'Juices spacing/typo duplicate' };
+  if (
+    clean === 'TRANSPORT' ||
+    clean === 'TRANSPORT CHARGE' ||
+    clean === 'TRANSPORT CHARGES' ||
+    clean === 'FREIGHT' ||
+    clean === 'FREIGHT CHARGES'
+  ) {
+    return {
+      key: 'FAM_TRANSPORT_CHARGES',
+      standardName: 'TRANSPORT CHARGES',
+      reason: 'Transport Charges -> Expenses',
+    };
   }
 
-  if (clean === 'SYPUS' || clean === 'SYRUP' || clean === 'SYRUPS') {
-    return { key: 'FAM_SYRUPS', standardName: 'SYRUPS', reason: 'Syrups typo/plural duplicate' };
+  if (
+    clean === 'DELIVERY' ||
+    clean === 'DELIVERY CHARGE' ||
+    clean === 'DELIVERY CHARGES' ||
+    clean === 'COURIER' ||
+    clean === 'COURIER CHARGES'
+  ) {
+    return {
+      key: 'FAM_DELIVERY_CHARGES',
+      standardName: 'DELIVERY CHARGES',
+      reason: 'Delivery Charges -> Expenses',
+    };
   }
 
   // Generic skeleton (strips punctuation, AND/&, spaces, trailing S)
@@ -937,8 +1067,10 @@ export function detectDuplicateCategories(
       (suggestedNature === 'PERISHABLE'
         ? 'PERISHABLE'
         : suggestedNature === 'GENERAL'
-        ? 'GENERAL / NON-KITCHEN'
-        : 'NON-PERISHABLE / PROVISIONS');
+        ? suggestedTarget === 'TRANSPORT CHARGES' || suggestedTarget === 'DELIVERY CHARGES'
+          ? 'EXPENSES'
+          : 'PROVISION'
+        : 'NON-PERISHABLE');
 
     groups.push({
       groupKey,
