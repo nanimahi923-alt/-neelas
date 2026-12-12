@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   Edit3,
+  Layers,
   Plus,
   Search,
   Sparkles,
@@ -34,9 +35,12 @@ import {
 } from '../utils/fifo';
 import {
   classifyItemNature,
+  detectDuplicateCategories,
   detectMisclassifiedItems,
+  findEquivalentCategory,
   itemNatureLabel,
   STANDARD_HOTEL_TAXONOMY,
+  type DuplicateCategoryGroup,
   type ItemAuditSuggestion,
   type ItemNature,
 } from '../utils/itemClassification';
@@ -64,12 +68,20 @@ const CATEGORY_ALIASES: Record<string, string> = {
   FRUITS: 'FRESH FRUITS',
   FRUIT: 'FRESH FRUITS',
   'SEA FOOD': 'SEA FOODS',
+  SEAFOOD: 'SEA FOODS',
   'JUICE S': 'JUICES',
   SYPUS: 'SYRUPS',
   DAIRYPRODUCTS: 'DAIRY PRODUCTS',
   'HERBS AND FLOWERS': 'HERBS & FLOWERS',
-  'FROZEN & CHEESE': 'CHEESE AND FROZEN ITEMS',
-  'CHEESE & FROZEN': 'CHEESE AND FROZEN ITEMS',
+  'FROZEN & CHEESE': 'CHEESE & FROZEN ITEMS',
+  'CHEESE & FROZEN': 'CHEESE & FROZEN ITEMS',
+  'CHEESE AND FROZEN ITEMS': 'CHEESE & FROZEN ITEMS',
+  'DRY FRUITS AND NUTS': 'DRY FRUITS & NUTS',
+  'DAIRY FRUITS AND NUTS': 'DRY FRUITS & NUTS',
+  'DAIRY FRUITS& NUTS': 'DRY FRUITS & NUTS',
+  'DRY FRUITS& NUTS': 'DRY FRUITS & NUTS',
+  MEAT: 'MUTTON & MEAT',
+  MUTTON: 'MUTTON & MEAT',
 };
 
 export function MastersView({
@@ -99,6 +111,12 @@ export function MastersView({
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
   const [savingCat, setSavingCat] = useState(false);
   const [seedingTax, setSeedingTax] = useState(false);
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [mergeChecked, setMergeChecked] = useState<Record<string, boolean>>({});
+  const [mergeTargets, setMergeTargets] = useState<Record<string, string>>({});
+  const [mergingCats, setMergingCats] = useState(false);
+  const [manualFromCat, setManualFromCat] = useState('');
+  const [manualToCat, setManualToCat] = useState('');
 
   // ==================== VENDORS ====================
   const [vendorSearch, setVendorSearch] = useState('');
@@ -242,6 +260,23 @@ export function MastersView({
     () => detectMisclassifiedItems(sortedItems, data.categories),
     [sortedItems, data.categories]
   );
+
+  const duplicateCategoryGroups: DuplicateCategoryGroup[] = useMemo(
+    () => detectDuplicateCategories(sortedCats, data.items),
+    [sortedCats, data.items]
+  );
+
+  const allCategoryNamesForMerge = useMemo(() => {
+    const set = new Map<string, string>();
+    for (const c of sortedCats) set.set(normKey(c.name), c.name);
+    for (const it of data.items) {
+      const clean = (it.category || '').trim();
+      if (clean && normKey(clean) !== 'UNCATEGORIZED' && !set.has(normKey(clean))) {
+        set.set(normKey(clean), clean);
+      }
+    }
+    return Array.from(set.values()).sort((a, b) => a.localeCompare(b));
+  }, [sortedCats, data.items]);
 
   const selectedItemCount = useMemo(
     () => filteredItems.filter((it) => selectedItemIds[it.id]).length,
@@ -453,7 +488,8 @@ export function MastersView({
 
         for (const sub of grp.subCategories) {
           const sKey = normKey(sub.name);
-          const existingSub = existingByKey.get(sKey);
+          const existingSub =
+            existingByKey.get(sKey) || findEquivalentCategory(sub.name, data.categories);
           if (!existingSub) {
             ops.push({
               sub: 'categories',
@@ -554,6 +590,277 @@ export function MastersView({
     await batchWriteSubdocs(wsId, updates);
     notify('success', `Normalized ${updates.length} item category label(s) without changing stock or rates.`);
     await onReload();
+  };
+
+  const openMergeModal = () => {
+    const checked: Record<string, boolean> = {};
+    const targets: Record<string, string> = {};
+    for (const grp of duplicateCategoryGroups) {
+      checked[grp.groupKey] = true;
+      targets[grp.groupKey] = grp.suggestedTarget;
+    }
+    setMergeChecked(checked);
+    setMergeTargets(targets);
+    setManualFromCat('');
+    setManualToCat('');
+    setMergeModalOpen(true);
+  };
+
+  const executeCategoryMerges = async (
+    merges: {
+      sourceNames: string[];
+      targetName: string;
+      targetParent?: string;
+      targetNature?: ItemNature;
+    }[]
+  ) => {
+    const sourceToTarget = new Map<
+      string,
+      { targetName: string; targetNature: ItemNature; targetParent: string }
+    >();
+
+    const catOps: { sub: 'categories'; docId: string; data: Record<string, unknown> }[] = [];
+    const seenTargetKeys = new Set<string>();
+    let nextCatLeg = nextLegacyId(data.categories);
+
+    for (const m of merges) {
+      const cleanTarget = clampStr(m.targetName.trim().toUpperCase(), 120);
+      if (!cleanTarget) continue;
+      const targetKey = normKey(cleanTarget);
+      const existingTargetCat = data.categories.find((c) => normKey(c.name) === targetKey);
+      const resolvedNature =
+        m.targetNature ||
+        existingTargetCat?.itemNature ||
+        classifyItemNature({ category: cleanTarget }, undefined, data.categories);
+      const resolvedParent =
+        m.targetParent ||
+        existingTargetCat?.parentCategory ||
+        (resolvedNature === 'PERISHABLE'
+          ? 'PERISHABLE'
+          : resolvedNature === 'GENERAL'
+          ? 'GENERAL / NON-KITCHEN'
+          : 'NON-PERISHABLE / PROVISIONS');
+
+      if (!seenTargetKeys.has(targetKey)) {
+        seenTargetKeys.add(targetKey);
+        if (!existingTargetCat) {
+          catOps.push({
+            sub: 'categories',
+            docId: sanitizeDocId(`cat_${targetKey}`),
+            data: {
+              legacyId: nextCatLeg++,
+              name: cleanTarget,
+              parentCategory: resolvedParent,
+              itemNature: resolvedNature,
+            },
+          });
+        } else if (!existingTargetCat.parentCategory || !existingTargetCat.itemNature) {
+          catOps.push({
+            sub: 'categories',
+            docId: existingTargetCat.id,
+            data: {
+              name: existingTargetCat.name,
+              parentCategory: resolvedParent,
+              itemNature: resolvedNature,
+            },
+          });
+        }
+      }
+
+      for (const src of m.sourceNames) {
+        const srcKey = normKey(src);
+        if (!srcKey || srcKey === targetKey) continue;
+        sourceToTarget.set(srcKey, {
+          targetName: cleanTarget,
+          targetNature: resolvedNature,
+          targetParent: resolvedParent,
+        });
+      }
+    }
+
+    if (sourceToTarget.size === 0) {
+      notify('error', 'No source categories selected to merge.');
+      return;
+    }
+
+    setMergingCats(true);
+    try {
+      const updateOps: {
+        sub: 'categories' | 'items' | 'purchases' | 'openingStock' | 'suppliers' | 'stockRequisitions';
+        docId: string;
+        data: Record<string, unknown>;
+      }[] = [...catOps];
+
+      let movedItems = 0;
+      let movedTxns = 0;
+
+      for (const it of data.items) {
+        const catMap = sourceToTarget.get(normKey(it.category));
+        const subMap = it.subCategory ? sourceToTarget.get(normKey(it.subCategory)) : undefined;
+        if (catMap || subMap) {
+          movedItems++;
+          const nextCat = catMap ? catMap.targetName : it.category;
+          const nextSub = subMap ? subMap.targetName : it.subCategory || '';
+          const nextNature =
+            catMap?.targetNature ||
+            it.itemNature ||
+            classifyItemNature({ category: nextCat, subCategory: nextSub }, undefined, data.categories);
+          updateOps.push({
+            sub: 'items',
+            docId: it.id,
+            data: {
+              category: nextCat,
+              subCategory: nextSub,
+              itemNature: nextNature,
+            },
+          });
+        }
+      }
+
+      for (const pu of data.purchases) {
+        const mapped = pu.category ? sourceToTarget.get(normKey(pu.category)) : undefined;
+        if (mapped) {
+          movedTxns++;
+          updateOps.push({
+            sub: 'purchases',
+            docId: pu.id,
+            data: { category: mapped.targetName },
+          });
+        }
+      }
+
+      for (const op of data.openingStock) {
+        const mapped = op.category ? sourceToTarget.get(normKey(op.category)) : undefined;
+        if (mapped) {
+          movedTxns++;
+          updateOps.push({
+            sub: 'openingStock',
+            docId: op.id,
+            data: { category: mapped.targetName },
+          });
+        }
+      }
+
+      for (const sup of data.suppliers) {
+        if (!sup.categories || sup.categories.length === 0) continue;
+        let changed = false;
+        const nextList: string[] = [];
+        const seen = new Set<string>();
+        for (const cName of sup.categories) {
+          const mapped = sourceToTarget.get(normKey(cName));
+          const finalName = mapped ? mapped.targetName : cName;
+          if (mapped) changed = true;
+          const k = normKey(finalName);
+          if (k && !seen.has(k)) {
+            seen.add(k);
+            nextList.push(finalName);
+          }
+        }
+        if (changed) {
+          updateOps.push({
+            sub: 'suppliers',
+            docId: sup.id,
+            data: { categories: nextList.slice(0, 50) },
+          });
+        }
+      }
+
+      for (const req of data.stockRequisitions) {
+        let reqChanged = false;
+        const nextLines = req.lines.map((ln) => {
+          const catMap = ln.category ? sourceToTarget.get(normKey(ln.category)) : undefined;
+          const subMap = ln.subCategory ? sourceToTarget.get(normKey(ln.subCategory)) : undefined;
+          if (!catMap && !subMap) return ln;
+          reqChanged = true;
+          return {
+            ...ln,
+            category: catMap ? catMap.targetName : ln.category,
+            subCategory: subMap ? subMap.targetName : ln.subCategory,
+          };
+        });
+        if (reqChanged) {
+          updateOps.push({
+            sub: 'stockRequisitions',
+            docId: req.id,
+            data: { lines: nextLines },
+          });
+        }
+      }
+
+      if (updateOps.length > 0) {
+        await batchWriteSubdocs(wsId, updateOps);
+      }
+
+      const deletePromises: Promise<void>[] = [];
+      let deletedCats = 0;
+      for (const catDoc of data.categories) {
+        if (sourceToTarget.has(normKey(catDoc.name))) {
+          deletedCats++;
+          deletePromises.push(removeSubdoc(wsId, 'categories', catDoc.id));
+        }
+      }
+      if (deletePromises.length > 0) {
+        await Promise.all(deletePromises);
+      }
+
+      notify(
+        'success',
+        `Merged ${deletedCats} duplicate category doc(s) -> unified ${movedItems} item(s) & ${movedTxns} stock/purchase record(s) safely with zero stock loss.`
+      );
+      setMergeModalOpen(false);
+      await onReload();
+    } finally {
+      setMergingCats(false);
+    }
+  };
+
+  const handleMergeCheckedDuplicates = async () => {
+    const merges: {
+      sourceNames: string[];
+      targetName: string;
+      targetParent?: string;
+      targetNature?: ItemNature;
+    }[] = [];
+    for (const grp of duplicateCategoryGroups) {
+      if (!mergeChecked[grp.groupKey]) continue;
+      const targetName = (mergeTargets[grp.groupKey] || grp.suggestedTarget).trim().toUpperCase();
+      if (!targetName) continue;
+      const sourceNames = grp.members
+        .map((m) => m.name)
+        .filter((n) => normKey(n) !== normKey(targetName));
+      if (sourceNames.length > 0) {
+        merges.push({
+          sourceNames,
+          targetName,
+          targetParent: grp.suggestedParent,
+          targetNature: grp.suggestedNature,
+        });
+      }
+    }
+    if (!merges.length) {
+      notify('error', 'Select at least one duplicate group to merge.');
+      return;
+    }
+    await executeCategoryMerges(merges);
+  };
+
+  const handleManualCategoryMerge = async () => {
+    if (!manualFromCat || !manualToCat) {
+      notify('error', 'Select both Duplicate (Remove) and Target (Keep) categories.');
+      return;
+    }
+    if (normKey(manualFromCat) === normKey(manualToCat)) {
+      notify('error', 'Source and Target category cannot be the same.');
+      return;
+    }
+    await executeCategoryMerges([
+      {
+        sourceNames: [manualFromCat],
+        targetName: manualToCat,
+      },
+    ]);
+    setManualFromCat('');
+    setManualToCat('');
   };
 
   const openAuditModal = () => {
@@ -1081,6 +1388,215 @@ export function MastersView({
     />
   );
 
+  const mergeCheckedCount = duplicateCategoryGroups.filter((g) => mergeChecked[g.groupKey]).length;
+  const mergeDuplicatesModal = mergeModalOpen ? (
+    <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3 bg-gradient-to-r from-amber-50 via-white to-teal-50">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">
+              Merge Duplicate Categories ({duplicateCategoryGroups.length} Group
+              {duplicateCategoryGroups.length === 1 ? '' : 's'} Detected)
+            </h3>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Unifies duplicate categories (like MEAT + MUTTON &amp; MEAT, DAIRY FRUITS AND NUTS + DRY FRUITS &amp; NUTS) across Items, Purchases, Opening Stock, Vendors &amp; Requisitions with <strong>zero stock loss</strong>.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMergeModalOpen(false)}
+            className="p-1.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+            aria-label="Close duplicate merge modal"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto flex-1 p-5 space-y-5">
+          {duplicateCategoryGroups.length === 0 ? (
+            <div className="p-6 text-center text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg">
+              No automatic duplicate category pairs detected! You can still manually merge any two categories below.
+            </div>
+          ) : (
+            <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2.5 w-8">
+                      <input
+                        type="checkbox"
+                        checked={
+                          duplicateCategoryGroups.length > 0 &&
+                          mergeCheckedCount === duplicateCategoryGroups.length
+                        }
+                        onChange={(e) => {
+                          const next: Record<string, boolean> = {};
+                          for (const g of duplicateCategoryGroups) {
+                            next[g.groupKey] = e.target.checked;
+                          }
+                          setMergeChecked(next);
+                        }}
+                      />
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold">Duplicate Categories Found</th>
+                    <th className="px-3 py-2.5 font-semibold">Reason</th>
+                    <th className="px-3 py-2.5 font-semibold">Keep Final Category Name</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {duplicateCategoryGroups.map((grp) => {
+                    const selectedTarget = mergeTargets[grp.groupKey] || grp.suggestedTarget;
+                    return (
+                      <tr key={grp.groupKey} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2.5">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(mergeChecked[grp.groupKey])}
+                            onChange={(e) =>
+                              setMergeChecked((prev) => ({
+                                ...prev,
+                                [grp.groupKey]: e.target.checked,
+                              }))
+                            }
+                          />
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex flex-wrap gap-1.5">
+                            {grp.members.map((m) => (
+                              <span
+                                key={m.name}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 bg-slate-50 text-slate-800 font-medium"
+                              >
+                                {m.name}
+                                <span className="text-[10px] font-bold text-teal-700 num">
+                                  ({m.itemCount} item{m.itemCount === 1 ? '' : 's'})
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-amber-800">{grp.reason}</td>
+                        <td className="px-3 py-2.5">
+                          <select
+                            className={`${selectCls} py-1 text-xs w-56`}
+                            value={selectedTarget}
+                            onChange={(e) =>
+                              setMergeTargets((prev) => ({
+                                ...prev,
+                                [grp.groupKey]: e.target.value,
+                              }))
+                            }
+                          >
+                            {!grp.members.some(
+                              (m) => normKey(m.name) === normKey(grp.suggestedTarget)
+                            ) ? (
+                              <option value={grp.suggestedTarget}>
+                                {grp.suggestedTarget} (Standard)
+                              </option>
+                            ) : null}
+                            {grp.members.map((m) => (
+                              <option key={m.name} value={m.name}>
+                                {m.name} ({m.itemCount} items)
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Manual Merge Any 2 Categories */}
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3">
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-700">
+              Manual Merge (Combine Any Two Categories)
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div>
+                <label className={labelCls}>Duplicate Category (Remove)</label>
+                <select
+                  className={selectCls}
+                  value={manualFromCat}
+                  onChange={(e) => setManualFromCat(e.target.value)}
+                >
+                  <option value="">Select Category to Merge</option>
+                  {allCategoryNamesForMerge.map((cName) => {
+                    const cnt = data.items.filter((i) => normKey(i.category) === normKey(cName)).length;
+                    return (
+                      <option key={`from_${cName}`} value={cName}>
+                        {cName} ({cnt} items)
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div>
+                <label className={labelCls}>Merge Into Target Category (Keep)</label>
+                <select
+                  className={selectCls}
+                  value={manualToCat}
+                  onChange={(e) => setManualToCat(e.target.value)}
+                >
+                  <option value="">Select Final Category</option>
+                  {allCategoryNamesForMerge
+                    .filter((cName) => normKey(cName) !== normKey(manualFromCat))
+                    .map((cName) => {
+                      const cnt = data.items.filter((i) => normKey(i.category) === normKey(cName)).length;
+                      return (
+                        <option key={`to_${cName}`} value={cName}>
+                          {cName} ({cnt} items)
+                        </option>
+                      );
+                    })}
+                </select>
+              </div>
+              <button
+                type="button"
+                disabled={mergingCats || !manualFromCat || !manualToCat}
+                onClick={() => void handleManualCategoryMerge()}
+                className={btnSecondaryCls}
+              >
+                <Layers className="w-4 h-4" />
+                {mergingCats ? 'Merging...' : 'Merge These Two'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+          <span className="text-xs text-slate-600">
+            {mergeCheckedCount} duplicate group(s) selected
+          </span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setMergeModalOpen(false)}
+              className={btnSecondaryCls}
+            >
+              Close
+            </button>
+            {duplicateCategoryGroups.length > 0 ? (
+              <button
+                type="button"
+                disabled={mergingCats || mergeCheckedCount === 0}
+                onClick={() => void handleMergeCheckedDuplicates()}
+                className={btnPrimaryCls}
+              >
+                <Check className="w-4 h-4" />
+                {mergingCats
+                  ? 'Merging Categories...'
+                  : `Merge ${mergeCheckedCount} Duplicate Group(s)`}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   // ==================== RENDER DEPARTMENTS ====================
   if (activeTab === 'masters_departments') {
     const isStore = data.workspace.mode === 'CENTRAL_STORE';
@@ -1192,11 +1708,26 @@ export function MastersView({
     return (
       <div className="space-y-6">
         {confirmDialog}
+        {mergeDuplicatesModal}
         <SectionHeader
           title="Category & Sub-Category Master"
           subtitle="Define 2-level Category -> Sub-Category hierarchy separating Perishable vs Non-Perishable / Provisions goods."
           actions={
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={openMergeModal}
+                className={`${
+                  duplicateCategoryGroups.length > 0
+                    ? 'inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-amber-600 rounded-md hover:bg-amber-700 cursor-pointer'
+                    : btnSecondaryCls
+                } whitespace-nowrap shrink-0`}
+              >
+                <Layers className="w-4 h-4" />
+                {duplicateCategoryGroups.length > 0
+                  ? `Merge Duplicates (${duplicateCategoryGroups.length})`
+                  : 'Merge Categories'}
+              </button>
               <button
                 type="button"
                 disabled={seedingTax}
@@ -1216,6 +1747,38 @@ export function MastersView({
             </div>
           }
         />
+
+        {duplicateCategoryGroups.length > 0 ? (
+          <div className="bg-amber-50 border border-amber-300 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-amber-950 space-y-0.5">
+              <div className="font-bold flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                Found {duplicateCategoryGroups.length} Duplicate / Overlapping Categor
+                {duplicateCategoryGroups.length === 1 ? 'y' : 'ies'}!
+              </div>
+              <p className="text-amber-900">
+                Overlapping groups:{' '}
+                <strong>
+                  {duplicateCategoryGroups
+                    .slice(0, 4)
+                    .map((g) => g.members.map((m) => m.name).join(' + '))
+                    .join(' · ')}
+                  {duplicateCategoryGroups.length > 4
+                    ? ` (+${duplicateCategoryGroups.length - 4} more)`
+                    : ''}
+                </strong>
+                . Merge them into one clean category so stock &amp; items never split.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={openMergeModal}
+              className="px-3.5 py-2 text-xs font-semibold text-white bg-amber-600 rounded-md hover:bg-amber-700 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Review &amp; Merge Duplicates
+            </button>
+          </div>
+        ) : null}
 
         {/* Standard Perishable vs Non-Perishable / Provisions Food Guide */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -1731,22 +2294,35 @@ export function MastersView({
     return (
       <div className="space-y-6">
         {confirmDialog}
+        {mergeDuplicatesModal}
         <SectionHeader
           title="Item Master & Brand Variations"
           subtitle="Create inventory items with 2-level Categories (Perishable vs Provisions / Grocery), Purchase UOM, GST %, and Minimum Stock alerts."
           actions={
-            <button
-              type="button"
-              onClick={openAuditModal}
-              className={`${
-                misclassifiedItems.length > 0 ? btnPrimaryCls : btnSecondaryCls
-              } whitespace-nowrap shrink-0`}
-            >
-              <AlertTriangle className="w-4 h-4" />
-              {misclassifiedItems.length > 0
-                ? `Audit & Fix Wrong Categories (${misclassifiedItems.length})`
-                : 'Audit Categories (All OK)'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {duplicateCategoryGroups.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={openMergeModal}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-amber-600 rounded-md hover:bg-amber-700 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Layers className="w-4 h-4" />
+                  Merge Duplicate Categories ({duplicateCategoryGroups.length})
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={openAuditModal}
+                className={`${
+                  misclassifiedItems.length > 0 ? btnPrimaryCls : btnSecondaryCls
+                } whitespace-nowrap shrink-0`}
+              >
+                <AlertTriangle className="w-4 h-4" />
+                {misclassifiedItems.length > 0
+                  ? `Audit & Fix Wrong Categories (${misclassifiedItems.length})`
+                  : 'Audit Categories (All OK)'}
+              </button>
+            </div>
           }
         />
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">

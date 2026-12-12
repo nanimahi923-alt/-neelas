@@ -576,3 +576,380 @@ export function hasPendingMandatoryApprovals(req: StockRequisitionDoc): boolean 
   }
   return needsSousChefApproval(req) || needsDeptHeadApproval(req);
 }
+
+export interface DuplicateCategoryCandidate {
+  id: string;
+  name: string;
+  itemCount: number;
+  isStandard: boolean;
+}
+
+export interface DuplicateCategoryGroup {
+  groupKey: string;
+  suggestedTarget: string;
+  suggestedNature: ItemNature;
+  suggestedParent: string;
+  members: DuplicateCategoryCandidate[];
+  reason: string;
+}
+
+const STANDARD_SUBCAT_LOOKUP = new Map<
+  string,
+  { name: string; primaryName: string; nature: ItemNature }
+>();
+for (const grp of STANDARD_HOTEL_TAXONOMY) {
+  for (const sub of grp.subCategories) {
+    STANDARD_SUBCAT_LOOKUP.set(sub.name.trim().toUpperCase(), {
+      name: sub.name,
+      primaryName: grp.primaryName,
+      nature: grp.nature,
+    });
+  }
+}
+
+function getCategoryFamilyDescriptor(rawName: string): {
+  key: string;
+  standardName?: string;
+  reason: string;
+} {
+  const clean = (rawName || '')
+    .trim()
+    .toUpperCase()
+    .replace(/&/g, ' AND ')
+    .replace(/[,/\\-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const compact = clean.replace(/\bAND\b/g, '').replace(/\s+/g, '');
+
+  if (
+    clean === 'MEAT' ||
+    clean === 'MEATS' ||
+    clean === 'MUTTON' ||
+    clean === 'MUTTON AND MEAT' ||
+    clean === 'MEAT AND MUTTON' ||
+    clean === 'LAMB'
+  ) {
+    return {
+      key: 'FAM_MUTTON_MEAT',
+      standardName: 'MUTTON & MEAT',
+      reason: 'Meat / Mutton duplicate',
+    };
+  }
+
+  if (
+    clean.includes('DRY FRUIT') ||
+    clean.includes('DAIRY FRUIT') ||
+    compact.includes('DRYFRUIT') ||
+    compact.includes('DAIRYFRUIT')
+  ) {
+    return {
+      key: 'FAM_DRY_FRUITS_NUTS',
+      standardName: 'DRY FRUITS & NUTS',
+      reason: 'Dry Fruits & Nuts spelling / spacing duplicate',
+    };
+  }
+
+  if (clean === 'VEGETABLE' || clean === 'VEGETABLES' || clean === 'FRESH VEGETABLES') {
+    return {
+      key: 'FAM_VEGETABLES',
+      standardName: 'VEGETABLES',
+      reason: 'Singular/plural Vegetable duplicate',
+    };
+  }
+
+  if (clean === 'FRUIT' || clean === 'FRUITS' || clean === 'FRESH FRUIT' || clean === 'FRESH FRUITS') {
+    return {
+      key: 'FAM_FRESH_FRUITS',
+      standardName: 'FRESH FRUITS',
+      reason: 'Fruits duplicate',
+    };
+  }
+
+  if (
+    clean === 'SEA FOOD' ||
+    clean === 'SEA FOODS' ||
+    clean === 'SEAFOOD' ||
+    clean === 'SEAFOODS' ||
+    clean === 'FISH'
+  ) {
+    return {
+      key: 'FAM_SEA_FOODS',
+      standardName: 'SEA FOODS',
+      reason: 'Sea Foods spacing / plural duplicate',
+    };
+  }
+
+  if (
+    clean === 'POULTRY' ||
+    clean === 'CHICKEN' ||
+    clean === 'EGGS' ||
+    clean === 'POULTRY AND EGGS' ||
+    clean === 'CHICKEN AND EGGS'
+  ) {
+    return {
+      key: 'FAM_POULTRY_EGGS',
+      standardName: 'POULTRY & EGGS',
+      reason: 'Poultry / Chicken / Eggs duplicate',
+    };
+  }
+
+  if (clean === 'DAIRY' || clean === 'DAIRY PRODUCT' || clean === 'DAIRY PRODUCTS' || compact === 'DAIRYPRODUCTS') {
+    return {
+      key: 'FAM_DAIRY_PRODUCTS',
+      standardName: 'DAIRY PRODUCTS',
+      reason: 'Dairy Products duplicate',
+    };
+  }
+
+  if (
+    clean === 'FROZEN AND CHEESE' ||
+    clean === 'CHEESE AND FROZEN' ||
+    clean === 'CHEESE AND FROZEN ITEMS' ||
+    clean === 'FROZEN AND CHEESE ITEMS' ||
+    clean === 'FROZEN ITEMS' ||
+    clean === 'CHEESE'
+  ) {
+    return {
+      key: 'FAM_CHEESE_FROZEN',
+      standardName: 'CHEESE & FROZEN ITEMS',
+      reason: 'Cheese & Frozen Items duplicate',
+    };
+  }
+
+  if (clean === 'HERBS AND FLOWERS' || clean === 'HERB AND FLOWER' || clean === 'HERBS') {
+    return {
+      key: 'FAM_HERBS_FLOWERS',
+      standardName: 'HERBS & FLOWERS',
+      reason: 'Herbs & Flowers duplicate',
+    };
+  }
+
+  if (
+    clean === 'LEMON GINGER AND PEELED GARLIC' ||
+    clean === 'LEMON GINGER GARLIC' ||
+    clean === 'GINGER GARLIC LEMON'
+  ) {
+    return {
+      key: 'FAM_LEMON_GINGER_GARLIC',
+      standardName: 'LEMON, GINGER & PEELED GARLIC',
+      reason: 'Lemon, Ginger & Garlic duplicate',
+    };
+  }
+
+  if (
+    clean === 'SPICE' ||
+    clean === 'SPICES' ||
+    clean === 'MASALA' ||
+    clean === 'MASALAS' ||
+    clean === 'SPICES AND MASALAS'
+  ) {
+    return {
+      key: 'FAM_SPICES_MASALAS',
+      standardName: 'SPICES & MASALAS',
+      reason: 'Spices & Masalas duplicate',
+    };
+  }
+
+  if (
+    clean === 'OIL' ||
+    clean === 'OILS' ||
+    clean === 'COOKING OIL' ||
+    clean === 'COOKING OILS' ||
+    clean === 'OILS AND GHEE' ||
+    clean === 'COOKING OILS AND GHEE'
+  ) {
+    return {
+      key: 'FAM_OILS_GHEE',
+      standardName: 'COOKING OILS & GHEE',
+      reason: 'Cooking Oils & Ghee duplicate',
+    };
+  }
+
+  if (
+    clean === 'RICE' ||
+    clean === 'RICE AND DAL' ||
+    clean === 'RICE DAL AND GRAINS' ||
+    clean === 'GRAINS' ||
+    clean === 'PULSES' ||
+    clean === 'DAL AND PULSES'
+  ) {
+    return {
+      key: 'FAM_RICE_DAL_GRAINS',
+      standardName: 'RICE, DAL & GRAINS',
+      reason: 'Rice, Dal & Grains duplicate',
+    };
+  }
+
+  if (
+    clean === 'SAUCE' ||
+    clean === 'SAUCES' ||
+    clean === 'CONDIMENTS' ||
+    clean === 'SAUCES AND CONDIMENTS' ||
+    clean === 'SAUCES CONDIMENTS AND VINEGAR'
+  ) {
+    return {
+      key: 'FAM_SAUCES_CONDIMENTS',
+      standardName: 'SAUCES, CONDIMENTS & VINEGAR',
+      reason: 'Sauces & Condiments duplicate',
+    };
+  }
+
+  if (
+    clean === 'TINNED' ||
+    clean === 'CANNED' ||
+    clean === 'TINNED GOODS' ||
+    clean === 'CANNED GOODS' ||
+    clean === 'TINNED AND CANNED GOODS'
+  ) {
+    return {
+      key: 'FAM_TINNED_CANNED',
+      standardName: 'TINNED & CANNED GOODS',
+      reason: 'Tinned & Canned Goods duplicate',
+    };
+  }
+
+  if (clean === 'PACKING' || clean === 'PACKING MATERIAL' || clean === 'PACKING MATERIALS') {
+    return {
+      key: 'FAM_PACKING_MATERIALS',
+      standardName: 'PACKING MATERIALS',
+      reason: 'Packing Materials duplicate',
+    };
+  }
+
+  if (
+    clean === 'HK' ||
+    clean === 'HK MATERIAL' ||
+    clean === 'HK MATERIALS' ||
+    clean === 'HOUSEKEEPING' ||
+    clean === 'HOUSE KEEPING' ||
+    clean === 'HOUSEKEEPING MATERIALS'
+  ) {
+    return {
+      key: 'FAM_HK_MATERIALS',
+      standardName: 'HK MATERIALS',
+      reason: 'Housekeeping / HK Materials duplicate',
+    };
+  }
+
+  if (clean === 'JUICE' || clean === 'JUICE S' || clean === 'JUICES') {
+    return { key: 'FAM_JUICES', standardName: 'JUICES', reason: 'Juices spacing/typo duplicate' };
+  }
+
+  if (clean === 'SYPUS' || clean === 'SYRUP' || clean === 'SYRUPS') {
+    return { key: 'FAM_SYRUPS', standardName: 'SYRUPS', reason: 'Syrups typo/plural duplicate' };
+  }
+
+  // Generic skeleton (strips punctuation, AND/&, spaces, trailing S)
+  const skeleton = clean
+    .replace(/\bAND\b/g, '')
+    .replace(/\s+/g, '')
+    .replace(/S$/, '');
+  return {
+    key: `SKELETON_${skeleton}`,
+    reason: 'Duplicate punctuation, spacing, or plural spelling',
+  };
+}
+
+export function findEquivalentCategory(
+  targetName: string,
+  categoriesMaster: CategoryDoc[]
+): CategoryDoc | undefined {
+  const targetUp = targetName.trim().toUpperCase();
+  const exact = categoriesMaster.find((c) => c.name.trim().toUpperCase() === targetUp);
+  if (exact) return exact;
+  const targetFam = getCategoryFamilyDescriptor(targetUp).key;
+  return categoriesMaster.find((c) => getCategoryFamilyDescriptor(c.name).key === targetFam);
+}
+
+export function detectDuplicateCategories(
+  categoriesMaster: CategoryDoc[],
+  items: ItemDoc[]
+): DuplicateCategoryGroup[] {
+  const itemCounts = new Map<string, number>();
+  const allNamesMap = new Map<string, { id: string; name: string }>();
+
+  for (const c of categoriesMaster) {
+    const up = c.name.trim().toUpperCase();
+    if (!up || up === 'UNCATEGORIZED') continue;
+    allNamesMap.set(up, { id: c.id, name: c.name.trim() });
+  }
+  for (const it of items) {
+    const up = (it.category || '').trim().toUpperCase();
+    if (!up || up === 'UNCATEGORIZED') continue;
+    itemCounts.set(up, (itemCounts.get(up) || 0) + 1);
+    if (!allNamesMap.has(up)) {
+      allNamesMap.set(up, { id: '', name: it.category.trim() });
+    }
+  }
+
+  const buckets = new Map<
+    string,
+    {
+      reason: string;
+      standardName?: string;
+      members: DuplicateCategoryCandidate[];
+    }
+  >();
+
+  for (const [up, entry] of allNamesMap.entries()) {
+    const desc = getCategoryFamilyDescriptor(up);
+    const stdMatch =
+      STANDARD_SUBCAT_LOOKUP.has(up) || (desc.standardName && desc.standardName === up);
+    const bucket = buckets.get(desc.key) || {
+      reason: desc.reason,
+      standardName: desc.standardName,
+      members: [],
+    };
+    bucket.members.push({
+      id: entry.id,
+      name: entry.name,
+      itemCount: itemCounts.get(up) || 0,
+      isStandard: Boolean(stdMatch),
+    });
+    buckets.set(desc.key, bucket);
+  }
+
+  const groups: DuplicateCategoryGroup[] = [];
+  for (const [groupKey, bucket] of buckets.entries()) {
+    if (bucket.members.length < 2) continue;
+    // Sort members: highest item count first, then standard name first, then alphabetical
+    const sortedMembers = [...bucket.members].sort((a, b) => {
+      if (b.itemCount !== a.itemCount) return b.itemCount - a.itemCount;
+      if (a.isStandard !== b.isStandard) return a.isStandard ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    const stdMeta = bucket.standardName
+      ? STANDARD_SUBCAT_LOOKUP.get(bucket.standardName)
+      : undefined;
+    const preferredMember =
+      sortedMembers.find((m) => m.isStandard && m.itemCount > 0) ||
+      sortedMembers.find((m) => m.itemCount > 0) ||
+      sortedMembers.find((m) => m.isStandard) ||
+      sortedMembers[0];
+
+    const suggestedTarget = bucket.standardName || preferredMember.name;
+    const suggestedNature =
+      stdMeta?.nature ||
+      classifyItemNature({ category: suggestedTarget }, undefined, categoriesMaster);
+    const suggestedParent =
+      stdMeta?.primaryName ||
+      (suggestedNature === 'PERISHABLE'
+        ? 'PERISHABLE'
+        : suggestedNature === 'GENERAL'
+        ? 'GENERAL / NON-KITCHEN'
+        : 'NON-PERISHABLE / PROVISIONS');
+
+    groups.push({
+      groupKey,
+      suggestedTarget,
+      suggestedNature,
+      suggestedParent,
+      members: sortedMembers,
+      reason: bucket.reason,
+    });
+  }
+
+  return groups.sort((a, b) => a.suggestedTarget.localeCompare(b.suggestedTarget));
+}
+
