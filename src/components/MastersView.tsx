@@ -141,6 +141,7 @@ export function MastersView({
   const [iMinStock, setIMinStock] = useState('0');
   const [iMinStockUnit, setIMinStockUnit] = useState('KG');
   const [iNature, setINature] = useState<'' | ItemNature>('');
+  const [iAssignVendors, setIAssignVendors] = useState<string[]>([]);
   const [savingItem, setSavingItem] = useState(false);
 
   const [ivItem, setIvItem] = useState('');
@@ -730,6 +731,7 @@ export function MastersView({
     setIMinStock('0');
     setIMinStockUnit('KG');
     setINature('');
+    setIAssignVendors([]);
   };
 
   const startEditItem = (it: ItemDoc) => {
@@ -748,6 +750,14 @@ export function MastersView({
     setIMinStock(String(it.minStock ?? 0));
     setIMinStockUnit(it.minStockUnit || it.uom);
     setINature(it.itemNature || '');
+    const mappedVendors = Array.from(
+      new Set(
+        data.itemVendors
+          .filter((iv) => normKey(iv.item) === normKey(it.name))
+          .map((iv) => iv.vendor)
+      )
+    );
+    setIAssignVendors(mappedVendors);
   };
 
   const handleSaveItem = async (e: React.FormEvent) => {
@@ -814,6 +824,63 @@ export function MastersView({
       };
       if (!editingItemId) payload.legacyId = nextLegacyId(data.items);
       await saveSubdoc(wsId, 'items', docId, payload, Boolean(editingItemId));
+
+      if (iAssignVendors.length > 0) {
+        const cleanCapUom = clampStr(iPackCapUom || cleanUom, 40).toUpperCase();
+        const ivOps: { sub: 'itemVendors'; docId: string; data: Record<string, unknown> }[] = [];
+        const supUpdates: Promise<void>[] = [];
+        let ivLeg = nextLegacyId(data.itemVendors);
+        for (const vNameAssign of iAssignVendors) {
+          const alreadyMapped = data.itemVendors.some(
+            (iv) => normKey(iv.item) === normKey(cleanName) && normKey(iv.vendor) === normKey(vNameAssign)
+          );
+          if (!alreadyMapped) {
+            ivOps.push({
+              sub: 'itemVendors',
+              docId: generateId('iv'),
+              data: {
+                legacyId: ivLeg++,
+                item: cleanName,
+                vendor: clampStr(vNameAssign, 160),
+                brand: clampStr(iBrand, 120),
+                variation:
+                  cleanPack !== 'LOOSE'
+                    ? `1 ${cleanPack} = ${formatQty(packQty)} ${cleanCapUom}`
+                    : `LOOSE (${cleanUom})`,
+                vendorItemCode: '',
+              },
+            });
+          }
+          const supDoc = data.suppliers.find((s) => normKey(s.name) === normKey(vNameAssign));
+          if (
+            supDoc &&
+            Array.isArray(supDoc.categories) &&
+            supDoc.categories.length > 0 &&
+            !supDoc.categories.some((c) => normKey(c) === normKey(cleanCat))
+          ) {
+            supUpdates.push(
+              saveSubdoc(
+                wsId,
+                'suppliers',
+                supDoc.id,
+                {
+                  name: supDoc.name,
+                  openingBalance: supDoc.openingBalance,
+                  categories: [...supDoc.categories, cleanCat].slice(0, 50),
+                },
+                true
+              )
+            );
+          }
+        }
+        if (ivOps.length > 0) {
+          await batchWriteSubdocs(wsId, ivOps);
+        }
+        if (supUpdates.length > 0) {
+          await Promise.all(supUpdates);
+        }
+      }
+
       notify('success', editingItemId ? `Updated "${cleanName}".` : `Created item "${cleanName}".`);
       resetItemForm();
       await onReload();
@@ -1865,6 +1932,37 @@ export function MastersView({
                 <option value="GENERAL">General / Non-Kitchen (HK, Packing, Bar)</option>
               </select>
             </div>
+            {sortedVendors.length > 0 ? (
+              <div>
+                <label className={labelCls}>
+                  Assign to Vendor(s) ({iAssignVendors.length} selected)
+                </label>
+                <div className="max-h-24 overflow-y-auto border border-slate-200 rounded-md p-2 bg-slate-50/70 grid grid-cols-2 gap-1.5">
+                  {sortedVendors.map((v) => {
+                    const checked = iAssignVendors.includes(v.name);
+                    return (
+                      <label
+                        key={v.id}
+                        className="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer truncate"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setIAssignVendors((prev) =>
+                              e.target.checked
+                                ? [...prev, v.name]
+                                : prev.filter((x) => x !== v.name)
+                            )
+                          }
+                        />
+                        <span className="truncate">{v.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
             <div className="flex gap-2 pt-1">
               <button type="submit" disabled={savingItem} className={btnPrimaryCls}>
                 <Plus className="w-4 h-4" />

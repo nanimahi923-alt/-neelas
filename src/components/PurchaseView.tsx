@@ -1,13 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2, ClipboardList, Edit3, Plus, Printer, RotateCcw, Trash2, X } from 'lucide-react';
 import type {
+  ItemDoc,
   PurchaseOrderDoc,
   PurchaseOrderLine,
   StockRequisitionDoc,
   TabKey,
   WorkspaceData,
 } from '../types/inventory';
-import { UOM_OPTIONS } from '../types/inventory';
+import { PACK_TYPES, UOM_OPTIONS } from '../types/inventory';
 import { batchWriteSubdocs, clampStr, removeSubdoc, saveSubdoc } from '../services/firestoreService';
 import {
   computeItemStockSummary,
@@ -20,6 +21,7 @@ import {
   normKey,
   nowDateTimeStr,
   packToBaseQty,
+  sanitizeDocId,
   todayStr,
   vendorInvoiceGroups,
 } from '../utils/fifo';
@@ -28,6 +30,8 @@ import {
   hasPendingMandatoryApprovals,
   isMainKitchenDepartment,
   itemNatureLabel,
+  STANDARD_HOTEL_TAXONOMY,
+  type ItemNature,
 } from '../utils/itemClassification';
 import {
   btnDangerCls,
@@ -77,13 +81,26 @@ export function PurchaseView({
   const wsId = data.workspace.workspaceId;
   const today = todayStr();
 
+  const [localCreatedItems, setLocalCreatedItems] = useState<ItemDoc[]>([]);
+
   const sortedVendors = useMemo(
     () => [...data.suppliers].sort((a, b) => a.name.localeCompare(b.name)),
     [data.suppliers]
   );
-  const sortedItems = useMemo(
-    () => [...data.items].sort((a, b) => a.name.localeCompare(b.name)),
-    [data.items]
+  const sortedItems = useMemo(() => {
+    const byKey = new Map<string, ItemDoc>();
+    for (const it of data.items) byKey.set(normKey(it.name), it);
+    for (const it of localCreatedItems) {
+      if (!byKey.has(normKey(it.name))) byKey.set(normKey(it.name), it);
+    }
+    return Array.from(byKey.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [data.items, localCreatedItems]);
+  const sortedCats = useMemo(
+    () =>
+      [...data.categories]
+        .filter((c) => normKey(c.name) !== 'UNCATEGORIZED')
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [data.categories]
   );
   const sortedDepts = useMemo(
     () => [...data.departments].sort((a, b) => a.name.localeCompare(b.name)),
@@ -152,6 +169,309 @@ export function PurchaseView({
     message: string;
     onConfirm: () => void;
   }>({ open: false, title: '', message: '', onConfirm: () => {} });
+
+  // ==================== IN-GRN QUICK CREATE & ASSIGN NEW ITEM ====================
+  const [quickItemOpen, setQuickItemOpen] = useState(false);
+  const [niName, setNiName] = useState('');
+  const [niCategory, setNiCategory] = useState('');
+  const [niNewCategoryName, setNiNewCategoryName] = useState('');
+  const [niSubCategory, setNiSubCategory] = useState('');
+  const [niNature, setNiNature] = useState<'' | ItemNature>('');
+  const [niBrand, setNiBrand] = useState('');
+  const [niHsn, setNiHsn] = useState('');
+  const [niPackSize, setNiPackSize] = useState('LOOSE');
+  const [niPackQty, setNiPackQty] = useState('1');
+  const [niUom, setNiUom] = useState('KG');
+  const [niPackCapUom, setNiPackCapUom] = useState('KG');
+  const [niGst, setNiGst] = useState('0');
+  const [niMinStock, setNiMinStock] = useState('0');
+  const [niDepartment, setNiDepartment] = useState('');
+  const [niPrimaryVendor, setNiPrimaryVendor] = useState('');
+  const [niExtraVendors, setNiExtraVendors] = useState<string[]>([]);
+  const [niVendorCode, setNiVendorCode] = useState('');
+  const [niContractRate, setNiContractRate] = useState('');
+  const [niSyncVendorCat, setNiSyncVendorCat] = useState(true);
+  const [niAutoSelectGrn, setNiAutoSelectGrn] = useState(true);
+  const [savingQuickItem, setSavingQuickItem] = useState(false);
+
+  const quickEffectiveCategory =
+    niCategory === '__NEW__' ? niNewCategoryName.trim().toUpperCase() : niCategory;
+
+  const quickSubCategorySuggestions = useMemo(() => {
+    const catKey = normKey(quickEffectiveCategory);
+    const out = new Set<string>();
+    for (const c of sortedCats) {
+      if (!catKey || (c.parentCategory && normKey(c.parentCategory) === catKey)) {
+        out.add(c.name);
+      }
+    }
+    for (const grp of STANDARD_HOTEL_TAXONOMY) {
+      if (!catKey || normKey(grp.primaryName) === catKey) {
+        for (const sub of grp.subCategories) {
+          out.add(sub.name);
+        }
+      }
+    }
+    return Array.from(out).sort((a, b) => a.localeCompare(b));
+  }, [sortedCats, quickEffectiveCategory]);
+
+  const openQuickNewItemModal = () => {
+    const sup = sortedVendors.find((v) => normKey(v.name) === normKey(supplier));
+    const defaultCat = (sup?.categories && sup.categories[0]) || sortedCats[0]?.name || 'GROCERY';
+    setNiName('');
+    setNiCategory(defaultCat);
+    setNiNewCategoryName('');
+    setNiSubCategory('');
+    setNiNature('');
+    setNiBrand('');
+    setNiHsn('');
+    setNiPackSize('LOOSE');
+    setNiPackQty('1');
+    setNiUom('KG');
+    setNiPackCapUom('KG');
+    setNiGst('0');
+    setNiMinStock('0');
+    setNiDepartment('');
+    setNiPrimaryVendor(supplier || '');
+    setNiExtraVendors([]);
+    setNiVendorCode('');
+    setNiContractRate('');
+    setNiSyncVendorCat(true);
+    setNiAutoSelectGrn(true);
+    setQuickItemOpen(true);
+  };
+
+  const handleSaveQuickNewItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = clampStr(niName.trim(), 180);
+    const rawCat = niCategory === '__NEW__' ? niNewCategoryName : niCategory;
+    const cleanCat = clampStr(rawCat.trim().toUpperCase(), 120);
+    const cleanSubCat = clampStr(niSubCategory.trim().toUpperCase(), 120);
+    const cleanUom = clampStr(niUom.trim().toUpperCase(), 40);
+    const cleanPack = clampStr((niPackSize || 'LOOSE').trim().toUpperCase(), 40);
+    const cleanCapUom = clampStr((niPackCapUom || cleanUom).trim().toUpperCase(), 40);
+    const packQty = Number(niPackQty || 1);
+    const gst = Number(niGst || 0);
+    const minStock = Math.max(0, Number(niMinStock || 0));
+    const contractRate = Number(niContractRate || 0);
+
+    if (!cleanName || !cleanCat || cleanCat === 'UNCATEGORIZED' || !cleanUom) {
+      notify('error', 'Item Name, Category, and Stock Base UOM are required.');
+      return;
+    }
+    if (!Number.isFinite(packQty) || packQty <= 0) {
+      notify('error', 'Conversion Qty must be greater than 0.');
+      return;
+    }
+    if (!Number.isFinite(gst) || gst < 0 || gst > 100) {
+      notify('error', 'GST % must be between 0 and 100.');
+      return;
+    }
+    if (
+      sortedItems.some((x) => normKey(x.name) === normKey(cleanName))
+    ) {
+      notify('error', `Item "${cleanName}" already exists in Item Master.`);
+      return;
+    }
+
+    setSavingQuickItem(true);
+    try {
+      const resolvedNature =
+        niNature ||
+        classifyItemNature(
+          { category: cleanCat, subCategory: cleanSubCat },
+          undefined,
+          data.categories
+        );
+
+      const ops: {
+        sub: 'categories' | 'items' | 'itemVendors' | 'vendorContracts';
+        docId: string;
+        data: Record<string, unknown>;
+      }[] = [];
+
+      const existingCat = data.categories.find((c) => normKey(c.name) === normKey(cleanCat));
+      if (!existingCat) {
+        const parentCat =
+          resolvedNature === 'PERISHABLE'
+            ? 'PERISHABLE'
+            : resolvedNature === 'GENERAL'
+            ? 'GENERAL / NON-KITCHEN'
+            : 'NON-PERISHABLE / PROVISIONS';
+        ops.push({
+          sub: 'categories',
+          docId: sanitizeDocId(`cat_${normKey(cleanCat)}`),
+          data: {
+            legacyId: nextLegacyId(data.categories),
+            name: cleanCat,
+            parentCategory: parentCat,
+            itemNature: resolvedNature,
+          },
+        });
+      }
+
+      const itemDocId = sanitizeDocId(`item_${normKey(cleanName)}`);
+      const itemPayload: Record<string, unknown> = {
+        legacyId: nextLegacyId(data.items),
+        name: cleanName,
+        department: clampStr(niDepartment, 120),
+        brand: clampStr(niBrand, 120),
+        hsnCode: clampStr(niHsn, 30),
+        category: cleanCat,
+        subCategory: cleanSubCat,
+        packSize: cleanPack,
+        packQty,
+        packCapacityUom: cleanCapUom,
+        uom: cleanUom,
+        unit: cleanUom,
+        gst,
+        minStock,
+        minStockUnit: cleanUom,
+        itemNature: resolvedNature,
+      };
+      ops.push({
+        sub: 'items',
+        docId: itemDocId,
+        data: itemPayload,
+      });
+
+      const assignedVendors = Array.from(
+        new Set(
+          [niPrimaryVendor, ...niExtraVendors]
+            .map((v) => v.trim())
+            .filter(Boolean)
+        )
+      );
+
+      let ivLeg = nextLegacyId(data.itemVendors);
+      const supplierUpdates: Promise<void>[] = [];
+      for (const vendorName of assignedVendors) {
+        ops.push({
+          sub: 'itemVendors',
+          docId: generateId('iv'),
+          data: {
+            legacyId: ivLeg++,
+            item: cleanName,
+            vendor: clampStr(vendorName, 160),
+            brand: clampStr(niBrand, 120),
+            variation:
+              cleanPack !== 'LOOSE'
+                ? `1 ${cleanPack} = ${formatQty(packQty)} ${cleanCapUom}`
+                : `LOOSE (${cleanUom})`,
+            vendorItemCode:
+              normKey(vendorName) === normKey(niPrimaryVendor)
+                ? clampStr(niVendorCode, 80)
+                : '',
+          },
+        });
+
+        if (niSyncVendorCat) {
+          const supDoc = data.suppliers.find((s) => normKey(s.name) === normKey(vendorName));
+          if (
+            supDoc &&
+            Array.isArray(supDoc.categories) &&
+            supDoc.categories.length > 0 &&
+            !supDoc.categories.some((c) => normKey(c) === normKey(cleanCat))
+          ) {
+            supplierUpdates.push(
+              saveSubdoc(
+                wsId,
+                'suppliers',
+                supDoc.id,
+                {
+                  name: supDoc.name,
+                  openingBalance: supDoc.openingBalance,
+                  categories: [...supDoc.categories, cleanCat].slice(0, 50),
+                },
+                true
+              )
+            );
+          }
+        }
+      }
+
+      if (niPrimaryVendor.trim() && Number.isFinite(contractRate) && contractRate > 0) {
+        ops.push({
+          sub: 'vendorContracts',
+          docId: generateId('vc'),
+          data: {
+            legacyId: nextLegacyId(data.vendorContracts),
+            vendor: clampStr(niPrimaryVendor, 160),
+            item: cleanName,
+            rate: contractRate,
+            validFrom: todayStr(),
+            validTo: '',
+            active: true,
+            notes: 'Created from GRN New Item',
+          },
+        });
+      }
+
+      await batchWriteSubdocs(wsId, ops);
+      if (supplierUpdates.length > 0) {
+        await Promise.all(supplierUpdates);
+      }
+
+      const newItemLocal: ItemDoc = {
+        id: itemDocId,
+        workspaceId: wsId,
+        name: cleanName,
+        department: clampStr(niDepartment, 120),
+        brand: clampStr(niBrand, 120),
+        hsnCode: clampStr(niHsn, 30),
+        category: cleanCat,
+        subCategory: cleanSubCat,
+        packSize: cleanPack,
+        packQty,
+        packCapacityUom: cleanCapUom,
+        uom: cleanUom,
+        unit: cleanUom,
+        gst,
+        minStock,
+        minStockUnit: cleanUom,
+        itemNature: resolvedNature,
+      };
+      setLocalCreatedItems((prev) => [
+        ...prev.filter((x) => normKey(x.name) !== normKey(cleanName)),
+        newItemLocal,
+      ]);
+
+      setQuickItemOpen(false);
+      await onReload();
+
+      if (niAutoSelectGrn) {
+        if (!supplier && niPrimaryVendor.trim()) {
+          setSupplier(niPrimaryVendor.trim());
+        }
+        setLineItem(cleanName);
+        setLineCategory(cleanCat);
+        setLineBrand(clampStr(niBrand, 120));
+        setLineHsn(clampStr(niHsn, 30));
+        const defaultUom = cleanPack !== 'LOOSE' ? cleanPack : cleanUom;
+        setLineUom(defaultUom);
+        setLinePackQty(String(packQty));
+        setLinePackCapacityUom(cleanCapUom);
+        setLineGst(String(gst));
+        if (Number.isFinite(contractRate) && contractRate > 0) {
+          setLineRate(String(contractRate));
+          const qVal = Number(lineQty || 0);
+          if (qVal > 0) setLineTaxable((qVal * contractRate).toFixed(2));
+        }
+      }
+
+      const assignParts: string[] = [];
+      if (niDepartment) assignParts.push(`Dept: ${niDepartment}`);
+      if (assignedVendors.length) assignParts.push(`Vendor: ${assignedVendors.join(', ')}`);
+      notify(
+        'success',
+        `Created "${cleanName}"${
+          assignParts.length ? ` (${assignParts.join(' · ')})` : ''
+        } — ready in your current GRN!`
+      );
+    } finally {
+      setSavingQuickItem(false);
+    }
+  };
 
   // Active contract rate lookup
   const findContractRate = (vendorName: string, itemName: string, onDate: string) => {
@@ -1400,7 +1720,18 @@ export function PurchaseView({
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
             <div className="lg:col-span-2">
-              <label className={labelCls}>Item *</label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="text-xs font-medium text-slate-600">Item *</label>
+                <button
+                  type="button"
+                  onClick={openQuickNewItemModal}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-teal-800 bg-teal-50 border border-teal-300 rounded hover:bg-teal-100 cursor-pointer"
+                  title="Create & Assign a New Item without losing your current GRN entries"
+                >
+                  <Plus className="w-3 h-3" />
+                  New Item &amp; Assign
+                </button>
+              </div>
               <select
                 className={selectCls}
                 value={lineItem}
@@ -1418,6 +1749,10 @@ export function PurchaseView({
                     </option>
                   );
                 })}
+                {lineItem &&
+                !vendorFilteredItems.some((it) => normKey(it.name) === normKey(lineItem)) ? (
+                  <option value={lineItem}>{lineItem}</option>
+                ) : null}
               </select>
             </div>
             <div>
@@ -1981,6 +2316,348 @@ export function PurchaseView({
           </table>
         </div>
       </div>
+
+      {quickItemOpen ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-gradient-to-r from-teal-50 via-white to-amber-50 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Create &amp; Assign New Item (In Current GRN)
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Your current GRN Date, Vendor, Invoice &amp; Cart lines will stay intact and this new item will be ready to add immediately.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickItemOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                aria-label="Close new item modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveQuickNewItem(e)} className="overflow-y-auto p-5 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className={labelCls}>Item Name *</label>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    className={inputCls}
+                    value={niName}
+                    onChange={(e) => setNiName(e.target.value)}
+                    placeholder="e.g. SAFFRON STRANDS 1G"
+                    maxLength={180}
+                  />
+                </div>
+
+                <div>
+                  <label className={labelCls}>Category *</label>
+                  <select
+                    className={selectCls}
+                    value={niCategory}
+                    onChange={(e) => {
+                      setNiCategory(e.target.value);
+                      setNiSubCategory('');
+                    }}
+                  >
+                    <option value="">Select Category</option>
+                    {sortedCats.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.parentCategory ? `${c.parentCategory} → ${c.name}` : c.name}
+                      </option>
+                    ))}
+                    <option value="__NEW__">+ Create New Category...</option>
+                  </select>
+                  {niCategory === '__NEW__' ? (
+                    <input
+                      type="text"
+                      className={`${inputCls} mt-1.5`}
+                      value={niNewCategoryName}
+                      onChange={(e) => setNiNewCategoryName(e.target.value)}
+                      placeholder="Enter new category name"
+                      maxLength={120}
+                    />
+                  ) : null}
+                </div>
+
+                <div>
+                  <label className={labelCls}>Sub-Category (Level 2)</label>
+                  <input
+                    type="text"
+                    list="quick-item-subcat-list"
+                    className={inputCls}
+                    value={niSubCategory}
+                    onChange={(e) => setNiSubCategory(e.target.value)}
+                    placeholder="e.g. GROCERY, SPICES"
+                    maxLength={120}
+                  />
+                  <datalist id="quick-item-subcat-list">
+                    {quickSubCategorySuggestions.map((sc) => (
+                      <option key={sc} value={sc} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className={labelCls}>Requisition / PO Classification</label>
+                  <select
+                    className={selectCls}
+                    value={niNature}
+                    onChange={(e) => setNiNature(e.target.value as '' | ItemNature)}
+                  >
+                    <option value="">
+                      Auto from Category (
+                      {itemNatureLabel(
+                        classifyItemNature(
+                          { category: quickEffectiveCategory, subCategory: niSubCategory },
+                          undefined,
+                          data.categories
+                        )
+                      )}
+                      )
+                    </option>
+                    <option value="DRY_GROCERY">Non-Perishable / Provisions</option>
+                    <option value="PERISHABLE">Perishable (Main Kitchen Requisition)</option>
+                    <option value="GENERAL">General / Non-Kitchen</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className={labelCls}>Purchase UOM</label>
+                  <select
+                    className={selectCls}
+                    value={niPackSize}
+                    onChange={(e) => setNiPackSize(e.target.value)}
+                  >
+                    {PACK_TYPES.map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={labelCls}>Conv. Qty</label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.0001"
+                    className={`${inputCls} num`}
+                    value={niPackQty}
+                    onChange={(e) => setNiPackQty(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Stock Base UOM *</label>
+                  <select
+                    className={selectCls}
+                    value={niUom}
+                    onChange={(e) => {
+                      setNiUom(e.target.value);
+                      setNiPackCapUom(e.target.value);
+                    }}
+                  >
+                    {UOM_OPTIONS.map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={labelCls}>Brand</label>
+                  <input
+                    type="text"
+                    className={inputCls}
+                    value={niBrand}
+                    onChange={(e) => setNiBrand(e.target.value)}
+                    placeholder="Optional"
+                    maxLength={120}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>HSN Code</label>
+                  <input
+                    type="text"
+                    className={`${inputCls} num`}
+                    value={niHsn}
+                    onChange={(e) => setNiHsn(e.target.value)}
+                    placeholder="e.g. 0910"
+                    maxLength={30}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className={labelCls}>GST %</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max="100"
+                      className={`${inputCls} num`}
+                      value={niGst}
+                      onChange={(e) => setNiGst(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Min Stock</label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      className={`${inputCls} num`}
+                      value={niMinStock}
+                      onChange={(e) => setNiMinStock(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="text-xs text-teal-800 bg-teal-50/70 border border-teal-100 rounded px-3 py-1.5 num">
+                Conversion: <strong>1 {niPackSize} = {niPackQty || 1} {niPackCapUom || niUom}</strong> (Stock tracked in {niUom})
+              </div>
+
+              {/* Item Assignment Section inside Create */}
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  Assign Item (Department, Vendor &amp; Rate)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className={labelCls}>Assign to Department</label>
+                    <select
+                      className={selectCls}
+                      value={niDepartment}
+                      onChange={(e) => setNiDepartment(e.target.value)}
+                    >
+                      <option value="">Any / Shared (All Departments)</option>
+                      {sortedDepts.map((d) => (
+                        <option key={d.id} value={d.name}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={labelCls}>Assign Primary Vendor</label>
+                    <select
+                      className={selectCls}
+                      value={niPrimaryVendor}
+                      onChange={(e) => setNiPrimaryVendor(e.target.value)}
+                    >
+                      <option value="">Select Vendor (Optional)</option>
+                      {sortedVendors.map((v) => (
+                        <option key={v.id} value={v.name}>
+                          {v.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {niPrimaryVendor ? (
+                    <>
+                      <div>
+                        <label className={labelCls}>Vendor Item Code (Optional)</label>
+                        <input
+                          type="text"
+                          className={inputCls}
+                          value={niVendorCode}
+                          onChange={(e) => setNiVendorCode(e.target.value)}
+                          placeholder="e.g. SKU-102"
+                          maxLength={80}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Contract Rate / UOM (₹ Optional)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          className={`${inputCls} num`}
+                          value={niContractRate}
+                          onChange={(e) => setNiContractRate(e.target.value)}
+                          placeholder="Auto-fills GRN rate"
+                        />
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+
+                {sortedVendors.length > 1 ? (
+                  <div>
+                    <label className={labelCls}>Also Assign to Additional Vendors (Optional)</label>
+                    <div className="max-h-24 overflow-y-auto bg-white border border-slate-200 rounded p-2 grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {sortedVendors
+                        .filter((v) => normKey(v.name) !== normKey(niPrimaryVendor))
+                        .map((v) => {
+                          const checked = niExtraVendors.includes(v.name);
+                          return (
+                            <label
+                              key={v.id}
+                              className="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer truncate"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setNiExtraVendors((prev) =>
+                                    e.target.checked
+                                      ? [...prev, v.name]
+                                      : prev.filter((x) => x !== v.name)
+                                  )
+                                }
+                              />
+                              <span className="truncate">{v.name}</span>
+                            </label>
+                          );
+                        })}
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-5 text-xs text-slate-700 pt-0.5">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={niSyncVendorCat}
+                      onChange={(e) => setNiSyncVendorCat(e.target.checked)}
+                    />
+                    Include this category in assigned vendor(s) filter
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={niAutoSelectGrn}
+                      onChange={(e) => setNiAutoSelectGrn(e.target.checked)}
+                    />
+                    Auto-select in current GRN line after save
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setQuickItemOpen(false)}
+                  className={btnSecondaryCls}
+                >
+                  Cancel
+                </button>
+                <button type="submit" disabled={savingQuickItem} className={btnPrimaryCls}>
+                  <Plus className="w-4 h-4" />
+                  {savingQuickItem ? 'Creating & Assigning...' : 'Create, Assign & Return to GRN'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
