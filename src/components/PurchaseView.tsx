@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, ClipboardList, Edit3, Plus, Printer, Trash2, X } from 'lucide-react';
+import { CheckCircle2, ClipboardList, Edit3, Plus, Printer, RotateCcw, Trash2, X } from 'lucide-react';
 import type {
   PurchaseOrderDoc,
   PurchaseOrderLine,
@@ -505,6 +505,10 @@ export function PurchaseView({
       notify('error', 'Select Item and enter positive quantity.');
       return;
     }
+    if (lineDirectIssue === 'YES' && !lineDirectDept) {
+      notify('error', 'Select Direct Dept / Store or switch Direct Issue to NO (Keep in Store).');
+      return;
+    }
     const it = sortedItems.find((i) => normKey(i.name) === normKey(lineItem));
     const cat = lineCategory || it?.category || 'GENERAL';
     const baseU = it?.uom || linePackCapacityUom || lineUom;
@@ -543,13 +547,17 @@ export function PurchaseView({
     setLineItem('');
     setLineBrand('');
     setLineHsn('');
+    setLineCategory('');
+    setLineUom('KG');
     setLinePackQty('1');
     setLinePackCapacityUom('KG');
     setLineQty('');
     setLineRate('');
     setLineTaxable('');
+    setLineGst('0');
     setLineExpiry('');
     setLineDirectIssue('NO');
+    setLineDirectDept('');
   };
 
   const totals = useMemo(() => {
@@ -572,9 +580,25 @@ export function PurchaseView({
 
   const resetGrnForm = () => {
     setEditingGrn(null);
+    setDt(todayStr());
+    setSupplier('');
     setCart([]);
     setInvoice('');
+    setPurchaseType('CREDIT');
+    setLineItem('');
+    setLineBrand('');
     setLineHsn('');
+    setLineCategory('');
+    setLineUom('KG');
+    setLinePackQty('1');
+    setLinePackCapacityUom('KG');
+    setLineQty('');
+    setLineRate('');
+    setLineTaxable('');
+    setLineGst('0');
+    setLineExpiry('');
+    setLineDirectIssue('NO');
+    setLineDirectDept('');
     setPayMode('CASH');
     setPayRef('');
     setPayNote('');
@@ -1287,6 +1311,25 @@ export function PurchaseView({
               Cancel Edit
             </button>
           </div>
+        ) : dt !== todayStr() || supplier || invoice || cart.length > 0 || lineItem ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-100">
+            <span className="text-xs text-slate-500">
+              Purchase Date: <strong className="text-slate-700 num">{dt}</strong>
+              {supplier ? (
+                <>
+                  {' '}· Vendor: <strong className="text-slate-700">{supplier}</strong>
+                </>
+              ) : null}
+            </span>
+            <button
+              type="button"
+              onClick={resetGrnForm}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              New / Fresh GRN (Today)
+            </button>
+          </div>
         ) : null}
 
         {/* Invoice Header */}
@@ -1543,7 +1586,13 @@ export function PurchaseView({
               <select
                 className={selectCls}
                 value={lineDirectIssue}
-                onChange={(e) => setLineDirectIssue(e.target.value as 'YES' | 'NO')}
+                onChange={(e) => {
+                  const nextVal = e.target.value as 'YES' | 'NO';
+                  setLineDirectIssue(nextVal);
+                  if (nextVal === 'NO') {
+                    setLineDirectDept('');
+                  }
+                }}
               >
                 <option value="NO">NO (Keep in Store)</option>
                 <option value="YES">YES (Issue Directly)</option>
@@ -1552,12 +1601,14 @@ export function PurchaseView({
             <div>
               <label className={labelCls}>Direct Dept / Store</label>
               <select
-                className={selectCls}
+                className={`${selectCls} ${
+                  lineDirectIssue !== 'YES' ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : ''
+                }`}
                 disabled={lineDirectIssue !== 'YES'}
-                value={lineDirectDept}
+                value={lineDirectIssue === 'YES' ? lineDirectDept : ''}
                 onChange={(e) => setLineDirectDept(e.target.value)}
               >
-                <option value="">Select Dept</option>
+                <option value="">{lineDirectIssue === 'YES' ? 'Select Dept' : ''}</option>
                 {sortedDepts.map((d) => (
                   <option key={d.id} value={d.name}>{d.name}</option>
                 ))}
