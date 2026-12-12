@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, ClipboardList, Edit3, Plus, Printer, RotateCcw, Trash2, X } from 'lucide-react';
+import { CheckCircle2, ClipboardList, Edit3, Link2, Plus, Printer, RotateCcw, Trash2, UserPlus, X } from 'lucide-react';
 import type {
   ItemDoc,
+  ItemVendorDoc,
   PurchaseOrderDoc,
   PurchaseOrderLine,
   StockRequisitionDoc,
+  SupplierDoc,
   TabKey,
   WorkspaceData,
 } from '../types/inventory';
@@ -82,11 +84,19 @@ export function PurchaseView({
   const today = todayStr();
 
   const [localCreatedItems, setLocalCreatedItems] = useState<ItemDoc[]>([]);
+  const [localCreatedVendors, setLocalCreatedVendors] = useState<SupplierDoc[]>([]);
+  const [localCreatedMappings, setLocalCreatedMappings] = useState<ItemVendorDoc[]>([]);
+  const [localRemovedMappingIds, setLocalRemovedMappingIds] = useState<string[]>([]);
 
-  const sortedVendors = useMemo(
-    () => [...data.suppliers].sort((a, b) => a.name.localeCompare(b.name)),
-    [data.suppliers]
-  );
+  const sortedVendors = useMemo(() => {
+    const byKey = new Map<string, SupplierDoc>();
+    for (const v of data.suppliers) byKey.set(normKey(v.name), v);
+    for (const v of localCreatedVendors) {
+      if (!byKey.has(normKey(v.name))) byKey.set(normKey(v.name), v);
+    }
+    return Array.from(byKey.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [data.suppliers, localCreatedVendors]);
+
   const sortedItems = useMemo(() => {
     const byKey = new Map<string, ItemDoc>();
     for (const it of data.items) byKey.set(normKey(it.name), it);
@@ -95,6 +105,20 @@ export function PurchaseView({
     }
     return Array.from(byKey.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [data.items, localCreatedItems]);
+
+  const effectiveItemVendors = useMemo(() => {
+    const removedSet = new Set(localRemovedMappingIds);
+    const byPair = new Map<string, ItemVendorDoc>();
+    for (const iv of data.itemVendors) {
+      if (removedSet.has(iv.id)) continue;
+      byPair.set(`${normKey(iv.item)}__${normKey(iv.vendor)}`, iv);
+    }
+    for (const iv of localCreatedMappings) {
+      if (removedSet.has(iv.id)) continue;
+      byPair.set(`${normKey(iv.item)}__${normKey(iv.vendor)}`, iv);
+    }
+    return Array.from(byPair.values());
+  }, [data.itemVendors, localCreatedMappings, localRemovedMappingIds]);
   const sortedCats = useMemo(
     () =>
       [...data.categories]
@@ -214,6 +238,515 @@ export function PurchaseView({
     }
     return Array.from(out).sort((a, b) => a.localeCompare(b));
   }, [sortedCats, quickEffectiveCategory]);
+
+  // ==================== IN-GRN QUICK CREATE VENDOR & MAP ITEMS ====================
+  const [quickVendorOpen, setQuickVendorOpen] = useState(false);
+  const [nvName, setNvName] = useState('');
+  const [nvPhone, setNvPhone] = useState('');
+  const [nvOpenBal, setNvOpenBal] = useState('0');
+  const [nvOpenDate, setNvOpenDate] = useState(todayStr());
+  const [nvCats, setNvCats] = useState<string[]>([]);
+  const [nvMappedItems, setNvMappedItems] = useState<string[]>([]);
+  const [nvItemSearch, setNvItemSearch] = useState('');
+  const [nvAutoSelectGrn, setNvAutoSelectGrn] = useState(true);
+  const [savingQuickVendor, setSavingQuickVendor] = useState(false);
+
+  const openQuickNewVendorModal = () => {
+    setNvName('');
+    setNvPhone('');
+    setNvOpenBal('0');
+    setNvOpenDate(todayStr());
+    setNvCats([]);
+    setNvMappedItems(lineItem ? [lineItem] : []);
+    setNvItemSearch('');
+    setNvAutoSelectGrn(true);
+    setQuickVendorOpen(true);
+  };
+
+  const nvFilteredItems = useMemo(() => {
+    const q = nvItemSearch.trim().toLowerCase();
+    return sortedItems.filter(
+      (it) =>
+        !q ||
+        it.name.toLowerCase().includes(q) ||
+        it.category.toLowerCase().includes(q) ||
+        (it.brand || '').toLowerCase().includes(q)
+    );
+  }, [sortedItems, nvItemSearch]);
+
+  const handleSaveQuickNewVendor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = clampStr(nvName, 160);
+    if (!cleanName) {
+      notify('error', 'Vendor Name is required.');
+      return;
+    }
+    if (sortedVendors.some((v) => normKey(v.name) === normKey(cleanName))) {
+      notify('error', `Vendor "${cleanName}" already exists in Vendor Master.`);
+      return;
+    }
+    const openBal = Number(nvOpenBal || 0);
+    if (!Number.isFinite(openBal)) {
+      notify('error', 'Opening balance must be a valid number.');
+      return;
+    }
+
+    setSavingQuickVendor(true);
+    try {
+      const supDocId = sanitizeDocId(`sup_${normKey(cleanName)}`);
+      const cleanCats = Array.from(new Set(nvCats.map((c) => c.trim()).filter(Boolean))).slice(0, 50);
+      const ops: {
+        sub: 'suppliers' | 'itemVendors';
+        docId: string;
+        data: Record<string, unknown>;
+      }[] = [
+        {
+          sub: 'suppliers',
+          docId: supDocId,
+          data: {
+            legacyId: nextLegacyId(data.suppliers),
+            name: cleanName,
+            phone: clampStr(nvPhone, 40),
+            openingBalance: openBal,
+            openingDate: clampStr(nvOpenDate, 20),
+            categories: cleanCats,
+          },
+        },
+      ];
+
+      let ivLeg = nextLegacyId(data.itemVendors);
+      const createdMappings: ItemVendorDoc[] = [];
+      const uniqueItems = Array.from(
+        new Set(nvMappedItems.map((n) => n.trim()).filter(Boolean))
+      );
+      for (const itemName of uniqueItems) {
+        const it = sortedItems.find((x) => normKey(x.name) === normKey(itemName));
+        const variation =
+          it && it.packSize && it.packSize !== 'LOOSE'
+            ? `1 ${it.packSize} = ${formatQty(it.packQty)} ${it.packCapacityUom || it.uom}`
+            : `LOOSE (${it?.uom || 'NOS'})`;
+        const ivId = generateId('iv');
+        const ivPayload: Record<string, unknown> = {
+          legacyId: ivLeg++,
+          item: itemName,
+          vendor: cleanName,
+          brand: clampStr(it?.brand || '', 120),
+          variation,
+          vendorItemCode: '',
+        };
+        ops.push({ sub: 'itemVendors', docId: ivId, data: ivPayload });
+        createdMappings.push({
+          id: ivId,
+          workspaceId: wsId,
+          item: itemName,
+          vendor: cleanName,
+          brand: clampStr(it?.brand || '', 120),
+          variation,
+          vendorItemCode: '',
+        });
+      }
+
+      await batchWriteSubdocs(wsId, ops);
+
+      const newVendorLocal: SupplierDoc = {
+        id: supDocId,
+        workspaceId: wsId,
+        name: cleanName,
+        phone: clampStr(nvPhone, 40),
+        openingBalance: openBal,
+        openingDate: clampStr(nvOpenDate, 20),
+        categories: cleanCats,
+      };
+      setLocalCreatedVendors((prev) => [
+        ...prev.filter((v) => normKey(v.name) !== normKey(cleanName)),
+        newVendorLocal,
+      ]);
+      if (createdMappings.length > 0) {
+        setLocalCreatedMappings((prev) => [...prev, ...createdMappings]);
+      }
+
+      setQuickVendorOpen(false);
+      await onReload();
+
+      if (nvAutoSelectGrn) {
+        setSupplier(cleanName);
+        if (lineItem) {
+          const contract = findContractRate(cleanName, lineItem, dt);
+          if (contract) {
+            setLineRate(String(contract.rate));
+            const qVal = Number(lineQty || 0);
+            if (qVal > 0) setLineTaxable((qVal * contract.rate).toFixed(2));
+          }
+        }
+      }
+      if (quickItemOpen && !niPrimaryVendor) {
+        setNiPrimaryVendor(cleanName);
+      }
+      if (quickMapOpen) {
+        if (qmMode === 'BY_VENDOR') {
+          setQmVendor(cleanName);
+          const nextChecked: Record<string, boolean> = {};
+          for (const itemName of uniqueItems) {
+            nextChecked[normKey(itemName)] = true;
+          }
+          setQmCheckedKeys(nextChecked);
+          setQmCodes({});
+          setQmRates({});
+        } else if (qmItem && uniqueItems.some((x) => normKey(x) === normKey(qmItem))) {
+          setQmCheckedKeys((prev) => ({ ...prev, [normKey(cleanName)]: true }));
+        }
+      }
+
+      notify(
+        'success',
+        `Created Vendor "${cleanName}"${
+          uniqueItems.length ? ` & mapped ${uniqueItems.length} item(s)` : ''
+        } — ready in your current GRN!`
+      );
+    } finally {
+      setSavingQuickVendor(false);
+    }
+  };
+
+  // ==================== IN-GRN QUICK ITEM <-> VENDOR MAPPING ====================
+  const [quickMapOpen, setQuickMapOpen] = useState(false);
+  const [qmMode, setQmMode] = useState<'BY_VENDOR' | 'BY_ITEM'>('BY_VENDOR');
+  const [qmVendor, setQmVendor] = useState('');
+  const [qmItem, setQmItem] = useState('');
+  const [qmSearch, setQmSearch] = useState('');
+  const [qmFilter, setQmFilter] = useState<'ALL' | 'MAPPED' | 'UNMAPPED'>('ALL');
+  const [qmCheckedKeys, setQmCheckedKeys] = useState<Record<string, boolean>>({});
+  const [qmCodes, setQmCodes] = useState<Record<string, string>>({});
+  const [qmRates, setQmRates] = useState<Record<string, string>>({});
+  const [qmItemDept, setQmItemDept] = useState('');
+  const [savingQuickMap, setSavingQuickMap] = useState(false);
+
+  const loadMapSelectionsForVendor = (vendorName: string) => {
+    const vk = normKey(vendorName);
+    const checked: Record<string, boolean> = {};
+    const codes: Record<string, string> = {};
+    const rates: Record<string, string> = {};
+    if (vk) {
+      for (const iv of effectiveItemVendors) {
+        if (normKey(iv.vendor) === vk) {
+          const ik = normKey(iv.item);
+          checked[ik] = true;
+          if (iv.vendorItemCode) codes[ik] = iv.vendorItemCode;
+        }
+      }
+      for (const vc of data.vendorContracts) {
+        if (vc.active && normKey(vc.vendor) === vk) {
+          rates[normKey(vc.item)] = String(vc.rate);
+        }
+      }
+    }
+    setQmCheckedKeys(checked);
+    setQmCodes(codes);
+    setQmRates(rates);
+  };
+
+  const loadMapSelectionsForItem = (itemName: string) => {
+    const ik = normKey(itemName);
+    const it = sortedItems.find((x) => normKey(x.name) === ik);
+    setQmItemDept(it?.department || '');
+    const checked: Record<string, boolean> = {};
+    const codes: Record<string, string> = {};
+    const rates: Record<string, string> = {};
+    if (ik) {
+      for (const iv of effectiveItemVendors) {
+        if (normKey(iv.item) === ik) {
+          const vk = normKey(iv.vendor);
+          checked[vk] = true;
+          if (iv.vendorItemCode) codes[vk] = iv.vendorItemCode;
+        }
+      }
+      for (const vc of data.vendorContracts) {
+        if (vc.active && normKey(vc.item) === ik) {
+          rates[normKey(vc.vendor)] = String(vc.rate);
+        }
+      }
+    }
+    setQmCheckedKeys(checked);
+    setQmCodes(codes);
+    setQmRates(rates);
+  };
+
+  const openQuickMappingModal = (preferredMode?: 'BY_VENDOR' | 'BY_ITEM') => {
+    const defaultVendor = supplier || sortedVendors[0]?.name || '';
+    const defaultItem = lineItem || sortedItems[0]?.name || '';
+    const mode =
+      preferredMode || (lineItem && !supplier ? 'BY_ITEM' : 'BY_VENDOR');
+    setQmMode(mode);
+    setQmVendor(defaultVendor);
+    setQmItem(defaultItem);
+    setQmSearch('');
+    setQmFilter('ALL');
+    if (mode === 'BY_VENDOR') {
+      loadMapSelectionsForVendor(defaultVendor);
+    } else {
+      loadMapSelectionsForItem(defaultItem);
+    }
+    setQuickMapOpen(true);
+  };
+
+  const handleSaveQuickMapping = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (qmMode === 'BY_VENDOR' && !qmVendor) {
+      notify('error', 'Select a Vendor first.');
+      return;
+    }
+    if (qmMode === 'BY_ITEM' && !qmItem) {
+      notify('error', 'Select an Item first.');
+      return;
+    }
+
+    setSavingQuickMap(true);
+    try {
+      const writeOps: {
+        sub: 'itemVendors' | 'vendorContracts' | 'items';
+        docId: string;
+        data: Record<string, unknown>;
+      }[] = [];
+      const deleteIds: string[] = [];
+      const newLocalMappings: ItemVendorDoc[] = [];
+      let ivLeg = nextLegacyId(data.itemVendors);
+      let vcLeg = nextLegacyId(data.vendorContracts);
+      let addedCount = 0;
+      let removedCount = 0;
+      let contractCount = 0;
+
+      if (qmMode === 'BY_VENDOR') {
+        const targetVendor = sortedVendors.find((v) => normKey(v.name) === normKey(qmVendor));
+        const vendorName = targetVendor?.name || qmVendor;
+        const vk = normKey(vendorName);
+        const existingByItem = new Map<string, ItemVendorDoc>();
+        for (const iv of effectiveItemVendors) {
+          if (normKey(iv.vendor) === vk) existingByItem.set(normKey(iv.item), iv);
+        }
+
+        for (const it of sortedItems) {
+          const ik = normKey(it.name);
+          const wantMapped = Boolean(qmCheckedKeys[ik]);
+          const existingIv = existingByItem.get(ik);
+          const codeVal = clampStr(qmCodes[ik] || '', 80);
+          const rateVal = Number(qmRates[ik] || 0);
+
+          if (wantMapped && !existingIv) {
+            const ivId = generateId('iv');
+            const variation =
+              it.packSize && it.packSize !== 'LOOSE'
+                ? `1 ${it.packSize} = ${formatQty(it.packQty)} ${it.packCapacityUom || it.uom}`
+                : `LOOSE (${it.uom})`;
+            writeOps.push({
+              sub: 'itemVendors',
+              docId: ivId,
+              data: {
+                legacyId: ivLeg++,
+                item: it.name,
+                vendor: clampStr(vendorName, 160),
+                brand: clampStr(it.brand || '', 120),
+                variation,
+                vendorItemCode: codeVal,
+              },
+            });
+            newLocalMappings.push({
+              id: ivId,
+              workspaceId: wsId,
+              item: it.name,
+              vendor: vendorName,
+              brand: it.brand || '',
+              variation,
+              vendorItemCode: codeVal,
+            });
+            addedCount++;
+          } else if (wantMapped && existingIv && codeVal !== (existingIv.vendorItemCode || '')) {
+            writeOps.push({
+              sub: 'itemVendors',
+              docId: existingIv.id,
+              data: {
+                item: existingIv.item,
+                vendor: existingIv.vendor,
+                vendorItemCode: codeVal,
+              },
+            });
+          } else if (!wantMapped && existingIv) {
+            deleteIds.push(existingIv.id);
+            removedCount++;
+          }
+
+          if (wantMapped && Number.isFinite(rateVal) && rateVal > 0) {
+            const existingContract = data.vendorContracts.find(
+              (vc) => vc.active && normKey(vc.vendor) === vk && normKey(vc.item) === ik
+            );
+            if (!existingContract || Math.abs(existingContract.rate - rateVal) > 1e-4) {
+              writeOps.push({
+                sub: 'vendorContracts',
+                docId: existingContract ? existingContract.id : generateId('vc'),
+                data: existingContract
+                  ? {
+                      vendor: existingContract.vendor,
+                      item: existingContract.item,
+                      rate: rateVal,
+                      active: true,
+                    }
+                  : {
+                      legacyId: vcLeg++,
+                      vendor: clampStr(vendorName, 160),
+                      item: it.name,
+                      rate: rateVal,
+                      validFrom: todayStr(),
+                      validTo: '',
+                      active: true,
+                      notes: 'Mapped from GRN',
+                    },
+              });
+              contractCount++;
+            }
+          }
+        }
+      } else {
+        const targetItem = sortedItems.find((x) => normKey(x.name) === normKey(qmItem));
+        const itemName = targetItem?.name || qmItem;
+        const ik = normKey(itemName);
+        const existingByVendor = new Map<string, ItemVendorDoc>();
+        for (const iv of effectiveItemVendors) {
+          if (normKey(iv.item) === ik) existingByVendor.set(normKey(iv.vendor), iv);
+        }
+
+        if (targetItem && clampStr(qmItemDept, 120) !== (targetItem.department || '')) {
+          writeOps.push({
+            sub: 'items',
+            docId: targetItem.id,
+            data: { department: clampStr(qmItemDept, 120) },
+          });
+        }
+
+        for (const v of sortedVendors) {
+          const vk = normKey(v.name);
+          const wantMapped = Boolean(qmCheckedKeys[vk]);
+          const existingIv = existingByVendor.get(vk);
+          const codeVal = clampStr(qmCodes[vk] || '', 80);
+          const rateVal = Number(qmRates[vk] || 0);
+
+          if (wantMapped && !existingIv) {
+            const ivId = generateId('iv');
+            const variation =
+              targetItem && targetItem.packSize && targetItem.packSize !== 'LOOSE'
+                ? `1 ${targetItem.packSize} = ${formatQty(targetItem.packQty)} ${targetItem.packCapacityUom || targetItem.uom}`
+                : `LOOSE (${targetItem?.uom || 'NOS'})`;
+            writeOps.push({
+              sub: 'itemVendors',
+              docId: ivId,
+              data: {
+                legacyId: ivLeg++,
+                item: itemName,
+                vendor: clampStr(v.name, 160),
+                brand: clampStr(targetItem?.brand || '', 120),
+                variation,
+                vendorItemCode: codeVal,
+              },
+            });
+            newLocalMappings.push({
+              id: ivId,
+              workspaceId: wsId,
+              item: itemName,
+              vendor: v.name,
+              brand: targetItem?.brand || '',
+              variation,
+              vendorItemCode: codeVal,
+            });
+            addedCount++;
+          } else if (wantMapped && existingIv && codeVal !== (existingIv.vendorItemCode || '')) {
+            writeOps.push({
+              sub: 'itemVendors',
+              docId: existingIv.id,
+              data: {
+                item: existingIv.item,
+                vendor: existingIv.vendor,
+                vendorItemCode: codeVal,
+              },
+            });
+          } else if (!wantMapped && existingIv) {
+            deleteIds.push(existingIv.id);
+            removedCount++;
+          }
+
+          if (wantMapped && Number.isFinite(rateVal) && rateVal > 0) {
+            const existingContract = data.vendorContracts.find(
+              (vc) => vc.active && normKey(vc.vendor) === vk && normKey(vc.item) === ik
+            );
+            if (!existingContract || Math.abs(existingContract.rate - rateVal) > 1e-4) {
+              writeOps.push({
+                sub: 'vendorContracts',
+                docId: existingContract ? existingContract.id : generateId('vc'),
+                data: existingContract
+                  ? {
+                      vendor: existingContract.vendor,
+                      item: existingContract.item,
+                      rate: rateVal,
+                      active: true,
+                    }
+                  : {
+                      legacyId: vcLeg++,
+                      vendor: clampStr(v.name, 160),
+                      item: itemName,
+                      rate: rateVal,
+                      validFrom: todayStr(),
+                      validTo: '',
+                      active: true,
+                      notes: 'Mapped from GRN',
+                    },
+              });
+              contractCount++;
+            }
+          }
+        }
+      }
+
+      if (writeOps.length === 0 && deleteIds.length === 0) {
+        notify('info', 'No mapping changes to save.');
+        setQuickMapOpen(false);
+        return;
+      }
+
+      if (writeOps.length > 0) {
+        await batchWriteSubdocs(wsId, writeOps);
+      }
+      if (deleteIds.length > 0) {
+        await Promise.all(deleteIds.map((id) => removeSubdoc(wsId, 'itemVendors', id)));
+        setLocalRemovedMappingIds((prev) => Array.from(new Set([...prev, ...deleteIds])));
+      }
+      if (newLocalMappings.length > 0) {
+        setLocalCreatedMappings((prev) => [...prev, ...newLocalMappings]);
+      }
+
+      setQuickMapOpen(false);
+      await onReload();
+
+      if (supplier && lineItem) {
+        const activeRateInput =
+          qmMode === 'BY_VENDOR' && normKey(qmVendor) === normKey(supplier)
+            ? Number(qmRates[normKey(lineItem)] || 0)
+            : qmMode === 'BY_ITEM' && normKey(qmItem) === normKey(lineItem)
+            ? Number(qmRates[normKey(supplier)] || 0)
+            : 0;
+        if (activeRateInput > 0) {
+          setLineRate(String(activeRateInput));
+          const qVal = Number(lineQty || 0);
+          if (qVal > 0) setLineTaxable((qVal * activeRateInput).toFixed(2));
+        }
+      }
+
+      notify(
+        'success',
+        `Saved mapping (${addedCount} added, ${removedCount} removed${
+          contractCount ? `, ${contractCount} contract rate(s) updated` : ''
+        }) — GRN draft kept intact!`
+      );
+    } finally {
+      setSavingQuickMap(false);
+    }
+  };
 
   const openQuickNewItemModal = () => {
     const sup = sortedVendors.find((v) => normKey(v.name) === normKey(supplier));
@@ -345,28 +878,41 @@ export function PurchaseView({
 
       let ivLeg = nextLegacyId(data.itemVendors);
       const supplierUpdates: Promise<void>[] = [];
+      const createdItemMappings: ItemVendorDoc[] = [];
       for (const vendorName of assignedVendors) {
+        const ivId = generateId('iv');
+        const variation =
+          cleanPack !== 'LOOSE'
+            ? `1 ${cleanPack} = ${formatQty(packQty)} ${cleanCapUom}`
+            : `LOOSE (${cleanUom})`;
+        const vendorCode =
+          normKey(vendorName) === normKey(niPrimaryVendor)
+            ? clampStr(niVendorCode, 80)
+            : '';
         ops.push({
           sub: 'itemVendors',
-          docId: generateId('iv'),
+          docId: ivId,
           data: {
             legacyId: ivLeg++,
             item: cleanName,
             vendor: clampStr(vendorName, 160),
             brand: clampStr(niBrand, 120),
-            variation:
-              cleanPack !== 'LOOSE'
-                ? `1 ${cleanPack} = ${formatQty(packQty)} ${cleanCapUom}`
-                : `LOOSE (${cleanUom})`,
-            vendorItemCode:
-              normKey(vendorName) === normKey(niPrimaryVendor)
-                ? clampStr(niVendorCode, 80)
-                : '',
+            variation,
+            vendorItemCode: vendorCode,
           },
+        });
+        createdItemMappings.push({
+          id: ivId,
+          workspaceId: wsId,
+          item: cleanName,
+          vendor: clampStr(vendorName, 160),
+          brand: clampStr(niBrand, 120),
+          variation,
+          vendorItemCode: vendorCode,
         });
 
         if (niSyncVendorCat) {
-          const supDoc = data.suppliers.find((s) => normKey(s.name) === normKey(vendorName));
+          const supDoc = sortedVendors.find((s) => normKey(s.name) === normKey(vendorName));
           if (
             supDoc &&
             Array.isArray(supDoc.categories) &&
@@ -410,6 +956,9 @@ export function PurchaseView({
       await batchWriteSubdocs(wsId, ops);
       if (supplierUpdates.length > 0) {
         await Promise.all(supplierUpdates);
+      }
+      if (createdItemMappings.length > 0) {
+        setLocalCreatedMappings((prev) => [...prev, ...createdItemMappings]);
       }
 
       const newItemLocal: ItemDoc = {
@@ -488,14 +1037,35 @@ export function PurchaseView({
     return c || null;
   };
 
-  // Vendor supplied categories filter
+  // Vendor mapped items & supplied categories filter
+  const selectedSupplierMappedSet = useMemo(() => {
+    const set = new Set<string>();
+    if (!supplier) return set;
+    const vk = normKey(supplier);
+    for (const iv of effectiveItemVendors) {
+      if (normKey(iv.vendor) === vk) set.add(normKey(iv.item));
+    }
+    return set;
+  }, [effectiveItemVendors, supplier]);
+
   const vendorFilteredItems = useMemo(() => {
     const sup = sortedVendors.find((v) => normKey(v.name) === normKey(supplier));
     const cats = (sup?.categories || []).map((c) => normKey(c));
-    if (!cats.length) return sortedItems;
-    const filtered = sortedItems.filter((i) => cats.includes(normKey(i.category)));
-    return filtered.length ? filtered : sortedItems;
-  }, [sortedVendors, sortedItems, supplier]);
+    let baseList = sortedItems;
+    if (cats.length > 0) {
+      const filtered = sortedItems.filter(
+        (i) => cats.includes(normKey(i.category)) || selectedSupplierMappedSet.has(normKey(i.name))
+      );
+      if (filtered.length > 0) baseList = filtered;
+    }
+    if (selectedSupplierMappedSet.size === 0) return baseList;
+    return [...baseList].sort((a, b) => {
+      const aMapped = selectedSupplierMappedSet.has(normKey(a.name)) ? 0 : 1;
+      const bMapped = selectedSupplierMappedSet.has(normKey(b.name)) ? 0 : 1;
+      if (aMapped !== bMapped) return aMapped - bMapped;
+      return a.name.localeCompare(b.name);
+    });
+  }, [sortedVendors, sortedItems, supplier, selectedSupplierMappedSet]);
 
   // ==================== REQUISITION -> PO ENFORCEMENT & QUEUE ====================
   const activeMainKitchenPerishableSet = useMemo(() => {
@@ -1659,8 +2229,45 @@ export function PurchaseView({
             <input type="date" className={inputCls} value={dt} onChange={(e) => setDt(e.target.value)} />
           </div>
           <div>
-            <label className={labelCls}>Vendor *</label>
-            <select className={selectCls} value={supplier} onChange={(e) => setSupplier(e.target.value)}>
+            <div className="flex items-center justify-between gap-1.5 mb-1">
+              <label className="text-xs font-medium text-slate-600">Vendor *</label>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => openQuickMappingModal('BY_VENDOR')}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded hover:bg-indigo-100 cursor-pointer"
+                  title="Map / Assign existing items to Vendor without losing GRN entries"
+                >
+                  <Link2 className="w-3 h-3" />
+                  Map Items
+                </button>
+                <button
+                  type="button"
+                  onClick={openQuickNewVendorModal}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-semibold text-teal-800 bg-teal-50 border border-teal-300 rounded hover:bg-teal-100 cursor-pointer"
+                  title="Create New Vendor & Map Items without losing GRN entries"
+                >
+                  <UserPlus className="w-3 h-3" />
+                  New Vendor
+                </button>
+              </div>
+            </div>
+            <select
+              className={selectCls}
+              value={supplier}
+              onChange={(e) => {
+                const nextSup = e.target.value;
+                setSupplier(nextSup);
+                if (nextSup && lineItem) {
+                  const contract = findContractRate(nextSup, lineItem, dt);
+                  if (contract) {
+                    setLineRate(String(contract.rate));
+                    const qVal = Number(lineQty || 0);
+                    if (qVal > 0) setLineTaxable((qVal * contract.rate).toFixed(2));
+                  }
+                }
+              }}
+            >
               <option value="">Select Vendor</option>
               {sortedVendors.map((v) => (
                 <option key={v.id} value={v.name}>{v.name}</option>
@@ -1722,15 +2329,26 @@ export function PurchaseView({
             <div className="lg:col-span-2">
               <div className="flex items-center justify-between gap-2 mb-1">
                 <label className="text-xs font-medium text-slate-600">Item *</label>
-                <button
-                  type="button"
-                  onClick={openQuickNewItemModal}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-teal-800 bg-teal-50 border border-teal-300 rounded hover:bg-teal-100 cursor-pointer"
-                  title="Create & Assign a New Item without losing your current GRN entries"
-                >
-                  <Plus className="w-3 h-3" />
-                  New Item &amp; Assign
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => openQuickMappingModal(lineItem ? 'BY_ITEM' : 'BY_VENDOR')}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded hover:bg-indigo-100 cursor-pointer"
+                    title="Map this Item to Vendors & Rates without losing current GRN entries"
+                  >
+                    <Link2 className="w-3 h-3" />
+                    Map Vendor
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openQuickNewItemModal}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-teal-800 bg-teal-50 border border-teal-300 rounded hover:bg-teal-100 cursor-pointer"
+                    title="Create & Assign a New Item without losing your current GRN entries"
+                  >
+                    <Plus className="w-3 h-3" />
+                    New Item &amp; Assign
+                  </button>
+                </div>
               </div>
               <select
                 className={selectCls}
@@ -1743,9 +2361,10 @@ export function PurchaseView({
                     it.packSize && it.packSize !== 'LOOSE'
                       ? `1 ${it.packSize} = ${formatQty(it.packQty)} ${it.packCapacityUom || it.uom}`
                       : `LOOSE (${it.uom})`;
+                  const isMapped = selectedSupplierMappedSet.has(normKey(it.name));
                   return (
                     <option key={it.id} value={it.name}>
-                      {it.name} ({it.category}) · {packDesc}
+                      {isMapped ? '★ ' : ''}{it.name} ({it.category}) · {packDesc}
                     </option>
                   );
                 })}
@@ -2546,7 +3165,16 @@ export function PurchaseView({
                     </select>
                   </div>
                   <div>
-                    <label className={labelCls}>Assign Primary Vendor</label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="text-xs font-medium text-slate-600">Assign Primary Vendor</label>
+                      <button
+                        type="button"
+                        onClick={openQuickNewVendorModal}
+                        className="text-[11px] font-semibold text-teal-800 hover:underline cursor-pointer"
+                      >
+                        + New Vendor
+                      </button>
+                    </div>
                     <select
                       className={selectCls}
                       value={niPrimaryVendor}
@@ -2652,6 +3280,555 @@ export function PurchaseView({
                 <button type="submit" disabled={savingQuickItem} className={btnPrimaryCls}>
                   <Plus className="w-4 h-4" />
                   {savingQuickItem ? 'Creating & Assigning...' : 'Create, Assign & Return to GRN'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {quickVendorOpen ? (
+        <div className="fixed inset-0 z-[60] bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-gradient-to-r from-teal-50 via-white to-indigo-50 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Create New Vendor &amp; Map Items (In Current GRN)
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Create a new Vendor and optionally map existing items right away. Your current GRN entries stay untouched.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickVendorOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                aria-label="Close new vendor modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveQuickNewVendor(e)} className="overflow-y-auto p-5 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className={labelCls}>Vendor Name *</label>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    className={inputCls}
+                    value={nvName}
+                    onChange={(e) => setNvName(e.target.value)}
+                    placeholder="e.g. SRI BALAJI TRADERS"
+                    maxLength={160}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Phone / WhatsApp (Optional)</label>
+                  <input
+                    type="text"
+                    className={inputCls}
+                    value={nvPhone}
+                    onChange={(e) => setNvPhone(e.target.value)}
+                    placeholder="e.g. 9876543210"
+                    maxLength={40}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Opening Balance (₹)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    className={`${inputCls} num`}
+                    value={nvOpenBal}
+                    onChange={(e) => setNvOpenBal(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Opening Date</label>
+                  <input
+                    type="date"
+                    className={inputCls}
+                    value={nvOpenDate}
+                    onChange={(e) => setNvOpenDate(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {sortedCats.length > 0 ? (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-medium text-slate-600">
+                      Supplied Categories Filter (Optional — leave unchecked for All Items)
+                    </label>
+                    {nvCats.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setNvCats([])}
+                        className="text-[11px] text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        Clear ({nvCats.length})
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="max-h-28 overflow-y-auto bg-slate-50 border border-slate-200 rounded p-2 grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                    {sortedCats.map((c) => {
+                      const checked = nvCats.includes(c.name);
+                      return (
+                        <label
+                          key={c.id}
+                          className="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer truncate"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setNvCats((prev) =>
+                                e.target.checked
+                                  ? [...prev, c.name]
+                                  : prev.filter((x) => x !== c.name)
+                              )
+                            }
+                          />
+                          <span className="truncate">{c.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                    Map Items to This Vendor ({nvMappedItems.length} selected)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setNvMappedItems((prev) =>
+                          Array.from(new Set([...prev, ...nvFilteredItems.map((i) => i.name)]))
+                        )
+                      }
+                      className="text-[11px] font-medium text-teal-700 hover:underline cursor-pointer"
+                    >
+                      Select Visible
+                    </button>
+                    {nvMappedItems.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setNvMappedItems([])}
+                        className="text-[11px] font-medium text-slate-500 hover:underline cursor-pointer"
+                      >
+                        Clear All
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <input
+                  type="text"
+                  className={inputCls}
+                  value={nvItemSearch}
+                  onChange={(e) => setNvItemSearch(e.target.value)}
+                  placeholder="Search items by name, category, or brand..."
+                />
+
+                <div className="max-h-44 overflow-y-auto bg-white border border-slate-200 rounded divide-y divide-slate-100">
+                  {nvFilteredItems.length === 0 ? (
+                    <div className="p-3 text-xs text-slate-400 text-center">
+                      No matching items found. You can also create a new item using "+ New Item &amp; Assign".
+                    </div>
+                  ) : (
+                    nvFilteredItems.slice(0, 150).map((it) => {
+                      const checked = nvMappedItems.some((x) => normKey(x) === normKey(it.name));
+                      return (
+                        <label
+                          key={it.id}
+                          className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-slate-50 cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) =>
+                                setNvMappedItems((prev) =>
+                                  e.target.checked
+                                    ? [...prev.filter((x) => normKey(x) !== normKey(it.name)), it.name]
+                                    : prev.filter((x) => normKey(x) !== normKey(it.name))
+                                )
+                              }
+                            />
+                            <span className="font-medium text-slate-800 truncate">{it.name}</span>
+                          </span>
+                          <span className="text-[11px] text-slate-500 shrink-0">
+                            {it.category} · {it.uom}
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={nvAutoSelectGrn}
+                    onChange={(e) => setNvAutoSelectGrn(e.target.checked)}
+                  />
+                  Auto-select this vendor in current GRN after save
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setQuickVendorOpen(false)}
+                  className={btnSecondaryCls}
+                >
+                  Cancel
+                </button>
+                <button type="submit" disabled={savingQuickVendor} className={btnPrimaryCls}>
+                  <UserPlus className="w-4 h-4" />
+                  {savingQuickVendor ? 'Creating Vendor...' : 'Create Vendor & Return to GRN'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {quickMapOpen ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-gradient-to-r from-indigo-50 via-white to-teal-50 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Item ↔ Vendor Mapping &amp; Contract Rates (In Current GRN)
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Link items with vendors, set vendor item codes or contract rates, and return directly to your active GRN.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickMapOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                aria-label="Close mapping modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveQuickMapping(e)} className="overflow-y-auto p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQmMode('BY_VENDOR');
+                      loadMapSelectionsForVendor(qmVendor);
+                    }}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded cursor-pointer ${
+                      qmMode === 'BY_VENDOR'
+                        ? 'bg-white text-indigo-800 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    1. Map Items to Vendor
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQmMode('BY_ITEM');
+                      loadMapSelectionsForItem(qmItem);
+                    }}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded cursor-pointer ${
+                      qmMode === 'BY_ITEM'
+                        ? 'bg-white text-indigo-800 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    2. Map Vendors to Item
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={openQuickNewVendorModal}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded hover:bg-teal-100 cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    New Vendor
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickMapOpen(false);
+                      openQuickNewItemModal();
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded hover:bg-teal-100 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    New Item
+                  </button>
+                </div>
+              </div>
+
+              {qmMode === 'BY_VENDOR' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className={labelCls}>Target Vendor *</label>
+                    <select
+                      className={selectCls}
+                      value={qmVendor}
+                      onChange={(e) => {
+                        setQmVendor(e.target.value);
+                        loadMapSelectionsForVendor(e.target.value);
+                      }}
+                    >
+                      <option value="">Select Vendor</option>
+                      {sortedVendors.map((v) => (
+                        <option key={v.id} value={v.name}>{v.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={labelCls}>Search &amp; Filter Items</label>
+                    <input
+                      type="text"
+                      className={inputCls}
+                      value={qmSearch}
+                      onChange={(e) => setQmSearch(e.target.value)}
+                      placeholder="Filter by item name or category..."
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className={labelCls}>Target Item *</label>
+                    <select
+                      className={selectCls}
+                      value={qmItem}
+                      onChange={(e) => {
+                        setQmItem(e.target.value);
+                        loadMapSelectionsForItem(e.target.value);
+                      }}
+                    >
+                      <option value="">Select Item</option>
+                      {sortedItems.map((it) => (
+                        <option key={it.id} value={it.name}>
+                          {it.name} ({it.category})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={labelCls}>Item Assigned Dept</label>
+                    <select
+                      className={selectCls}
+                      value={qmItemDept}
+                      onChange={(e) => setQmItemDept(e.target.value)}
+                    >
+                      <option value="">Any / Shared</option>
+                      {sortedDepts.map((d) => (
+                        <option key={d.id} value={d.name}>{d.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={labelCls}>Search Vendors</label>
+                    <input
+                      type="text"
+                      className={inputCls}
+                      value={qmSearch}
+                      onChange={(e) => setQmSearch(e.target.value)}
+                      placeholder="Filter by vendor name..."
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-1.5">
+                  {(['ALL', 'MAPPED', 'UNMAPPED'] as const).map((flt) => (
+                    <button
+                      key={flt}
+                      type="button"
+                      onClick={() => setQmFilter(flt)}
+                      className={`px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer ${
+                        qmFilter === flt
+                          ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {flt === 'ALL'
+                        ? `All (${qmMode === 'BY_VENDOR' ? sortedItems.length : sortedVendors.length})`
+                        : flt === 'MAPPED'
+                        ? `Mapped (${Object.values(qmCheckedKeys).filter(Boolean).length})`
+                        : 'Unmapped'}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  Tip: Enter optional SKU Code or Contract Rate (₹) on checked rows.
+                </span>
+              </div>
+
+              <div className="border border-slate-200 rounded-lg overflow-hidden max-h-72 overflow-y-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+                    <tr>
+                      <th className="px-3 py-2 w-10">Map</th>
+                      <th className="px-3 py-2">{qmMode === 'BY_VENDOR' ? 'Item' : 'Vendor'}</th>
+                      <th className="px-3 py-2">{qmMode === 'BY_VENDOR' ? 'Category / Pack' : 'Phone'}</th>
+                      <th className="px-3 py-2 w-32">Vendor SKU Code</th>
+                      <th className="px-3 py-2 w-32 text-right">Contract Rate (₹)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {qmMode === 'BY_VENDOR'
+                      ? sortedItems
+                          .filter((it) => {
+                            const q = qmSearch.trim().toLowerCase();
+                            const matchQ =
+                              !q ||
+                              it.name.toLowerCase().includes(q) ||
+                              it.category.toLowerCase().includes(q);
+                            if (!matchQ) return false;
+                            const isMapped = Boolean(qmCheckedKeys[normKey(it.name)]);
+                            if (qmFilter === 'MAPPED') return isMapped;
+                            if (qmFilter === 'UNMAPPED') return !isMapped;
+                            return true;
+                          })
+                          .slice(0, 200)
+                          .map((it) => {
+                            const key = normKey(it.name);
+                            const isMapped = Boolean(qmCheckedKeys[key]);
+                            return (
+                              <tr key={it.id} className={isMapped ? 'bg-indigo-50/30' : 'hover:bg-slate-50'}>
+                                <td className="px-3 py-1.5">
+                                  <input
+                                    type="checkbox"
+                                    checked={isMapped}
+                                    onChange={(e) =>
+                                      setQmCheckedKeys((prev) => ({ ...prev, [key]: e.target.checked }))
+                                    }
+                                  />
+                                </td>
+                                <td className="px-3 py-1.5 font-medium text-slate-900">{it.name}</td>
+                                <td className="px-3 py-1.5 text-slate-500">
+                                  {it.category} · {it.packSize !== 'LOOSE' ? `${it.packSize} (${formatQty(it.packQty)} ${it.packCapacityUom || it.uom})` : it.uom}
+                                </td>
+                                <td className="px-3 py-1.5">
+                                  <input
+                                    type="text"
+                                    disabled={!isMapped}
+                                    className="w-full px-2 py-1 text-xs border border-slate-200 rounded disabled:bg-slate-50"
+                                    value={qmCodes[key] || ''}
+                                    onChange={(e) =>
+                                      setQmCodes((prev) => ({ ...prev, [key]: e.target.value }))
+                                    }
+                                    placeholder="Optional"
+                                    maxLength={80}
+                                  />
+                                </td>
+                                <td className="px-3 py-1.5 text-right">
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    disabled={!isMapped}
+                                    className="w-full px-2 py-1 text-xs text-right border border-slate-200 rounded num disabled:bg-slate-50"
+                                    value={qmRates[key] || ''}
+                                    onChange={(e) =>
+                                      setQmRates((prev) => ({ ...prev, [key]: e.target.value }))
+                                    }
+                                    placeholder="0.00"
+                                  />
+                                </td>
+                              </tr>
+                            );
+                          })
+                      : sortedVendors
+                          .filter((v) => {
+                            const q = qmSearch.trim().toLowerCase();
+                            const matchQ =
+                              !q ||
+                              v.name.toLowerCase().includes(q) ||
+                              (v.phone || '').toLowerCase().includes(q);
+                            if (!matchQ) return false;
+                            const isMapped = Boolean(qmCheckedKeys[normKey(v.name)]);
+                            if (qmFilter === 'MAPPED') return isMapped;
+                            if (qmFilter === 'UNMAPPED') return !isMapped;
+                            return true;
+                          })
+                          .slice(0, 200)
+                          .map((v) => {
+                            const key = normKey(v.name);
+                            const isMapped = Boolean(qmCheckedKeys[key]);
+                            return (
+                              <tr key={v.id} className={isMapped ? 'bg-indigo-50/30' : 'hover:bg-slate-50'}>
+                                <td className="px-3 py-1.5">
+                                  <input
+                                    type="checkbox"
+                                    checked={isMapped}
+                                    onChange={(e) =>
+                                      setQmCheckedKeys((prev) => ({ ...prev, [key]: e.target.checked }))
+                                    }
+                                  />
+                                </td>
+                                <td className="px-3 py-1.5 font-medium text-slate-900">{v.name}</td>
+                                <td className="px-3 py-1.5 text-slate-500">{v.phone || '-'}</td>
+                                <td className="px-3 py-1.5">
+                                  <input
+                                    type="text"
+                                    disabled={!isMapped}
+                                    className="w-full px-2 py-1 text-xs border border-slate-200 rounded disabled:bg-slate-50"
+                                    value={qmCodes[key] || ''}
+                                    onChange={(e) =>
+                                      setQmCodes((prev) => ({ ...prev, [key]: e.target.value }))
+                                    }
+                                    placeholder="Optional"
+                                    maxLength={80}
+                                  />
+                                </td>
+                                <td className="px-3 py-1.5 text-right">
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    disabled={!isMapped}
+                                    className="w-full px-2 py-1 text-xs text-right border border-slate-200 rounded num disabled:bg-slate-50"
+                                    value={qmRates[key] || ''}
+                                    onChange={(e) =>
+                                      setQmRates((prev) => ({ ...prev, [key]: e.target.value }))
+                                    }
+                                    placeholder="0.00"
+                                  />
+                                </td>
+                              </tr>
+                            );
+                          })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setQuickMapOpen(false)}
+                  className={btnSecondaryCls}
+                >
+                  Cancel
+                </button>
+                <button type="submit" disabled={savingQuickMap} className={btnPrimaryCls}>
+                  <Link2 className="w-4 h-4" />
+                  {savingQuickMap ? 'Saving Mappings...' : 'Save Mapping & Return to GRN'}
                 </button>
               </div>
             </form>
