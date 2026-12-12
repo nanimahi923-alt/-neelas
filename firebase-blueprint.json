@@ -209,6 +209,8 @@
         "roundOff": { "type": "number" },
         "total": { "type": "number" },
         "payMode": { "type": "string", "maxLength": 40 },
+        "payDate": { "type": "string", "maxLength": 25 },
+        "payTime": { "type": "string", "maxLength": 20 },
         "payRef": { "type": "string", "maxLength": 120 },
         "payNote": { "type": "string", "maxLength": 240 },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -333,6 +335,8 @@
         "dt": { "type": "string", "maxLength": 25 },
         "vendor": { "type": "string", "minLength": 1, "maxLength": 160 },
         "type": { "type": "string", "maxLength": 40 },
+        "payMode": { "type": "string", "maxLength": 40 },
+        "payTime": { "type": "string", "maxLength": 20 },
         "reference": { "type": "string", "maxLength": 120 },
         "amount": { "type": "number" },
         "note": { "type": "string", "maxLength": 300 },

@@ -22,6 +22,7 @@ import {
   nextSequenceNo,
   normKey,
   nowDateTimeStr,
+  nowTimeHm,
   packToBaseQty,
   sanitizeDocId,
   todayStr,
@@ -152,6 +153,8 @@ export function PurchaseView({
   const [invoice, setInvoice] = useState('');
   const [purchaseType, setPurchaseType] = useState<'CREDIT' | 'CASH'>('CREDIT');
   const [payMode, setPayMode] = useState('CASH');
+  const [payDate, setPayDate] = useState(today);
+  const [payTime, setPayTime] = useState(() => nowTimeHm());
   const [payRef, setPayRef] = useState('');
   const [payNote, setPayNote] = useState('');
 
@@ -1490,6 +1493,8 @@ export function PurchaseView({
     setLineDirectIssue('NO');
     setLineDirectDept('');
     setPayMode('CASH');
+    setPayDate(todayStr());
+    setPayTime(nowTimeHm());
     setPayRef('');
     setPayNote('');
     setDiscountType('AMOUNT');
@@ -1526,6 +1531,8 @@ export function PurchaseView({
     setPurchaseType(g.purchaseType);
     if (g.charge) {
       setPayMode(g.charge.payMode || 'CASH');
+      setPayDate(g.charge.payDate || g.dt || todayStr());
+      setPayTime(g.charge.payTime || nowTimeHm());
       setPayRef(g.charge.payRef || '');
       setPayNote(g.charge.payNote || '');
       setDiscountType(g.charge.discountType === 'PERCENT' ? 'PERCENT' : 'AMOUNT');
@@ -1536,6 +1543,8 @@ export function PurchaseView({
       setRoundOff(String(g.charge.roundOff ?? 0));
     } else {
       setPayMode('CASH');
+      setPayDate(g.dt || todayStr());
+      setPayTime(nowTimeHm());
       setPayRef('');
       setPayNote('');
       setDiscountType('AMOUNT');
@@ -1773,6 +1782,8 @@ export function PurchaseView({
           roundOff: totals.rOff,
           total: totals.grand,
           payMode: purchaseType === 'CASH' ? payMode : '',
+          payDate: purchaseType === 'CASH' ? clampStr(payDate || dt || todayStr(), 25) : '',
+          payTime: purchaseType === 'CASH' ? clampStr(payTime || nowTimeHm(), 20) : '',
           payRef: purchaseType === 'CASH' ? clampStr(payRef, 120) : '',
           payNote: purchaseType === 'CASH' ? clampStr(payNote, 240) : '',
         },
@@ -2290,7 +2301,14 @@ export function PurchaseView({
             <select
               className={selectCls}
               value={purchaseType}
-              onChange={(e) => setPurchaseType(e.target.value as 'CREDIT' | 'CASH')}
+              onChange={(e) => {
+                const nextType = e.target.value as 'CREDIT' | 'CASH';
+                setPurchaseType(nextType);
+                if (nextType === 'CASH') {
+                  if (!payDate) setPayDate(dt || todayStr());
+                  if (!payTime) setPayTime(nowTimeHm());
+                }
+              }}
             >
               <option value="CREDIT">CREDIT (Vendor Ledger)</option>
               <option value="CASH">CASH / UPI / BANK</option>
@@ -2299,7 +2317,7 @@ export function PurchaseView({
         </div>
 
         {purchaseType === 'CASH' ? (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 border border-slate-200 rounded-md p-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-slate-50 border border-slate-200 rounded-md p-3">
             <div>
               <label className={labelCls}>Cash Payment Mode</label>
               <select className={selectCls} value={payMode} onChange={(e) => setPayMode(e.target.value)}>
@@ -2308,6 +2326,24 @@ export function PurchaseView({
                 <option value="NET BANKING">NET BANKING</option>
                 <option value="CARD">CARD</option>
               </select>
+            </div>
+            <div>
+              <label className={labelCls}>Payment Date</label>
+              <input
+                type="date"
+                className={inputCls}
+                value={payDate}
+                onChange={(e) => setPayDate(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Payment Time</label>
+              <input
+                type="time"
+                className={`${inputCls} num`}
+                value={payTime}
+                onChange={(e) => setPayTime(e.target.value)}
+              />
             </div>
             <div>
               <label className={labelCls}>UTR / Ref No</label>
@@ -2859,7 +2895,17 @@ export function PurchaseView({
                   <td className="px-4 py-2 num font-medium text-slate-800">{g.grnNo || '-'}</td>
                   <td className="px-4 py-2 font-medium text-slate-900">{g.invoice}</td>
                   <td className="px-4 py-2 text-slate-700">{g.supplier}</td>
-                  <td className="px-4 py-2 text-xs font-medium">{g.purchaseType}</td>
+                  <td className="px-4 py-2 text-xs font-medium">
+                    <div>{g.purchaseType}</div>
+                    {g.purchaseType === 'CASH' && g.charge?.payMode ? (
+                      <div className="text-[11px] font-normal text-slate-500 num">
+                        {g.charge.payMode}
+                        {g.charge.payDate || g.charge.payTime
+                          ? ` · ${[g.charge.payDate, g.charge.payTime].filter(Boolean).join(' ')}`
+                          : ''}
+                      </div>
+                    ) : null}
+                  </td>
                   <td className="px-4 py-2 text-right num">{g.lines.length}</td>
                   <td className="px-4 py-2 text-right num font-semibold">{formatINR(g.total)}</td>
                   <td className="px-4 py-2 text-right whitespace-nowrap space-x-2">

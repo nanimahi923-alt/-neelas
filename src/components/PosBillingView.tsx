@@ -159,6 +159,8 @@ export function PosBillingView({
   // Settle Payment Modal
   const [settleOpen, setSettleOpen] = useState(false);
   const [paymentMode, setPaymentMode] = useState<PosPaymentMode>('CASH');
+  const [settlePayDt, setSettlePayDt] = useState(today);
+  const [settlePayTime, setSettlePayTime] = useState(() => nowTimeHm());
   const [cashTendered, setCashTendered] = useState('');
   const [splitCash, setSplitCash] = useState('0');
   const [splitUpi, setSplitUpi] = useState('0');
@@ -658,6 +660,8 @@ export function PosBillingView({
       return;
     }
     setPaymentMode('CASH');
+    setSettlePayDt(dt || todayStr());
+    setSettlePayTime(nowTimeHm());
     setCashTendered(String(totals.grandTotal));
     setSplitCash(String(totals.grandTotal));
     setSplitUpi('0');
@@ -707,7 +711,8 @@ export function PosBillingView({
     setSavingBill(true);
     try {
       const targetId = editingBillId || generateId('bill');
-      const timeNow = nowTimeHm();
+      const payDt = clampStr(settlePayDt || dt || todayStr(), 25);
+      const timeNow = clampStr(settlePayTime || nowTimeHm(), 20);
       const cleanLines = lines.slice(0, 100).map((l) => ({
         ...(l.recipeId ? { recipeId: l.recipeId } : {}),
         itemName: clampStr(l.itemName, 160),
@@ -734,13 +739,13 @@ export function PosBillingView({
         let iLeg = nextLegacyId(data.issues);
         for (const ln of linkedRecipeCosting.issuable) {
           const baseQty = issueBaseQty(ln.master, ln.qty, ln.uom);
-          const fifo = fifoPreviewCost(ln.item, baseQty, dt, data);
+          const fifo = fifoPreviewCost(ln.item, baseQty, payDt, data);
           ops.push({
             sub: 'issues',
             docId: generateId('iss'),
             data: {
               legacyId: iLeg++,
-              dt,
+              dt: payDt,
               issueNo: issNo,
               department: targetDept,
               item: ln.item,
@@ -766,7 +771,7 @@ export function PosBillingView({
       const billPayload: Record<string, unknown> = {
         billNo: clampStr(billNo, 60),
         kotNo: clampStr(kotNo, 60),
-        dt,
+        dt: payDt,
         billTime: timeNow,
         orderType,
         tableNo: orderType === 'DINE_IN' ? clampStr(tableNo || 'T1', 40) : orderType,
@@ -806,7 +811,7 @@ export function PosBillingView({
         {
           billNo,
           kotNo,
-          dt,
+          dt: payDt,
           billTime: timeNow,
           orderType,
           tableNo: orderType === 'DINE_IN' ? tableNo || 'T1' : orderType,
@@ -1120,6 +1125,27 @@ export function PosBillingView({
                 </div>
               </div>
 
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className={labelCls}>Payment Date</label>
+                  <input
+                    type="date"
+                    className={inputCls}
+                    value={settlePayDt}
+                    onChange={(e) => setSettlePayDt(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Payment Time</label>
+                  <input
+                    type="time"
+                    className={`${inputCls} num`}
+                    value={settlePayTime}
+                    onChange={(e) => setSettlePayTime(e.target.value)}
+                  />
+                </div>
+              </div>
+
               {paymentMode === 'CASH' ? (
                 <div className="space-y-2.5">
                   <div className="grid grid-cols-2 gap-3 items-end">
@@ -1310,7 +1336,9 @@ export function PosBillingView({
                     <span className="num">{formatINR(receiptPreview.grandTotal)}</span>
                   </div>
                   <div className="flex justify-between text-slate-500 pt-1">
-                    <span>Paid via {receiptPreview.paymentMode}</span>
+                    <span>
+                      Paid via {receiptPreview.paymentMode} ({receiptPreview.dt} {receiptPreview.billTime})
+                    </span>
                     {receiptPreview.changeDue ? (
                       <span className="num">Change: {formatINR(receiptPreview.changeDue)}</span>
                     ) : null}

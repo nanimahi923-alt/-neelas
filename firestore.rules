@@ -256,7 +256,7 @@ service cloud.firestore {
 
     function isValidPurchaseCharge(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'dt', 'supplier', 'invoice', 'total', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'legacyId', 'dt', 'supplier', 'invoice', 'discountType', 'discountValue', 'discountAmount', 'discountGst', 'transport', 'transportGst', 'roundOff', 'total', 'payMode', 'payRef', 'payNote', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'dt', 'supplier', 'invoice', 'discountType', 'discountValue', 'discountAmount', 'discountGst', 'transport', 'transportGst', 'roundOff', 'total', 'payMode', 'payDate', 'payTime', 'payRef', 'payNote', 'updatedAt'])
         && data.workspaceId == workspaceId
         && isOptNum(data, 'legacyId')
         && isReqStr(data, 'dt', 8, 25)
@@ -271,6 +271,8 @@ service cloud.firestore {
         && isOptNum(data, 'roundOff')
         && data.total is number && data.total >= 0
         && isOptStr(data, 'payMode', 40)
+        && isOptStr(data, 'payDate', 25)
+        && isOptStr(data, 'payTime', 20)
         && isOptStr(data, 'payRef', 120)
         && isOptStr(data, 'payNote', 240)
         && data.updatedAt == request.time;
@@ -371,12 +373,14 @@ service cloud.firestore {
 
     function isValidVendorTransaction(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'dt', 'vendor', 'type', 'amount', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'legacyId', 'dt', 'vendor', 'type', 'reference', 'amount', 'note', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'dt', 'vendor', 'type', 'payMode', 'payTime', 'reference', 'amount', 'note', 'updatedAt'])
         && data.workspaceId == workspaceId
         && isOptNum(data, 'legacyId')
         && isReqStr(data, 'dt', 8, 25)
         && isReqStr(data, 'vendor', 1, 160)
         && isReqStr(data, 'type', 1, 40)
+        && isOptStr(data, 'payMode', 40)
+        && isOptStr(data, 'payTime', 20)
         && isOptStr(data, 'reference', 120)
         && data.amount is number && data.amount >= 0
         && isOptStr(data, 'note', 300)
@@ -679,7 +683,7 @@ service cloud.firestore {
         allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && isWorkspaceMember(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidPurchaseCharge(incoming(), workspaceId);
         allow update: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidPurchaseCharge(incoming(), workspaceId)
-          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['discountType', 'discountValue', 'discountAmount', 'discountGst', 'transport', 'transportGst', 'roundOff', 'total', 'payMode', 'payRef', 'payNote', 'updatedAt']));
+          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['discountType', 'discountValue', 'discountAmount', 'discountGst', 'transport', 'transportGst', 'roundOff', 'total', 'payMode', 'payDate', 'payTime', 'payRef', 'payNote', 'updatedAt']));
         allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
       }
 
@@ -736,7 +740,7 @@ service cloud.firestore {
         allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && isWorkspaceMember(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidVendorTransaction(incoming(), workspaceId);
         allow update: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidVendorTransaction(incoming(), workspaceId)
-          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['dt', 'vendor', 'type', 'reference', 'amount', 'note', 'updatedAt']));
+          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['dt', 'vendor', 'type', 'payMode', 'payTime', 'reference', 'amount', 'note', 'updatedAt']));
         allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
       }
 

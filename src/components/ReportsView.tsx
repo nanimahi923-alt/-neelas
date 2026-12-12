@@ -241,12 +241,20 @@ export function ReportsView({
           (s, l) => s + (Number(l.qty || 0) * Number(l.rate || 0) * Number(l.gst || 0)) / 100,
           0
         );
+        const modeDesc =
+          g.purchaseType === 'CASH' && g.charge?.payMode
+            ? `CASH (${g.charge.payMode}${
+                g.charge.payDate || g.charge.payTime
+                  ? ` · ${[g.charge.payDate, g.charge.payTime].filter(Boolean).join(' ')}`
+                  : ''
+              })`
+            : g.purchaseType;
         return [
           g.dt,
           g.grnNo || '-',
           g.invoice,
           g.supplier,
-          g.purchaseType,
+          modeDesc,
           g.lines.length,
           Number(taxable.toFixed(2)),
           Number(gstAmt.toFixed(2)),

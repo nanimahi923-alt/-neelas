@@ -352,6 +352,8 @@ export interface PurchaseChargeDoc {
   roundOff?: number;
   total: number;
   payMode?: string;
+  payDate?: string;
+  payTime?: string;
   payRef?: string;
   payNote?: string;
   updatedAt?: unknown;
@@ -452,6 +454,8 @@ export interface VendorTransactionDoc {
   dt: string;
   vendor: string;
   type: string;
+  payMode?: string;
+  payTime?: string;
   reference?: string;
   amount: number;
   note?: string;

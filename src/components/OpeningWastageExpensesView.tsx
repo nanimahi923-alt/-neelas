@@ -14,6 +14,7 @@ import {
   issueBaseQty,
   nextLegacyId,
   normKey,
+  nowTimeHm,
   todayStr,
   vendorOutstanding,
 } from '../utils/fifo';
@@ -201,6 +202,8 @@ export function OpeningWastageExpensesView({
 
   // Vendor Payment
   const [vpDt, setVpDt] = useState(today);
+  const [vpTime, setVpTime] = useState(() => nowTimeHm());
+  const [vpPayMode, setVpPayMode] = useState('CASH');
   const [vpVendor, setVpVendor] = useState('');
   const [vpAmount, setVpAmount] = useState('');
   const [vpRef, setVpRef] = useState('');
@@ -758,16 +761,22 @@ export function OpeningWastageExpensesView({
       await saveSubdoc(wsId, 'vendorTransactions', generateId('vtx'), {
         legacyId: nextLegacyId(data.vendorTransactions),
         dt: vpDt,
+        payTime: clampStr(vpTime || nowTimeHm(), 20),
         vendor: vpVendor,
         type: 'PAYMENT',
+        payMode: clampStr(vpPayMode || 'CASH', 40),
         reference: clampStr(vpRef, 120),
         amount: amt,
         note: clampStr(vpNote, 300),
       });
-      notify('success', `Payment ${formatINR(amt)} recorded for ${vpVendor}.`);
+      notify(
+        'success',
+        `Payment ${formatINR(amt)} (${vpPayMode} · ${vpDt} ${vpTime || nowTimeHm()}) recorded for ${vpVendor}.`
+      );
       setVpAmount('');
       setVpRef('');
       setVpNote('');
+      setVpTime(nowTimeHm());
       await onReload();
     };
 
@@ -778,9 +787,25 @@ export function OpeningWastageExpensesView({
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <form onSubmit={handlePay} className="bg-white border border-slate-200 rounded-lg p-5 h-fit space-y-3">
             <h2 className="text-sm font-semibold text-slate-900">Record Payment</h2>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className={labelCls}>Payment Date *</label>
+                <input type="date" className={inputCls} value={vpDt} onChange={(e) => setVpDt(e.target.value)} />
+              </div>
+              <div>
+                <label className={labelCls}>Payment Time *</label>
+                <input type="time" className={`${inputCls} num`} value={vpTime} onChange={(e) => setVpTime(e.target.value)} />
+              </div>
+            </div>
             <div>
-              <label className={labelCls}>Payment Date</label>
-              <input type="date" className={inputCls} value={vpDt} onChange={(e) => setVpDt(e.target.value)} />
+              <label className={labelCls}>Payment Mode *</label>
+              <select className={selectCls} value={vpPayMode} onChange={(e) => setVpPayMode(e.target.value)}>
+                <option value="CASH">CASH</option>
+                <option value="UPI">UPI</option>
+                <option value="NET BANKING">NET BANKING</option>
+                <option value="CARD">CARD</option>
+                <option value="CHEQUE">CHEQUE</option>
+              </select>
             </div>
             <div>
               <label className={labelCls}>Vendor *</label>
@@ -828,8 +853,9 @@ export function OpeningWastageExpensesView({
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 sticky top-0">
                   <tr>
-                    <th className="px-3.5 py-2">Date</th>
+                    <th className="px-3.5 py-2">Date &amp; Time</th>
                     <th className="px-3.5 py-2">Vendor</th>
+                    <th className="px-3.5 py-2">Payment Mode</th>
                     <th className="px-3.5 py-2">Reference</th>
                     <th className="px-3.5 py-2 text-right">Amount</th>
                     <th className="px-3.5 py-2 text-right">Delete</th>
@@ -837,11 +863,25 @@ export function OpeningWastageExpensesView({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {[...data.vendorTransactions]
-                    .sort((a, b) => (a.dt > b.dt ? -1 : 1))
+                    .sort((a, b) =>
+                      a.dt !== b.dt
+                        ? a.dt > b.dt
+                          ? -1
+                          : 1
+                        : (b.payTime || '').localeCompare(a.payTime || '')
+                    )
                     .map((t) => (
                       <tr key={t.id}>
-                        <td className="px-3.5 py-2 num text-slate-600">{t.dt}</td>
+                        <td className="px-3.5 py-2 num text-slate-600 whitespace-nowrap">
+                          <span>{t.dt}</span>
+                          {t.payTime ? (
+                            <span className="ml-1.5 text-xs text-slate-400">{t.payTime}</span>
+                          ) : null}
+                        </td>
                         <td className="px-3.5 py-2 font-medium text-slate-900">{t.vendor}</td>
+                        <td className="px-3.5 py-2 text-xs font-medium text-slate-700">
+                          {t.payMode || '-'}
+                        </td>
                         <td className="px-3.5 py-2 text-xs text-slate-600">{t.reference || t.note || '-'}</td>
                         <td className="px-3.5 py-2 text-right num font-semibold text-emerald-700">{formatINR(t.amount)}</td>
                         <td className="px-3.5 py-2 text-right">

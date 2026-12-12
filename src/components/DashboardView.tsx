@@ -599,12 +599,13 @@ export function DashboardView({
 
     for (const t of data.vendorTransactions) {
       if (inRange(t.dt) && t.type.toUpperCase() === 'PAYMENT') {
+        const payParts = [t.payMode, t.payTime, t.reference].filter(Boolean);
         activityItems.push({
           id: `pay-${t.id}`,
           dt: t.dt.slice(0, 10),
           kind: 'PAY',
           title: `Paid ${t.vendor}`,
-          subtitle: t.reference || 'Vendor Settlement',
+          subtitle: payParts.length ? payParts.join(' · ') : 'Vendor Settlement',
           amount: Number(t.amount || 0),
         });
       }
