@@ -175,6 +175,10 @@ export function PurchaseView({
   const [lineDirectDept, setLineDirectDept] = useState('');
 
   const [cart, setCart] = useState<DraftPurchaseLine[]>([]);
+  const [cartBulkDept, setCartBulkDept] = useState('');
+  const [grnLinkedReqs, setGrnLinkedReqs] = useState<
+    { id: string; reqNo: string; department: string }[]
+  >([]);
   const [discountType, setDiscountType] = useState<'AMOUNT' | 'PERCENT'>('AMOUNT');
   const [discountVal, setDiscountVal] = useState('0');
   const [discountGst, setDiscountGst] = useState('0');
@@ -189,6 +193,21 @@ export function PurchaseView({
     originalChargeId?: string;
     originalDirectIssueIds: string[];
   } | null>(null);
+
+  // ==================== IN-GRN MULTI-ITEM BULK ADD & REQUISITION LOADER ====================
+  const [bulkAddOpen, setBulkAddOpen] = useState(false);
+  const [bulkSearch, setBulkSearch] = useState('');
+  const [bulkCatFilter, setBulkCatFilter] = useState('');
+  const [bulkVendorOnly, setBulkVendorOnly] = useState(false);
+  const [bulkDirectIssue, setBulkDirectIssue] = useState<'YES' | 'NO'>('NO');
+  const [bulkDirectDept, setBulkDirectDept] = useState('');
+  const [bulkDrafts, setBulkDrafts] = useState<
+    Record<string, { qty: string; rate: string; gst: string; uom: string }>
+  >({});
+
+  const [reqLoadOpen, setReqLoadOpen] = useState(false);
+  const [reqLoadSearch, setReqLoadSearch] = useState('');
+  const [reqLoadAutoDirect, setReqLoadAutoDirect] = useState(true);
 
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
@@ -1070,6 +1089,34 @@ export function PurchaseView({
     });
   }, [sortedVendors, sortedItems, supplier, selectedSupplierMappedSet]);
 
+  const lastPurchaseRateMap = useMemo(() => {
+    const byVendorItem = new Map<string, number>();
+    const byItem = new Map<string, number>();
+    const sorted = [...data.purchases].sort((a, b) =>
+      a.dt > b.dt ? -1 : a.dt < b.dt ? 1 : (b.legacyId || 0) - (a.legacyId || 0)
+    );
+    for (const p of sorted) {
+      if (!(p.rate > 0)) continue;
+      const ik = normKey(p.item);
+      if (!byItem.has(ik)) byItem.set(ik, p.rate);
+      const vk = `${normKey(p.supplier)}__${ik}`;
+      if (!byVendorItem.has(vk)) byVendorItem.set(vk, p.rate);
+    }
+    return { byVendorItem, byItem };
+  }, [data.purchases]);
+
+  const suggestItemRate = (vendorName: string, itemName: string, onDate: string): number => {
+    if (vendorName) {
+      const contract = findContractRate(vendorName, itemName, onDate);
+      if (contract && contract.rate > 0) return contract.rate;
+      const vRate = lastPurchaseRateMap.byVendorItem.get(
+        `${normKey(vendorName)}__${normKey(itemName)}`
+      );
+      if (vRate && vRate > 0) return vRate;
+    }
+    return lastPurchaseRateMap.byItem.get(normKey(itemName)) || 0;
+  };
+
   // ==================== REQUISITION -> PO ENFORCEMENT & QUEUE ====================
   const activeMainKitchenPerishableSet = useMemo(() => {
     const set = new Set<string>();
@@ -1437,6 +1484,7 @@ export function PurchaseView({
       },
     ]);
 
+    // Keep lineDirectIssue & lineDirectDept sticky so adding 15-20 items to the same dept (e.g. MAIN KITCHEN) doesn't reset every single line.
     setLineItem('');
     setLineBrand('');
     setLineHsn('');
@@ -1449,8 +1497,221 @@ export function PurchaseView({
     setLineTaxable('');
     setLineGst('0');
     setLineExpiry('');
-    setLineDirectIssue('NO');
-    setLineDirectDept('');
+  };
+
+  const applyDirectIssueToAllCart = (targetDept: string) => {
+    const cleanDept = targetDept.trim();
+    setCart((prev) =>
+      prev.map((ln) =>
+        cleanDept
+          ? {
+              ...ln,
+              directIssue: 'YES',
+              directSplits: [{ department: cleanDept, qty: ln.qty }],
+            }
+          : {
+              ...ln,
+              directIssue: 'NO',
+              directSplits: [],
+            }
+      )
+    );
+    if (cleanDept) {
+      setLineDirectIssue('YES');
+      setLineDirectDept(cleanDept);
+      notify('success', `All ${cart.length} cart line(s) set to Direct Issue → ${cleanDept}.`);
+    } else {
+      setLineDirectIssue('NO');
+      setLineDirectDept('');
+      notify('info', `All ${cart.length} cart line(s) set to Keep in Store.`);
+    }
+  };
+
+  const openBulkAddModal = () => {
+    const mainKitchen =
+      sortedDepts.find((d) => isMainKitchenDepartment(d.name))?.name ||
+      sortedDepts[0]?.name ||
+      '';
+    setBulkSearch('');
+    setBulkCatFilter('');
+    const sup = sortedVendors.find((v) => normKey(v.name) === normKey(supplier));
+    const hasVendorFilter =
+      Boolean(supplier) &&
+      (selectedSupplierMappedSet.size > 0 || (sup?.categories?.length || 0) > 0);
+    setBulkVendorOnly(hasVendorFilter);
+    setBulkDirectIssue(lineDirectIssue);
+    setBulkDirectDept(
+      lineDirectIssue === 'YES' ? lineDirectDept || mainKitchen : lineDirectDept || mainKitchen
+    );
+    setBulkDrafts({});
+    setBulkAddOpen(true);
+  };
+
+  const bulkFilteredItems = useMemo(() => {
+    const q = bulkSearch.trim().toLowerCase();
+    const base = bulkVendorOnly && supplier ? vendorFilteredItems : sortedItems;
+    return base.filter((it) => {
+      if (bulkCatFilter && normKey(it.category) !== normKey(bulkCatFilter)) return false;
+      if (!q) return true;
+      return (
+        it.name.toLowerCase().includes(q) ||
+        it.category.toLowerCase().includes(q) ||
+        (it.brand || '').toLowerCase().includes(q)
+      );
+    });
+  }, [bulkVendorOnly, supplier, vendorFilteredItems, sortedItems, bulkSearch, bulkCatFilter]);
+
+  const handleBulkQtyChange = (it: ItemDoc, qtyStr: string) => {
+    const key = normKey(it.name);
+    const defaultUom = it.packSize && it.packSize !== 'LOOSE' ? it.packSize : it.uom;
+    setBulkDrafts((prev) => {
+      const existing = prev[key];
+      const autoRate =
+        existing?.rate !== undefined
+          ? existing.rate
+          : (() => {
+              const r = suggestItemRate(supplier, it.name, dt);
+              return r > 0 ? String(r) : '';
+            })();
+      return {
+        ...prev,
+        [key]: {
+          qty: qtyStr,
+          rate: autoRate,
+          gst: existing?.gst ?? String(it.gst || 0),
+          uom: existing?.uom ?? defaultUom,
+        },
+      };
+    });
+  };
+
+  const handleConfirmBulkAdd = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (bulkDirectIssue === 'YES' && !bulkDirectDept) {
+      notify('error', 'Select Direct Dept / Store or switch Direct Issue to NO (Keep in Store).');
+      return;
+    }
+    const newLines: DraftPurchaseLine[] = [];
+    for (const it of sortedItems) {
+      const draft = bulkDrafts[normKey(it.name)];
+      if (!draft) continue;
+      const qty = Number(draft.qty || 0);
+      if (!(qty > 0)) continue;
+      const rate = Math.max(0, Number(draft.rate || 0));
+      const gst = Math.min(100, Math.max(0, Number(draft.gst || 0)));
+      const purchaseUom = draft.uom || (it.packSize && it.packSize !== 'LOOSE' ? it.packSize : it.uom);
+      const baseU = it.uom || purchaseUom;
+      const matchesMasterPack =
+        it.packSize && it.packSize !== 'LOOSE' && normKey(purchaseUom) === normKey(it.packSize);
+      const effPackQty = matchesMasterPack ? Math.max(0.0001, Number(it.packQty || 1)) : 1;
+      const effPackCapUom = matchesMasterPack ? it.packCapacityUom || baseU : baseU;
+      const isDirectLoose =
+        normKey(purchaseUom) === 'LOOSE' ||
+        (normKey(purchaseUom) === normKey(baseU) &&
+          Math.abs(effPackQty - 1) < 1e-9 &&
+          normKey(effPackCapUom) === normKey(baseU));
+      const splits =
+        bulkDirectIssue === 'YES' && bulkDirectDept
+          ? [{ department: bulkDirectDept, qty }]
+          : [];
+      newLines.push({
+        item: it.name,
+        brand: it.brand || '',
+        hsnCode: it.hsnCode || '',
+        category: it.category || 'GENERAL',
+        packSize: isDirectLoose ? 'LOOSE' : purchaseUom,
+        packQty: isDirectLoose ? 1 : effPackQty,
+        packCapacityUom: effPackCapUom,
+        uom: purchaseUom || baseU || 'NOS',
+        qty,
+        rate,
+        gst,
+        expiryDate: '',
+        directIssue: splits.length ? 'YES' : 'NO',
+        directSplits: splits,
+      });
+    }
+    if (newLines.length === 0) {
+      notify('error', 'Enter Qty (> 0) for at least one item.');
+      return;
+    }
+    setCart((prev) => [...prev, ...newLines]);
+    if (bulkDirectIssue === 'YES' && bulkDirectDept) {
+      setLineDirectIssue('YES');
+      setLineDirectDept(bulkDirectDept);
+      setCartBulkDept(bulkDirectDept);
+    }
+    setBulkAddOpen(false);
+    notify(
+      'success',
+      `Added ${newLines.length} item(s) to GRN cart${
+        bulkDirectIssue === 'YES' && bulkDirectDept ? ` (Direct Issue → ${bulkDirectDept})` : ''
+      }.`
+    );
+  };
+
+  const loadRequisitionIntoGrn = (req: StockRequisitionDoc) => {
+    const newLines: DraftPurchaseLine[] = [];
+    for (const ln of req.lines) {
+      const remQty = Math.max(
+        0,
+        Number(ln.requestedQty || 0) - Number(ln.issuedQty || 0)
+      );
+      const qtyToBuy = remQty > 0 ? remQty : Number(ln.requestedQty || 0);
+      if (qtyToBuy <= 0) continue;
+      const it = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
+      const baseU = it?.uom || ln.uom || 'NOS';
+      const purchaseUom = ln.uom || (it?.packSize && it.packSize !== 'LOOSE' ? it.packSize : baseU);
+      const matchesMasterPack =
+        it?.packSize && it.packSize !== 'LOOSE' && normKey(purchaseUom) === normKey(it.packSize);
+      const effPackQty = matchesMasterPack ? Math.max(0.0001, Number(it?.packQty || 1)) : 1;
+      const effPackCapUom = matchesMasterPack ? it?.packCapacityUom || baseU : baseU;
+      const isDirectLoose =
+        normKey(purchaseUom) === 'LOOSE' ||
+        (normKey(purchaseUom) === normKey(baseU) &&
+          Math.abs(effPackQty - 1) < 1e-9 &&
+          normKey(effPackCapUom) === normKey(baseU));
+      const suggestedRate = suggestItemRate(supplier, ln.item, dt);
+      const directDept = reqLoadAutoDirect ? req.department : '';
+      newLines.push({
+        item: ln.item,
+        brand: it?.brand || '',
+        hsnCode: it?.hsnCode || '',
+        category: ln.category || it?.category || 'GENERAL',
+        packSize: isDirectLoose ? 'LOOSE' : purchaseUom,
+        packQty: isDirectLoose ? 1 : effPackQty,
+        packCapacityUom: effPackCapUom,
+        uom: purchaseUom,
+        qty: qtyToBuy,
+        rate: suggestedRate,
+        gst: Number(it?.gst || 0),
+        expiryDate: '',
+        directIssue: directDept ? 'YES' : 'NO',
+        directSplits: directDept ? [{ department: directDept, qty: qtyToBuy }] : [],
+      });
+    }
+    if (newLines.length === 0) {
+      notify('info', `${req.reqNo} has no remaining quantity to purchase.`);
+      return;
+    }
+    setCart((prev) => [...prev, ...newLines]);
+    setGrnLinkedReqs((prev) =>
+      prev.some((x) => x.id === req.id)
+        ? prev
+        : [...prev, { id: req.id, reqNo: req.reqNo, department: req.department }]
+    );
+    if (reqLoadAutoDirect && req.department) {
+      setLineDirectIssue('YES');
+      setLineDirectDept(req.department);
+      setCartBulkDept(req.department);
+    }
+    setReqLoadOpen(false);
+    notify(
+      'success',
+      `Loaded ${newLines.length} item(s) from ${req.reqNo} (${req.department})${
+        reqLoadAutoDirect ? ` with Direct Issue → ${req.department}` : ''
+      }. Enter/verify rates in the cart below!`
+    );
   };
 
   const totals = useMemo(() => {
@@ -1476,6 +1737,8 @@ export function PurchaseView({
     setDt(todayStr());
     setSupplier('');
     setCart([]);
+    setGrnLinkedReqs([]);
+    setCartBulkDept('');
     setInvoice('');
     setPurchaseType('CREDIT');
     setLineItem('');
@@ -1790,6 +2053,92 @@ export function PurchaseView({
       });
 
       await batchWriteSubdocs(wsId, ops);
+
+      // Update linked Stock Requisitions when items were directly issued in this GRN
+      if (!editingGrn && grnLinkedReqs.length > 0) {
+        const directIssuedBaseByDeptItem = new Map<string, number>();
+        for (const ln of cart) {
+          const itMaster = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
+          const eff = itMaster
+            ? {
+                ...itMaster,
+                packSize: ln.packSize,
+                packQty: ln.packQty,
+                packCapacityUom: ln.packCapacityUom,
+              }
+            : undefined;
+          for (const sp of ln.directSplits) {
+            if (sp.qty <= 0 || !sp.department) continue;
+            const k = `${normKey(sp.department)}__${normKey(ln.item)}`;
+            const baseQ = issueBaseQty(eff, sp.qty, ln.uom);
+            directIssuedBaseByDeptItem.set(
+              k,
+              (directIssuedBaseByDeptItem.get(k) || 0) + baseQ
+            );
+          }
+        }
+
+        for (const lr of grnLinkedReqs) {
+          const reqDoc = data.stockRequisitions.find((r) => r.id === lr.id);
+          if (!reqDoc) continue;
+          const deptKey = normKey(reqDoc.department);
+          let changed = false;
+          const updatedLines = reqDoc.lines.map((rl) => {
+            const k = `${deptKey}__${normKey(rl.item)}`;
+            const availBase = directIssuedBaseByDeptItem.get(k) || 0;
+            if (availBase <= 0) return rl;
+            const itMaster = sortedItems.find((x) => normKey(x.name) === normKey(rl.item));
+            const targetUom = rl.uom || itMaster?.uom || 'NOS';
+            const perUnitBase = Math.max(1e-9, issueBaseQty(itMaster, 1, targetUom));
+            const addInReqUom = availBase / perUnitBase;
+            directIssuedBaseByDeptItem.set(k, 0);
+            changed = true;
+            return {
+              ...rl,
+              issuedQty: Number(((rl.issuedQty || 0) + addInReqUom).toFixed(3)),
+            };
+          });
+          if (!changed) continue;
+          const allIssued = updatedLines.every(
+            (rl) => (rl.issuedQty || 0) >= rl.requestedQty - 1e-6
+          );
+          const anyIssued = updatedLines.some((rl) => (rl.issuedQty || 0) > 1e-6);
+          const nextStatus = allIssued
+            ? 'ISSUED'
+            : anyIssued
+            ? 'PARTIAL'
+            : reqDoc.status;
+          const isConsolidatedMainKitchen =
+            reqDoc.requisitionKind === 'PERISHABLE_MAIN_KITCHEN' &&
+            (reqDoc.sourceReqNos?.length || 0) > 0;
+          const nextWorkflowStage = isConsolidatedMainKitchen
+            ? anyIssued
+              ? 'MAIN_KITCHEN_DIST'
+              : reqDoc.workflowStage || 'STORE_QUEUE'
+            : allIssued
+            ? 'COMPLETED'
+            : reqDoc.workflowStage || 'STORE_QUEUE';
+          const nextLinked = Array.from(
+            new Set([...(reqDoc.linkedIssueNos || []), grnNo])
+          ).slice(-30);
+          try {
+            await saveSubdoc(
+              wsId,
+              'stockRequisitions',
+              reqDoc.id,
+              {
+                status: nextStatus,
+                workflowStage: nextWorkflowStage,
+                linkedIssueNos: nextLinked,
+                lines: updatedLines,
+              },
+              true
+            );
+          } catch {
+            // keep GRN saved even if requisition sync is blocked
+          }
+        }
+      }
 
       if (editingGrn) {
         const removals: Promise<void>[] = [];
@@ -2358,8 +2707,34 @@ export function PurchaseView({
 
         {/* Add Line Form */}
         <div className="border-t border-slate-100 pt-4">
-          <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-3">
-            Add Invoice Line Item
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Add Invoice Line Item
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setReqLoadSearch('');
+                  setReqLoadAutoDirect(true);
+                  setReqLoadOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-300 rounded-md hover:bg-emerald-100 cursor-pointer"
+                title="Load all items from a Main Kitchen or Approved Requisition directly into this GRN"
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                Load Requisition ({readyRequisitionsForPo.length})
+              </button>
+              <button
+                type="button"
+                onClick={openBulkAddModal}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-teal-900 bg-teal-50 border border-teal-300 rounded-md hover:bg-teal-100 cursor-pointer"
+                title="Enter Qty & Rate for multiple vegetables/items at once and add all in 1 click"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Multi-Item Bulk Add
+              </button>
+            </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
             <div className="lg:col-span-2">
@@ -2605,7 +2980,28 @@ export function PurchaseView({
               </select>
             </div>
           </div>
-          <div className="mt-3 flex justify-end">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs">
+              {lineDirectIssue === 'YES' && lineDirectDept ? (
+                <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-900">
+                  Direct Issue stays ON for next lines: <strong>{lineDirectDept}</strong>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLineDirectIssue('NO');
+                      setLineDirectDept('');
+                    }}
+                    className="underline text-emerald-700 hover:text-emerald-950 cursor-pointer"
+                  >
+                    Switch to Store
+                  </button>
+                </span>
+              ) : (
+                <span className="text-slate-500">
+                  Tip: Use <strong>Load Requisition</strong> or <strong>Multi-Item Bulk Add</strong> to add many items &amp; Direct Issue at once.
+                </span>
+              )}
+            </div>
             <button type="button" onClick={addPurchaseLine} className={btnPrimaryCls}>
               <Plus className="w-4 h-4" /> Add Line
             </button>
@@ -2615,150 +3011,211 @@ export function PurchaseView({
         {/* Cart Table */}
         {cart.length > 0 ? (
           <div className="border border-slate-200 rounded-md overflow-hidden">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
-                <tr>
-                  <th className="px-3 py-2">Item</th>
-                  <th className="px-3 py-2">HSN</th>
-                  <th className="px-3 py-2 text-right">Qty</th>
-                  <th className="px-3 py-2">UOM</th>
-                  <th className="px-3 py-2">Pack Size</th>
-                  <th className="px-3 py-2 text-right">Rate</th>
-                  <th className="px-3 py-2 text-right">GST %</th>
-                  <th className="px-3 py-2 text-right">Line Total</th>
-                  <th className="px-3 py-2">Direct Issue</th>
-                  <th className="px-3 py-2 text-right">Remove</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {cart.map((l, idx) => {
-                  const lt = l.qty * l.rate * (1 + l.gst / 100);
-                  const itMaster = sortedItems.find((x) => normKey(x.name) === normKey(l.item));
-                  const baseStockUnit = itMaster?.uom || l.packCapacityUom || l.uom;
-                  const baseAdded = packToBaseQty(l.qty, l.packQty, l.packCapacityUom, baseStockUnit);
-                  const updateCartLine = (patch: Partial<DraftPurchaseLine>) => {
-                    setCart((prev) =>
-                      prev.map((row, rIdx) => {
-                        if (rIdx !== idx) return row;
-                        const updated = { ...row, ...patch };
-                        if (patch.packQty !== undefined || patch.packCapacityUom !== undefined) {
-                          const isDirectLoose =
-                            normKey(updated.uom) === 'LOOSE' ||
-                            (normKey(updated.uom) === normKey(baseStockUnit) &&
-                              Math.abs(updated.packQty - 1) < 1e-9 &&
-                              normKey(updated.packCapacityUom) === normKey(baseStockUnit));
-                          updated.packSize = isDirectLoose ? 'LOOSE' : updated.uom;
-                        }
-                        if (patch.qty !== undefined && updated.directIssue === 'YES' && updated.directSplits.length === 1) {
-                          updated.directSplits = [{ ...updated.directSplits[0], qty: updated.qty }];
-                        }
-                        return updated;
-                      })
-                    );
-                  };
-                  return (
-                    <tr key={idx}>
-                      <td className="px-3 py-2 font-medium text-slate-900">
-                        <div>{l.item}</div>
-                        {l.brand ? (
-                          <div className="text-[11px] font-normal text-slate-500">{l.brand}</div>
-                        ) : null}
-                      </td>
-                      <td className="px-3 py-2 text-xs num text-slate-600">
-                        {editingGrn ? (
-                          <input
-                            type="text"
-                            maxLength={30}
-                            className="w-24 px-1.5 py-1 text-xs border border-slate-300 rounded num"
-                            value={l.hsnCode}
-                            onChange={(e) => updateCartLine({ hsnCode: e.target.value })}
-                            placeholder="HSN"
-                          />
-                        ) : (
-                          l.hsnCode || '-'
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-right num">
-                        {editingGrn ? (
+            <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-semibold text-slate-800">
+                  Invoice Cart ({cart.length} item{cart.length > 1 ? 's' : ''})
+                </span>
+                {grnLinkedReqs.length > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-medium">
+                    Linked Req: {grnLinkedReqs.map((r) => `${r.reqNo} (${r.department})`).join(', ')}
+                    <button
+                      type="button"
+                      onClick={() => setGrnLinkedReqs([])}
+                      className="text-emerald-700 hover:text-emerald-950 underline cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-slate-600 font-medium">Bulk Direct Issue All:</span>
+                <select
+                  className="px-2 py-1 text-xs border border-slate-300 rounded bg-white text-slate-800"
+                  value={
+                    cartBulkDept ||
+                    lineDirectDept ||
+                    sortedDepts.find((d) => isMainKitchenDepartment(d.name))?.name ||
+                    sortedDepts[0]?.name ||
+                    ''
+                  }
+                  onChange={(e) => setCartBulkDept(e.target.value)}
+                >
+                  {sortedDepts.map((d) => (
+                    <option key={d.id} value={d.name}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target =
+                      cartBulkDept ||
+                      lineDirectDept ||
+                      sortedDepts.find((d) => isMainKitchenDepartment(d.name))?.name ||
+                      sortedDepts[0]?.name ||
+                      '';
+                    if (!target) {
+                      notify('error', 'No Department / Store found.');
+                      return;
+                    }
+                    applyDirectIssueToAllCart(target);
+                  }}
+                  className="px-2.5 py-1 text-xs font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+                >
+                  Issue All to Dept
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyDirectIssueToAllCart('')}
+                  className="px-2 py-1 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  All Keep in Store
+                </button>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2">Item</th>
+                    <th className="px-3 py-2">HSN</th>
+                    <th className="px-3 py-2 text-right">Qty</th>
+                    <th className="px-3 py-2">UOM</th>
+                    <th className="px-3 py-2">Pack Size</th>
+                    <th className="px-3 py-2 text-right">Rate (₹)</th>
+                    <th className="px-3 py-2 text-right">GST %</th>
+                    <th className="px-3 py-2 text-right">Line Total</th>
+                    <th className="px-3 py-2">Direct Issue</th>
+                    <th className="px-3 py-2 text-right">Remove</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {cart.map((l, idx) => {
+                    const lt = l.qty * l.rate * (1 + l.gst / 100);
+                    const itMaster = sortedItems.find((x) => normKey(x.name) === normKey(l.item));
+                    const baseStockUnit = itMaster?.uom || l.packCapacityUom || l.uom;
+                    const baseAdded = packToBaseQty(l.qty, l.packQty, l.packCapacityUom, baseStockUnit);
+                    const updateCartLine = (patch: Partial<DraftPurchaseLine>) => {
+                      setCart((prev) =>
+                        prev.map((row, rIdx) => {
+                          if (rIdx !== idx) return row;
+                          const updated = { ...row, ...patch };
+                          if (patch.packQty !== undefined || patch.packCapacityUom !== undefined) {
+                            const isDirectLoose =
+                              normKey(updated.uom) === 'LOOSE' ||
+                              (normKey(updated.uom) === normKey(baseStockUnit) &&
+                                Math.abs(updated.packQty - 1) < 1e-9 &&
+                                normKey(updated.packCapacityUom) === normKey(baseStockUnit));
+                            updated.packSize = isDirectLoose ? 'LOOSE' : updated.uom;
+                          }
+                          if (patch.qty !== undefined && updated.directIssue === 'YES' && updated.directSplits.length === 1) {
+                            updated.directSplits = [{ ...updated.directSplits[0], qty: updated.qty }];
+                          }
+                          return updated;
+                        })
+                      );
+                    };
+                    const currentSingleDept =
+                      l.directIssue === 'YES' && l.directSplits.length === 1
+                        ? l.directSplits[0].department
+                        : '';
+                    return (
+                      <tr key={idx}>
+                        <td className="px-3 py-2 font-medium text-slate-900">
+                          <div>{l.item}</div>
+                          {l.brand ? (
+                            <div className="text-[11px] font-normal text-slate-500">{l.brand}</div>
+                          ) : null}
+                        </td>
+                        <td className="px-3 py-2 text-xs num text-slate-600">
+                          {editingGrn ? (
+                            <input
+                              type="text"
+                              maxLength={30}
+                              className="w-24 px-1.5 py-1 text-xs border border-slate-300 rounded num"
+                              value={l.hsnCode}
+                              onChange={(e) => updateCartLine({ hsnCode: e.target.value })}
+                              placeholder="HSN"
+                            />
+                          ) : (
+                            l.hsnCode || '-'
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right num">
                           <input
                             type="number"
                             step="any"
                             min={0.001}
-                            className="w-20 px-1.5 py-1 text-right text-xs border border-slate-300 rounded num"
+                            className="w-20 px-1.5 py-1 text-right text-xs border border-slate-300 rounded num bg-white"
                             value={l.qty}
                             onChange={(e) =>
                               updateCartLine({ qty: Math.max(0, Number(e.target.value || 0)) })
                             }
                           />
-                        ) : (
-                          formatQty(l.qty)
-                        )}
-                      </td>
-                      <td className="px-3 py-2">{l.uom}</td>
-                      <td className="px-3 py-2 text-xs">
-                        {editingGrn ? (
-                          <div className="flex items-center gap-1">
-                            <input
-                              type="number"
-                              step="any"
-                              min={0.0001}
-                              className="w-16 px-1.5 py-1 text-right text-xs border border-slate-300 rounded num"
-                              value={l.packQty}
-                              onChange={(e) =>
-                                updateCartLine({
-                                  packQty: Math.max(0.0001, Number(e.target.value || 1)),
-                                })
-                              }
-                            />
-                            <select
-                              className="px-1.5 py-1 text-xs border border-slate-300 rounded bg-white"
-                              value={l.packCapacityUom}
-                              onChange={(e) =>
-                                updateCartLine({ packCapacityUom: e.target.value })
-                              }
-                            >
-                              {UOM_OPTIONS.map((u) => (
-                                <option key={u} value={u}>{u}</option>
-                              ))}
-                            </select>
-                          </div>
-                        ) : (
-                          <div>
-                            <div className="font-medium text-slate-800 num">
-                              {l.packSize === 'LOOSE' && normKey(l.uom) === normKey(l.packCapacityUom)
-                                ? `LOOSE (${l.uom})`
-                                : `1 ${l.uom} = ${formatQty(l.packQty)} ${l.packCapacityUom}`}
+                        </td>
+                        <td className="px-3 py-2">{l.uom}</td>
+                        <td className="px-3 py-2 text-xs">
+                          {editingGrn ? (
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                step="any"
+                                min={0.0001}
+                                className="w-16 px-1.5 py-1 text-right text-xs border border-slate-300 rounded num"
+                                value={l.packQty}
+                                onChange={(e) =>
+                                  updateCartLine({
+                                    packQty: Math.max(0.0001, Number(e.target.value || 1)),
+                                  })
+                                }
+                              />
+                              <select
+                                className="px-1.5 py-1 text-xs border border-slate-300 rounded bg-white"
+                                value={l.packCapacityUom}
+                                onChange={(e) =>
+                                  updateCartLine({ packCapacityUom: e.target.value })
+                                }
+                              >
+                                {UOM_OPTIONS.map((u) => (
+                                  <option key={u} value={u}>{u}</option>
+                                ))}
+                              </select>
                             </div>
-                            <div className="text-[11px] text-slate-500 num">
-                              Total: {formatQty(baseAdded)} {baseStockUnit}
+                          ) : (
+                            <div>
+                              <div className="font-medium text-slate-800 num">
+                                {l.packSize === 'LOOSE' && normKey(l.uom) === normKey(l.packCapacityUom)
+                                  ? `LOOSE (${l.uom})`
+                                  : `1 ${l.uom} = ${formatQty(l.packQty)} ${l.packCapacityUom}`}
+                              </div>
+                              <div className="text-[11px] text-slate-500 num">
+                                Total: {formatQty(baseAdded)} {baseStockUnit}
+                              </div>
                             </div>
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-right num">
-                        {editingGrn ? (
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right num">
                           <input
                             type="number"
                             step="0.0001"
                             min={0}
-                            className="w-24 px-1.5 py-1 text-right text-xs border border-slate-300 rounded num"
+                            className="w-24 px-1.5 py-1 text-right text-xs border border-slate-300 rounded num bg-white"
                             value={l.rate}
                             onChange={(e) =>
                               updateCartLine({ rate: Math.max(0, Number(e.target.value || 0)) })
                             }
                           />
-                        ) : (
-                          formatINR(l.rate)
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-right num">
-                        {editingGrn ? (
+                        </td>
+                        <td className="px-3 py-2 text-right num">
                           <input
                             type="number"
                             step="0.01"
                             min={0}
                             max={100}
-                            className="w-16 px-1.5 py-1 text-right text-xs border border-slate-300 rounded num"
+                            className="w-16 px-1.5 py-1 text-right text-xs border border-slate-300 rounded num bg-white"
                             value={l.gst}
                             onChange={(e) =>
                               updateCartLine({
@@ -2766,30 +3223,64 @@ export function PurchaseView({
                               })
                             }
                           />
-                        ) : (
-                          `${l.gst}%`
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-right num font-semibold">{formatINR(lt)}</td>
-                      <td className="px-3 py-2 text-xs text-slate-600">
-                        {l.directIssue === 'YES'
-                          ? l.directSplits.map((s) => `${s.department} (${s.qty})`).join(', ')
-                          : 'Store'}
-                      </td>
-                      <td className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setCart((p) => p.filter((_, i) => i !== idx))}
-                          className="text-red-600 hover:underline text-xs cursor-pointer"
-                        >
-                          Remove
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                        </td>
+                        <td className="px-3 py-2 text-right num font-semibold">{formatINR(lt)}</td>
+                        <td className="px-3 py-2 text-xs text-slate-600">
+                          {l.directSplits.length > 1 ? (
+                            <div className="space-y-1">
+                              <div>{l.directSplits.map((s) => `${s.department} (${s.qty})`).join(', ')}</div>
+                              <button
+                                type="button"
+                                onClick={() => updateCartLine({ directIssue: 'NO', directSplits: [] })}
+                                className="text-[11px] text-teal-700 underline cursor-pointer"
+                              >
+                                Reset to Store
+                              </button>
+                            </div>
+                          ) : (
+                            <select
+                              className={`px-2 py-1 text-xs border rounded ${
+                                l.directIssue === 'YES' && currentSingleDept
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900 font-medium'
+                                  : 'border-slate-300 bg-white text-slate-700'
+                              }`}
+                              value={currentSingleDept}
+                              onChange={(e) => {
+                                const dept = e.target.value;
+                                if (dept) {
+                                  updateCartLine({
+                                    directIssue: 'YES',
+                                    directSplits: [{ department: dept, qty: l.qty }],
+                                  });
+                                } else {
+                                  updateCartLine({ directIssue: 'NO', directSplits: [] });
+                                }
+                              }}
+                            >
+                              <option value="">Keep in Store</option>
+                              {sortedDepts.map((d) => (
+                                <option key={d.id} value={d.name}>
+                                  → {d.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setCart((p) => p.filter((_, i) => i !== idx))}
+                            className="text-red-600 hover:underline text-xs cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
 
             {/* Invoice Charges & Grand Total */}
             <div className="bg-slate-50 p-4 border-t border-slate-200 grid grid-cols-2 sm:grid-cols-6 gap-3 items-end">
@@ -3878,6 +4369,413 @@ export function PurchaseView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* ==================== MULTI-ITEM BULK ADD MODAL ==================== */}
+      {bulkAddOpen ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-gradient-to-r from-teal-50 via-white to-emerald-50 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Multi-Item Quick Add (In Current GRN)
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Enter Qty &amp; Rate across multiple items (e.g. all Vegetables for Main Kitchen) and add them all in one click.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkAddOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                aria-label="Close bulk add modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmBulkAdd} className="flex-1 flex flex-col overflow-hidden p-5 space-y-3">
+              {/* Direct Issue bar for ALL entered items */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-emerald-50/70 border border-emerald-200 rounded-lg p-3">
+                <div>
+                  <label className={labelCls}>Direct Issue for ALL Entered Items</label>
+                  <select
+                    className={selectCls}
+                    value={bulkDirectIssue}
+                    onChange={(e) => {
+                      const nextVal = e.target.value as 'YES' | 'NO';
+                      setBulkDirectIssue(nextVal);
+                      if (nextVal === 'YES' && !bulkDirectDept) {
+                        const mk =
+                          sortedDepts.find((d) => isMainKitchenDepartment(d.name))?.name ||
+                          sortedDepts[0]?.name ||
+                          '';
+                        setBulkDirectDept(mk);
+                      }
+                    }}
+                  >
+                    <option value="NO">NO (Keep All in Store)</option>
+                    <option value="YES">YES (Direct Issue All to Dept)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className={labelCls}>Direct Issue Dept / Store</label>
+                  <select
+                    className={`${selectCls} ${
+                      bulkDirectIssue !== 'YES' ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : ''
+                    }`}
+                    disabled={bulkDirectIssue !== 'YES'}
+                    value={bulkDirectIssue === 'YES' ? bulkDirectDept : ''}
+                    onChange={(e) => setBulkDirectDept(e.target.value)}
+                  >
+                    <option value="">{bulkDirectIssue === 'YES' ? 'Select Dept' : ''}</option>
+                    {sortedDepts.map((d) => (
+                      <option key={d.id} value={d.name}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Filter & Search Row */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-center">
+                <input
+                  type="text"
+                  autoFocus
+                  className={inputCls}
+                  value={bulkSearch}
+                  onChange={(e) => setBulkSearch(e.target.value)}
+                  placeholder="Search item name, category..."
+                />
+                <select
+                  className={selectCls}
+                  value={bulkCatFilter}
+                  onChange={(e) => setBulkCatFilter(e.target.value)}
+                >
+                  <option value="">All Categories</option>
+                  {sortedCats.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                {supplier ? (
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={bulkVendorOnly}
+                      onChange={(e) => setBulkVendorOnly(e.target.checked)}
+                    />
+                    <span>Filter by Vendor ({supplier}) items first</span>
+                  </label>
+                ) : (
+                  <div className="text-xs text-slate-500">
+                    Tip: Select a Vendor in GRN header for ★ mapped items &amp; contract rates.
+                  </div>
+                )}
+              </div>
+
+              {/* Multi-item scrollable entry table */}
+              <div className="flex-1 min-h-0 border border-slate-200 rounded-lg overflow-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0 z-10">
+                    <tr>
+                      <th className="px-3 py-2">Item</th>
+                      <th className="px-3 py-2 w-24">UOM</th>
+                      <th className="px-3 py-2 w-28 text-right">Qty *</th>
+                      <th className="px-3 py-2 w-28 text-right">Rate (₹)</th>
+                      <th className="px-3 py-2 w-20 text-right">GST %</th>
+                      <th className="px-3 py-2 w-28 text-right">Est. Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {bulkFilteredItems.slice(0, 200).map((it) => {
+                      const key = normKey(it.name);
+                      const draft = bulkDrafts[key];
+                      const defaultUom =
+                        it.packSize && it.packSize !== 'LOOSE' ? it.packSize : it.uom;
+                      const suggestedRate = suggestItemRate(supplier, it.name, dt);
+                      const qtyNum = Number(draft?.qty || 0);
+                      const rateNum = Number(draft?.rate ?? (suggestedRate > 0 ? suggestedRate : 0));
+                      const gstNum = Number(draft?.gst ?? (it.gst || 0));
+                      const estTot = qtyNum > 0 ? qtyNum * rateNum * (1 + gstNum / 100) : 0;
+                      const isMapped = selectedSupplierMappedSet.has(key);
+                      return (
+                        <tr
+                          key={it.id}
+                          className={qtyNum > 0 ? 'bg-teal-50/60' : 'hover:bg-slate-50'}
+                        >
+                          <td className="px-3 py-1.5">
+                            <div className="font-medium text-slate-900">
+                              {isMapped ? '★ ' : ''}
+                              {it.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500">{it.category}</div>
+                          </td>
+                          <td className="px-3 py-1.5">
+                            <select
+                              className="w-full px-1.5 py-1 text-xs border border-slate-200 rounded bg-white"
+                              value={draft?.uom ?? defaultUom}
+                              onChange={(e) =>
+                                setBulkDrafts((prev) => ({
+                                  ...prev,
+                                  [key]: {
+                                    qty: prev[key]?.qty || '',
+                                    rate:
+                                      prev[key]?.rate ??
+                                      (suggestedRate > 0 ? String(suggestedRate) : ''),
+                                    gst: prev[key]?.gst ?? String(it.gst || 0),
+                                    uom: e.target.value,
+                                  },
+                                }))
+                              }
+                            >
+                              {UOM_OPTIONS.map((u) => (
+                                <option key={u} value={u}>
+                                  {u}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="px-3 py-1.5 text-right">
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              className="w-full px-2 py-1 text-right text-xs border border-slate-300 rounded num bg-white"
+                              value={draft?.qty ?? ''}
+                              onChange={(e) => handleBulkQtyChange(it, e.target.value)}
+                              placeholder="0"
+                            />
+                          </td>
+                          <td className="px-3 py-1.5 text-right">
+                            <input
+                              type="number"
+                              step="0.0001"
+                              min="0"
+                              className="w-full px-2 py-1 text-right text-xs border border-slate-200 rounded num bg-white"
+                              value={
+                                draft?.rate !== undefined
+                                  ? draft.rate
+                                  : suggestedRate > 0
+                                  ? String(suggestedRate)
+                                  : ''
+                              }
+                              onChange={(e) =>
+                                setBulkDrafts((prev) => ({
+                                  ...prev,
+                                  [key]: {
+                                    qty: prev[key]?.qty || '',
+                                    rate: e.target.value,
+                                    gst: prev[key]?.gst ?? String(it.gst || 0),
+                                    uom: prev[key]?.uom ?? defaultUom,
+                                  },
+                                }))
+                              }
+                              placeholder="0.00"
+                            />
+                          </td>
+                          <td className="px-3 py-1.5 text-right">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              max="100"
+                              className="w-full px-1.5 py-1 text-right text-xs border border-slate-200 rounded num bg-white"
+                              value={draft?.gst ?? String(it.gst || 0)}
+                              onChange={(e) =>
+                                setBulkDrafts((prev) => ({
+                                  ...prev,
+                                  [key]: {
+                                    qty: prev[key]?.qty || '',
+                                    rate:
+                                      prev[key]?.rate ??
+                                      (suggestedRate > 0 ? String(suggestedRate) : ''),
+                                    gst: e.target.value,
+                                    uom: prev[key]?.uom ?? defaultUom,
+                                  },
+                                }))
+                              }
+                            />
+                          </td>
+                          <td className="px-3 py-1.5 text-right num font-semibold text-slate-800">
+                            {estTot > 0 ? formatINR(estTot) : '-'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {(() => {
+                let count = 0;
+                let totalEst = 0;
+                for (const it of sortedItems) {
+                  const d = bulkDrafts[normKey(it.name)];
+                  if (!d) continue;
+                  const q = Number(d.qty || 0);
+                  if (!(q > 0)) continue;
+                  count++;
+                  totalEst += q * Number(d.rate || 0) * (1 + Number(d.gst || 0) / 100);
+                }
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+                    <div className="text-xs text-slate-700">
+                      Entered: <strong className="num text-teal-800">{count} item(s)</strong> · Est. Total:{' '}
+                      <strong className="num text-slate-900">{formatINR(totalEst)}</strong>
+                      {bulkDirectIssue === 'YES' && bulkDirectDept ? (
+                        <span className="ml-2 text-emerald-800 font-semibold">
+                          · Direct Issue → {bulkDirectDept}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setBulkAddOpen(false)}
+                        className={btnSecondaryCls}
+                      >
+                        Cancel
+                      </button>
+                      <button type="submit" disabled={count === 0} className={btnPrimaryCls}>
+                        <Plus className="w-4 h-4" />
+                        Add {count || ''} Item{count === 1 ? '' : 's'} to GRN Cart
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* ==================== LOAD REQUISITION INTO GRN MODAL ==================== */}
+      {reqLoadOpen ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-gradient-to-r from-emerald-50 via-white to-teal-50 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Load Requisition directly into GRN
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Load Main Kitchen &amp; Approved Requisition items in 1 click — automatically fills qty, rates, and Direct Issue!
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReqLoadOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                aria-label="Close requisition loader modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 flex-1 flex flex-col overflow-hidden space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-emerald-50/70 border border-emerald-200 rounded-lg p-3">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={reqLoadAutoDirect}
+                    onChange={(e) => setReqLoadAutoDirect(e.target.checked)}
+                  />
+                  Auto-set Direct Issue = YES to Requisition Department (e.g. MAIN KITCHEN) &amp; mark issued on GRN Save
+                </label>
+                <input
+                  type="text"
+                  className={`${inputCls} sm:w-56`}
+                  value={reqLoadSearch}
+                  onChange={(e) => setReqLoadSearch(e.target.value)}
+                  placeholder="Search Req No, Dept, Item..."
+                />
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5">
+                {(() => {
+                  const q = reqLoadSearch.trim().toLowerCase();
+                  const filtered = readyRequisitionsForPo.filter((r) => {
+                    if (!q) return true;
+                    return (
+                      r.reqNo.toLowerCase().includes(q) ||
+                      r.department.toLowerCase().includes(q) ||
+                      r.lines.some((l) => l.item.toLowerCase().includes(q))
+                    );
+                  });
+                  if (filtered.length === 0) {
+                    return (
+                      <div className="text-center py-8 text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg">
+                        No open Main Kitchen Perishable or Approved Requisitions found.
+                      </div>
+                    );
+                  }
+                  return filtered.map((r) => {
+                    const isMain = isMainKitchenDepartment(r.department);
+                    const alreadyLinked = grnLinkedReqs.some((x) => x.id === r.id);
+                    return (
+                      <div
+                        key={r.id}
+                        className="border border-slate-200 rounded-lg p-3 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-slate-900 num text-sm">{r.reqNo}</span>
+                            <span
+                              className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                                isMain
+                                  ? 'text-emerald-900 bg-emerald-100 border-emerald-300'
+                                  : 'text-teal-900 bg-teal-50 border-teal-200'
+                              }`}
+                            >
+                              {r.department}
+                            </span>
+                            <span className="text-xs text-slate-500 num">
+                              {r.dt} · {r.lines.length} item(s) · {r.status}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-700">
+                            {r.lines
+                              .map((l) => {
+                                const rem = Math.max(
+                                  0,
+                                  Number(l.requestedQty || 0) - Number(l.issuedQty || 0)
+                                );
+                                return `${l.item} (${formatQty(rem > 0 ? rem : l.requestedQty)} ${l.uom})`;
+                              })
+                              .join(', ')}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => loadRequisitionIntoGrn(r)}
+                          className={
+                            alreadyLinked ? `${btnSecondaryCls} shrink-0` : `${btnPrimaryCls} shrink-0`
+                          }
+                        >
+                          <ClipboardList className="w-4 h-4" />
+                          {alreadyLinked ? 'Loaded (Add Again)' : 'Load into GRN'}
+                        </button>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+
+              <div className="flex justify-end pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setReqLoadOpen(false)}
+                  className={btnSecondaryCls}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       ) : null}
