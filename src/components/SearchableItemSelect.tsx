@@ -86,7 +86,7 @@ export function SearchableItemSelect<T extends SearchableItemOption>({
   addedSet,
   getRightMeta,
   disabled = false,
-  maxResults = 500,
+  maxResults = 1000,
 }: {
   items: T[];
   value: string;
@@ -139,7 +139,7 @@ export function SearchableItemSelect<T extends SearchableItemOption>({
       }
       return [...notAdded, ...alreadyAdded].slice(0, maxResults);
     }
-    return ranked.slice(0, maxResults);
+    return ranked;
   }, [items, searchText, isFiltering, addedSet, maxResults]);
 
   useEffect(() => {
@@ -151,7 +151,8 @@ export function SearchableItemSelect<T extends SearchableItemOption>({
       setActiveIdx(0);
     }
     setHasNavigated(false);
-  }, [searchText, isFiltering, open, value, filtered]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchText, isFiltering, open]);
 
   useEffect(() => {
     if (!open || !listRef.current) return;

@@ -1123,6 +1123,21 @@ export function PurchaseView({
     });
   }, [sortedVendors, sortedItems, supplier, selectedSupplierMappedSet]);
 
+  const vendorPrioritizedItems = useMemo(() => {
+    const sup = sortedVendors.find((v) => normKey(v.name) === normKey(supplier));
+    const catSet = new Set((sup?.categories || []).map((c) => normKey(c)));
+    if (selectedSupplierMappedSet.size === 0 && catSet.size === 0) return sortedItems;
+    return [...sortedItems].sort((a, b) => {
+      const aMapped = selectedSupplierMappedSet.has(normKey(a.name)) ? 0 : 1;
+      const bMapped = selectedSupplierMappedSet.has(normKey(b.name)) ? 0 : 1;
+      if (aMapped !== bMapped) return aMapped - bMapped;
+      const aCat = catSet.has(normKey(a.category)) ? 0 : 1;
+      const bCat = catSet.has(normKey(b.category)) ? 0 : 1;
+      if (aCat !== bCat) return aCat - bCat;
+      return a.name.localeCompare(b.name);
+    });
+  }, [sortedVendors, sortedItems, supplier, selectedSupplierMappedSet]);
+
   const cartItemSet = useMemo(
     () => new Set(cart.map((c) => normKey(c.item)).filter(Boolean)),
     [cart]
@@ -1721,21 +1736,33 @@ export function PurchaseView({
     setLineQty(val);
     const q = Number(val || 0);
     const r = Number(lineRate || 0);
-    if (q > 0 && r > 0) setLineTaxable((q * r).toFixed(2));
+    if (q > 0 && lineRate !== '' && r >= 0) {
+      setLineTaxable((q * r).toFixed(2));
+    } else if (!val || q <= 0) {
+      setLineTaxable('');
+    }
   };
 
   const handleRateChange = (val: string) => {
     setLineRate(val);
     const q = Number(lineQty || 0);
     const r = Number(val || 0);
-    if (q > 0 && r >= 0) setLineTaxable((q * r).toFixed(2));
+    if (q > 0 && val !== '' && r >= 0) {
+      setLineTaxable((q * r).toFixed(2));
+    } else if (!val) {
+      setLineTaxable('');
+    }
   };
 
   const handleTaxableChange = (val: string) => {
     setLineTaxable(val);
     const q = Number(lineQty || 0);
     const t = Number(val || 0);
-    if (q > 0 && t >= 0) setLineRate((t / q).toFixed(4));
+    if (q > 0 && val !== '' && t >= 0) {
+      setLineRate((t / q).toFixed(4));
+    } else if (!val) {
+      setLineRate('');
+    }
   };
 
   const addPurchaseLine = () => {
@@ -3274,18 +3301,7 @@ export function PurchaseView({
                 </div>
               </div>
               <SearchableItemSelect
-                items={
-                  lineItem &&
-                  !vendorFilteredItems.some((it) => normKey(it.name) === normKey(lineItem))
-                    ? [
-                        ...vendorFilteredItems,
-                        sortedItems.find((it) => normKey(it.name) === normKey(lineItem)) || {
-                          id: `cur_${normKey(lineItem)}`,
-                          name: lineItem,
-                        },
-                      ]
-                    : vendorFilteredItems
-                }
+                items={vendorPrioritizedItems}
                 value={lineItem}
                 onSelect={handleSelectPurchaseItem}
                 mappedSet={selectedSupplierMappedSet}
@@ -3489,7 +3505,27 @@ export function PurchaseView({
             </div>
           </div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs">
+            <div className="text-xs flex flex-wrap items-center gap-2">
+              {(() => {
+                const q = Number(lineQty || 0);
+                const r = Number(lineRate || 0);
+                const gstPct = Math.min(100, Math.max(0, Number(lineGst || 0)));
+                const taxable = lineTaxable !== '' ? Math.max(0, Number(lineTaxable || 0)) : Math.max(0, q * r);
+                const gstAmt = (taxable * gstPct) / 100;
+                const lineTotal = taxable + gstAmt;
+                if (q > 0 || taxable > 0) {
+                  return (
+                    <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded bg-slate-100 border border-slate-200 text-slate-800 num">
+                      <span>Taxable: <strong>{formatINR(taxable)}</strong></span>
+                      <span className="text-slate-400">+</span>
+                      <span>GST ({formatQty(gstPct)}%): <strong>{formatINR(gstAmt)}</strong></span>
+                      <span className="text-slate-400">=</span>
+                      <span className="text-teal-800 font-semibold">Line Total: {formatINR(lineTotal)}</span>
+                    </span>
+                  );
+                }
+                return null;
+              })()}
               {lineDirectIssue === 'YES' && lineDirectDept ? (
                 <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-900">
                   Direct Issue stays ON for next lines: <strong>{lineDirectDept}</strong>
