@@ -32,6 +32,7 @@ import {
   SectionHeader,
   selectCls,
 } from './UiPrimitives';
+import { SearchableItemSelect } from './SearchableItemSelect';
 
 interface DraftIssueLine {
   item: string;
@@ -691,12 +692,12 @@ export function DispatchView({
           <div className="border-t border-slate-100 pt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
             <div className="lg:col-span-2">
               <label className={labelCls}>Item *</label>
-              <select className={selectCls} value={item} onChange={(e) => handleSelectItem(e.target.value)}>
-                <option value="">Select Item</option>
-                {sortedItems.map((it) => (
-                  <option key={it.id} value={it.name}>{it.name}</option>
-                ))}
-              </select>
+              <SearchableItemSelect
+                items={sortedItems}
+                value={item}
+                onSelect={handleSelectItem}
+                placeholder="Type any words to search item..."
+              />
             </div>
             <div>
               <label className={labelCls}>Qty *</label>

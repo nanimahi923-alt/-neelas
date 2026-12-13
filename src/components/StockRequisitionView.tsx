@@ -61,6 +61,7 @@ import {
   SectionHeader,
   selectCls,
 } from './UiPrimitives';
+import { rankItemMatches, SearchableItemSelect } from './SearchableItemSelect';
 
 const STATUS_FILTERS: ('ALL' | StockRequisitionStatus)[] = [
   'ALL',
@@ -218,22 +219,18 @@ export function StockRequisitionView({
   const isCurrentMainKitchen = isMainKitchenDepartment(effectiveDepartment);
 
   const filteredSelectItems = useMemo(() => {
-    const q = itemSearch.trim().toLowerCase();
-    return sortedItems.filter((i) => {
-      if (
-        itemNatureFilter !== 'ALL' &&
-        classifyItemNature(i, undefined, data.categories) !== itemNatureFilter
-      ) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        i.name.toLowerCase().includes(q) ||
-        (i.category || '').toLowerCase().includes(q) ||
-        (i.subCategory || '').toLowerCase().includes(q) ||
-        (i.hsnCode || '').toLowerCase().includes(q)
-      );
-    });
+    const natureFiltered =
+      itemNatureFilter === 'ALL'
+        ? sortedItems
+        : sortedItems.filter(
+            (i) => classifyItemNature(i, undefined, data.categories) === itemNatureFilter
+          );
+    return rankItemMatches(natureFiltered, itemSearch, (i) => [
+      i.category,
+      i.subCategory,
+      i.brand,
+      i.hsnCode,
+    ]);
   }, [sortedItems, itemSearch, itemNatureFilter, data.categories]);
 
   const selectedMaster = useMemo(
@@ -1143,40 +1140,25 @@ export function StockRequisitionView({
 
           <div className="border-t border-slate-100 pt-4 space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2.5 items-end">
-              <div>
-                <label className={labelCls}>Filter Items</label>
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-                  <input
-                    type="text"
-                    className={`${inputCls} pl-8`}
-                    value={itemSearch}
-                    onChange={(e) => setItemSearch(e.target.value)}
-                    placeholder="Type item name..."
-                  />
-                </div>
-              </div>
-              <div className="lg:col-span-2">
-                <label className={labelCls}>Item *</label>
-                <select
-                  className={selectCls}
+              <div className="lg:col-span-3">
+                <label className={labelCls}>Item * (Type any words to search)</label>
+                <SearchableItemSelect
+                  items={filteredSelectItems}
                   value={item}
-                  onChange={(e) => handleSelectItem(e.target.value)}
-                >
-                  <option value="">Select Item ({filteredSelectItems.length})</option>
-                  {filteredSelectItems.map((it) => {
-                    const sum = canViewStoreStock ? stockMap.get(normKey(it.name)) : undefined;
-                    const avail = sum ? sum.closing : 0;
+                  onSelect={(nm) => {
+                    setItemSearch('');
+                    handleSelectItem(nm);
+                  }}
+                  placeholder="Type any words to search item..."
+                  getRightMeta={(it) => {
                     const natTag = itemNatureLabel(classifyItemNature(it, undefined, data.categories));
-                    return (
-                      <option key={it.id} value={it.name}>
-                        {canViewStoreStock
-                          ? `${it.name} [${natTag}] · Store: ${formatQty(avail)} ${it.uom}`
-                          : `${it.name} [${natTag}] (${it.uom})`}
-                      </option>
-                    );
-                  })}
-                </select>
+                    if (canViewStoreStock) {
+                      const avail = stockMap.get(normKey(it.name))?.closing || 0;
+                      return `${natTag} · Store: ${formatQty(avail)} ${it.uom}`;
+                    }
+                    return `${natTag} · ${it.uom}`;
+                  }}
+                />
               </div>
               <div>
                 <label className={labelCls}>Request Qty *</label>

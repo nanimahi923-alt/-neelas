@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, ChevronDown, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { CheckCircle2, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import type { TabKey, WorkspaceData } from '../types/inventory';
 import { PACK_TYPES, UOM_OPTIONS } from '../types/inventory';
 import { clampStr, removeSubdoc, saveSubdoc } from '../services/firestoreService';
@@ -29,129 +29,7 @@ import {
   SectionHeader,
   selectCls,
 } from './UiPrimitives';
-
-function SearchableItemSelect({
-  items,
-  value,
-  onSelect,
-  placeholder = 'Search & select item...',
-}: {
-  items: WorkspaceData['items'];
-  value: string;
-  onSelect: (itemName: string) => void;
-  placeholder?: string;
-}) {
-  const [query, setQuery] = useState(value);
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setQuery(value);
-  }, [value]);
-
-  useEffect(() => {
-    const onDocDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-        setQuery(value);
-      }
-    };
-    document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
-  }, [value]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const list =
-      !q || (value && q === value.trim().toLowerCase())
-        ? items
-        : items.filter(
-            (it) =>
-              it.name.toLowerCase().includes(q) ||
-              (it.brand || '').toLowerCase().includes(q) ||
-              (it.category || '').toLowerCase().includes(q)
-          );
-    return list.slice(0, 80);
-  }, [items, query, value]);
-
-  return (
-    <div ref={wrapRef} className="relative">
-      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-      <input
-        type="text"
-        className={`${inputCls} pl-8 pr-12`}
-        value={query}
-        placeholder={placeholder}
-        onFocus={() => setOpen(true)}
-        onChange={(e) => {
-          const val = e.target.value;
-          setQuery(val);
-          setOpen(true);
-          if (!val.trim()) onSelect('');
-        }}
-      />
-      <div className="absolute right-2 top-2 flex items-center gap-0.5">
-        {query ? (
-          <button
-            type="button"
-            onClick={() => {
-              setQuery('');
-              onSelect('');
-              setOpen(true);
-            }}
-            className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-            title="Clear item"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        ) : null}
-        <button
-          type="button"
-          onClick={() => setOpen((o) => !o)}
-          className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-          title="Toggle item list"
-        >
-          <ChevronDown className="w-4 h-4" />
-        </button>
-      </div>
-      {open ? (
-        <div className="absolute z-30 mt-1 w-full max-h-60 overflow-y-auto bg-white border border-slate-200 rounded-md shadow-lg divide-y divide-slate-100">
-          {filtered.length ? (
-            filtered.map((it) => {
-              const isSelected = normKey(it.name) === normKey(value);
-              return (
-                <button
-                  key={it.id}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    setQuery(it.name);
-                    setOpen(false);
-                    onSelect(it.name);
-                  }}
-                  className={`w-full text-left px-3 py-2 text-sm flex items-center justify-between gap-2 hover:bg-teal-50 cursor-pointer ${
-                    isSelected ? 'bg-teal-50 font-semibold text-teal-900' : 'text-slate-800'
-                  }`}
-                >
-                  <span className="truncate">{it.name}</span>
-                  <span className="text-[11px] text-slate-500 shrink-0">
-                    {it.packSize && it.packSize !== 'LOOSE'
-                      ? `${it.packSize} (${it.packQty} ${it.uom})`
-                      : it.uom}
-                  </span>
-                </button>
-              );
-            })
-          ) : (
-            <div className="px-3 py-2.5 text-xs text-slate-500">
-              No items match &quot;{query}&quot;
-            </div>
-          )}
-        </div>
-      ) : null}
-    </div>
-  );
-}
+import { SearchableItemSelect } from './SearchableItemSelect';
 
 export function OpeningWastageExpensesView({
   activeTab,
@@ -647,18 +525,16 @@ export function OpeningWastageExpensesView({
             </div>
             <div>
               <label className={labelCls}>Item *</label>
-              <select
-                className={selectCls}
+              <SearchableItemSelect
+                items={sortedItems}
                 value={wItem}
-                onChange={(e) => {
-                  setWItem(e.target.value);
-                  const it = sortedItems.find((i) => normKey(i.name) === normKey(e.target.value));
+                placeholder="Type any words to search item..."
+                onSelect={(nm) => {
+                  setWItem(nm);
+                  const it = sortedItems.find((i) => normKey(i.name) === normKey(nm));
                   if (it) setWUnit(it.uom || 'NOS');
                 }}
-              >
-                <option value="">Select Item</option>
-                {sortedItems.map((it) => <option key={it.id} value={it.name}>{it.name}</option>)}
-              </select>
+              />
             </div>
             {overallSum ? (
               <div

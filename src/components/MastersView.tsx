@@ -54,6 +54,7 @@ import {
   SectionHeader,
   selectCls,
 } from './UiPrimitives';
+import { rankItemMatches, SearchableItemSelect } from './SearchableItemSelect';
 
 interface MastersProps {
   activeTab: TabKey;
@@ -260,8 +261,7 @@ export function MastersView({
   );
 
   const filteredItems = useMemo(() => {
-    const q = itemSearch.trim().toLowerCase();
-    return sortedItems.filter((it) => {
+    const preFiltered = sortedItems.filter((it) => {
       if (
         itemCatFilter !== 'ALL' &&
         normKey(it.category) !== normKey(itemCatFilter) &&
@@ -275,15 +275,14 @@ export function MastersView({
       ) {
         return false;
       }
-      if (!q) return true;
-      return (
-        it.name.toLowerCase().includes(q) ||
-        (it.hsnCode || '').toLowerCase().includes(q) ||
-        (it.brand || '').toLowerCase().includes(q) ||
-        (it.category || '').toLowerCase().includes(q) ||
-        (it.subCategory || '').toLowerCase().includes(q)
-      );
+      return true;
     });
+    return rankItemMatches(preFiltered, itemSearch, (it) => [
+      it.hsnCode,
+      it.brand,
+      it.category,
+      it.subCategory,
+    ]);
   }, [sortedItems, itemSearch, itemCatFilter, itemNatureFilter, data.categories]);
 
   const misclassifiedItems: ItemAuditSuggestion[] = useMemo(
@@ -3087,14 +3086,12 @@ export function MastersView({
           >
             <div className="sm:col-span-2">
               <label className={labelCls}>Item *</label>
-              <select className={selectCls} value={ivItem} onChange={(e) => setIvItem(e.target.value)}>
-                <option value="">Select Item</option>
-                {sortedItems.map((it) => (
-                  <option key={it.id} value={it.name}>
-                    {it.name}
-                  </option>
-                ))}
-              </select>
+              <SearchableItemSelect
+                items={sortedItems}
+                value={ivItem}
+                onSelect={setIvItem}
+                placeholder="Type any words to search item..."
+              />
             </div>
             <div>
               <label className={labelCls}>Vendor *</label>
@@ -3205,14 +3202,12 @@ export function MastersView({
             </div>
             <div>
               <label className={labelCls}>Item *</label>
-              <select className={selectCls} value={cItem} onChange={(e) => setCItem(e.target.value)}>
-                <option value="">Select Item</option>
-                {sortedItems.map((it) => (
-                  <option key={it.id} value={it.name}>
-                    {it.name} ({it.packSize})
-                  </option>
-                ))}
-              </select>
+              <SearchableItemSelect
+                items={sortedItems}
+                value={cItem}
+                onSelect={setCItem}
+                placeholder="Type any words to search item..."
+              />
             </div>
             <div>
               <label className={labelCls}>Agreed Rate per Purchase UOM (₹) *</label>
@@ -3450,22 +3445,25 @@ export function MastersView({
                 <option value="ITEM">Raw Item</option>
                 <option value="SUB_RECIPE">Sub-Recipe</option>
               </select>
-              <select className={selectCls} value={rlItem} onChange={(e) => setRlItem(e.target.value)}>
-                <option value="">Select...</option>
-                {rlLineType === 'ITEM'
-                  ? sortedItems.map((it) => (
-                      <option key={it.id} value={it.name}>
-                        {it.name}
+              {rlLineType === 'ITEM' ? (
+                <SearchableItemSelect
+                  items={sortedItems}
+                  value={rlItem}
+                  onSelect={setRlItem}
+                  placeholder="Type any words to search item..."
+                />
+              ) : (
+                <select className={selectCls} value={rlItem} onChange={(e) => setRlItem(e.target.value)}>
+                  <option value="">Select Sub-Recipe...</option>
+                  {data.recipes
+                    .filter((r) => r.recipeType === 'SUB')
+                    .map((r) => (
+                      <option key={r.id} value={r.name}>
+                        {r.name}
                       </option>
-                    ))
-                  : data.recipes
-                      .filter((r) => r.recipeType === 'SUB')
-                      .map((r) => (
-                        <option key={r.id} value={r.name}>
-                          {r.name}
-                        </option>
-                      ))}
-              </select>
+                    ))}
+                </select>
+              )}
             </div>
             <div className="flex gap-2">
               <input

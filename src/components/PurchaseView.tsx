@@ -63,6 +63,11 @@ import {
   SectionHeader,
   selectCls,
 } from './UiPrimitives';
+import {
+  matchesMultiWordQuery,
+  rankItemMatches,
+  SearchableItemSelect,
+} from './SearchableItemSelect';
 
 interface DraftPurchaseLine {
   item: string;
@@ -312,14 +317,12 @@ export function PurchaseView({
   };
 
   const nvFilteredItems = useMemo(() => {
-    const q = nvItemSearch.trim().toLowerCase();
-    return sortedItems.filter(
-      (it) =>
-        !q ||
-        it.name.toLowerCase().includes(q) ||
-        it.category.toLowerCase().includes(q) ||
-        (it.brand || '').toLowerCase().includes(q)
-    );
+    return rankItemMatches(sortedItems, nvItemSearch, (it) => [
+      it.category,
+      it.subCategory,
+      it.brand,
+      it.hsnCode,
+    ]);
   }, [sortedItems, nvItemSearch]);
 
   const handleSaveQuickNewVendor = async (e: React.FormEvent) => {
@@ -1836,17 +1839,16 @@ export function PurchaseView({
   };
 
   const bulkFilteredItems = useMemo(() => {
-    const q = bulkSearch.trim().toLowerCase();
     const base = bulkVendorOnly && supplier ? vendorFilteredItems : sortedItems;
-    return base.filter((it) => {
-      if (bulkCatFilter && normKey(it.category) !== normKey(bulkCatFilter)) return false;
-      if (!q) return true;
-      return (
-        it.name.toLowerCase().includes(q) ||
-        it.category.toLowerCase().includes(q) ||
-        (it.brand || '').toLowerCase().includes(q)
-      );
-    });
+    const catMatched = bulkCatFilter
+      ? base.filter((it) => normKey(it.category) === normKey(bulkCatFilter))
+      : base;
+    return rankItemMatches(catMatched, bulkSearch, (it) => [
+      it.category,
+      it.subCategory,
+      it.brand,
+      it.hsnCode,
+    ]);
   }, [bulkVendorOnly, supplier, vendorFilteredItems, sortedItems, bulkSearch, bulkCatFilter]);
 
   const handleBulkQtyChange = (it: ItemDoc, qtyStr: string) => {
@@ -2784,14 +2786,13 @@ export function PurchaseView({
             </div>
             <div>
               <label className={labelCls}>Item / Material *</label>
-              <select className={selectCls} value={poItem} onChange={(e) => handlePoItemSelect(e.target.value)}>
-                <option value="">Select Item</option>
-                {sortedItems.map((it) => (
-                  <option key={it.id} value={it.name}>
-                    {it.name} [{itemNatureLabel(classifyItemNature(it, undefined, data.categories))}]
-                  </option>
-                ))}
-              </select>
+              <SearchableItemSelect
+                items={sortedItems}
+                value={poItem}
+                onSelect={handlePoItemSelect}
+                placeholder="Type any words to search item..."
+                getRightMeta={(it) => itemNatureLabel(classifyItemNature(it, undefined, data.categories))}
+              />
               {selectedPoItemMissingMainReq ? (
                 <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1">
                   Perishable item — no active MAIN KITCHEN Stock Requisition found. Raise a Main Kitchen requisition before saving PO.
@@ -3261,29 +3262,24 @@ export function PurchaseView({
                   </button>
                 </div>
               </div>
-              <select
-                className={selectCls}
+              <SearchableItemSelect
+                items={
+                  lineItem &&
+                  !vendorFilteredItems.some((it) => normKey(it.name) === normKey(lineItem))
+                    ? [
+                        ...vendorFilteredItems,
+                        sortedItems.find((it) => normKey(it.name) === normKey(lineItem)) || {
+                          id: `cur_${normKey(lineItem)}`,
+                          name: lineItem,
+                        },
+                      ]
+                    : vendorFilteredItems
+                }
                 value={lineItem}
-                onChange={(e) => handleSelectPurchaseItem(e.target.value)}
-              >
-                <option value="">Select Item</option>
-                {vendorFilteredItems.map((it) => {
-                  const packDesc =
-                    it.packSize && it.packSize !== 'LOOSE'
-                      ? `1 ${it.packSize} = ${formatQty(it.packQty)} ${it.packCapacityUom || it.uom}`
-                      : `LOOSE (${it.uom})`;
-                  const isMapped = selectedSupplierMappedSet.has(normKey(it.name));
-                  return (
-                    <option key={it.id} value={it.name}>
-                      {isMapped ? '★ ' : ''}{it.name} ({it.category}) · {packDesc}
-                    </option>
-                  );
-                })}
-                {lineItem &&
-                !vendorFilteredItems.some((it) => normKey(it.name) === normKey(lineItem)) ? (
-                  <option value={lineItem}>{lineItem}</option>
-                ) : null}
-              </select>
+                onSelect={handleSelectPurchaseItem}
+                mappedSet={selectedSupplierMappedSet}
+                placeholder="Type any words to search item (e.g. fresh cream 250)..."
+              />
             </div>
             <div>
               <label className={labelCls}>Purchase UOM</label>
@@ -4659,21 +4655,15 @@ export function PurchaseView({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className={labelCls}>Target Item *</label>
-                    <select
-                      className={selectCls}
+                    <SearchableItemSelect
+                      items={sortedItems}
                       value={qmItem}
-                      onChange={(e) => {
-                        setQmItem(e.target.value);
-                        loadMapSelectionsForItem(e.target.value);
+                      onSelect={(name) => {
+                        setQmItem(name);
+                        if (name) loadMapSelectionsForItem(name);
                       }}
-                    >
-                      <option value="">Select Item</option>
-                      {sortedItems.map((it) => (
-                        <option key={it.id} value={it.name}>
-                          {it.name} ({it.category})
-                        </option>
-                      ))}
-                    </select>
+                      placeholder="Type item name to search..."
+                    />
                   </div>
                   <div>
                     <label className={labelCls}>Item Assigned Dept</label>
@@ -4740,19 +4730,16 @@ export function PurchaseView({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {qmMode === 'BY_VENDOR'
-                      ? sortedItems
-                          .filter((it) => {
-                            const q = qmSearch.trim().toLowerCase();
-                            const matchQ =
-                              !q ||
-                              it.name.toLowerCase().includes(q) ||
-                              it.category.toLowerCase().includes(q);
-                            if (!matchQ) return false;
+                      ? rankItemMatches(
+                          sortedItems.filter((it) => {
                             const isMapped = Boolean(qmCheckedKeys[normKey(it.name)]);
                             if (qmFilter === 'MAPPED') return isMapped;
                             if (qmFilter === 'UNMAPPED') return !isMapped;
                             return true;
-                          })
+                          }),
+                          qmSearch,
+                          (it) => [it.category, it.subCategory, it.brand]
+                        )
                           .slice(0, 200)
                           .map((it) => {
                             const key = normKey(it.name);
@@ -5209,15 +5196,15 @@ export function PurchaseView({
 
               <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5">
                 {(() => {
-                  const q = reqLoadSearch.trim().toLowerCase();
-                  const filtered = readyRequisitionsForPo.filter((r) => {
-                    if (!q) return true;
-                    return (
-                      r.reqNo.toLowerCase().includes(q) ||
-                      r.department.toLowerCase().includes(q) ||
-                      r.lines.some((l) => l.item.toLowerCase().includes(q))
-                    );
-                  });
+                  const filtered = readyRequisitionsForPo.filter((r) =>
+                    matchesMultiWordQuery(
+                      reqLoadSearch,
+                      r.reqNo,
+                      r.department,
+                      r.requestedBy,
+                      ...r.lines.map((l) => l.item),
+                    ),
+                  );
                   if (filtered.length === 0) {
                     return (
                       <div className="text-center py-8 text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg">

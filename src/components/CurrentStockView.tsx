@@ -43,6 +43,7 @@ import {
   SectionHeader,
   selectCls,
 } from './UiPrimitives';
+import { matchesMultiWordQuery, scoreItemMatch } from './SearchableItemSelect';
 
 interface AuditRow {
   id: string;
@@ -192,8 +193,8 @@ export function CurrentStockView({
   );
 
   const rows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return allRows.filter(({ item, status, isNonMoving }) => {
+    const q = search.trim();
+    const filtered = allRows.filter(({ item, status, isNonMoving }) => {
       if (catFilter !== 'ALL' && item.category !== catFilter) return false;
       if (statusFilter === 'NON-MOVING') {
         if (!isNonMoving) return false;
@@ -201,14 +202,23 @@ export function CurrentStockView({
         return false;
       }
       if (q) {
-        return (
-          item.name.toLowerCase().includes(q) ||
-          item.category.toLowerCase().includes(q) ||
-          (item.brand || '').toLowerCase().includes(q)
+        return matchesMultiWordQuery(
+          q,
+          item.name,
+          item.category,
+          item.subCategory,
+          item.brand,
+          item.hsnCode
         );
       }
       return true;
     });
+    if (!q) return filtered;
+    return [...filtered].sort(
+      (a, b) =>
+        scoreItemMatch(a.item.name, q, a.item.category, a.item.subCategory, a.item.brand, a.item.hsnCode) -
+        scoreItemMatch(b.item.name, q, b.item.category, b.item.subCategory, b.item.brand, b.item.hsnCode)
+    );
   }, [allRows, search, catFilter, statusFilter]);
 
   const totalValue = useMemo(
