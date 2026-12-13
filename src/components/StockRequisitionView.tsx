@@ -175,6 +175,10 @@ export function StockRequisitionView({
   const [uom, setUom] = useState('KG');
   const [lineNote, setLineNote] = useState('');
   const [cart, setCart] = useState<StockRequisitionLine[]>([]);
+  const cartItemSet = useMemo(
+    () => new Set(cart.map((c) => normKey(c.item)).filter(Boolean)),
+    [cart]
+  );
   const [saving, setSaving] = useState(false);
 
   // ==================== REGISTER & MODALS ====================
@@ -1149,6 +1153,7 @@ export function StockRequisitionView({
                     setItemSearch('');
                     handleSelectItem(nm);
                   }}
+                  addedSet={cartItemSet}
                   placeholder="Type any words to search item..."
                   getRightMeta={(it) => {
                     const natTag = itemNatureLabel(classifyItemNature(it, undefined, data.categories));

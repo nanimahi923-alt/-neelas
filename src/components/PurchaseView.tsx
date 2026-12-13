@@ -1123,6 +1123,16 @@ export function PurchaseView({
     });
   }, [sortedVendors, sortedItems, supplier, selectedSupplierMappedSet]);
 
+  const cartItemSet = useMemo(
+    () => new Set(cart.map((c) => normKey(c.item)).filter(Boolean)),
+    [cart]
+  );
+
+  const poCartItemSet = useMemo(
+    () => new Set(poLines.map((c) => normKey(c.item)).filter(Boolean)),
+    [poLines]
+  );
+
   const lastPurchaseRateMap = useMemo(() => {
     const byVendorItem = new Map<string, number>();
     const byItem = new Map<string, number>();
@@ -2790,6 +2800,7 @@ export function PurchaseView({
                 items={sortedItems}
                 value={poItem}
                 onSelect={handlePoItemSelect}
+                addedSet={poCartItemSet}
                 placeholder="Type any words to search item..."
                 getRightMeta={(it) => itemNatureLabel(classifyItemNature(it, undefined, data.categories))}
               />
@@ -3278,6 +3289,7 @@ export function PurchaseView({
                 value={lineItem}
                 onSelect={handleSelectPurchaseItem}
                 mappedSet={selectedSupplierMappedSet}
+                addedSet={cartItemSet}
                 placeholder="Type any words to search item (e.g. fresh cream 250)..."
               />
             </div>

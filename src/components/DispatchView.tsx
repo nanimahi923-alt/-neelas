@@ -78,6 +78,10 @@ export function DispatchView({
   const [issueUom, setIssueUom] = useState('KG');
   const [note, setNote] = useState('');
   const [cart, setCart] = useState<DraftIssueLine[]>([]);
+  const cartItemSet = useMemo(
+    () => new Set(cart.map((c) => normKey(c.item)).filter(Boolean)),
+    [cart]
+  );
   const [saving, setSaving] = useState(false);
 
   const [search, setSearch] = useState('');
@@ -696,6 +700,7 @@ export function DispatchView({
                 items={sortedItems}
                 value={item}
                 onSelect={handleSelectItem}
+                addedSet={cartItemSet}
                 placeholder="Type any words to search item..."
               />
             </div>
