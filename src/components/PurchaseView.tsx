@@ -200,8 +200,13 @@ export function PurchaseView({
   const [lineTaxable, setLineTaxable] = useState('');
   const [lineGst, setLineGst] = useState('0');
   const [lineExpiry, setLineExpiry] = useState('');
-  const [lineDirectIssue, setLineDirectIssue] = useState<'YES' | 'NO'>('NO');
+  const [lineDirectIssue, setLineDirectIssue] = useState<'YES' | 'NO' | 'SPLIT'>('NO');
   const [lineDirectDept, setLineDirectDept] = useState('');
+  const [lineDirectSplits, setLineDirectSplits] = useState<
+    { department: string; qty: string }[]
+  >([{ department: '', qty: '' }]);
+  const [splitModalIdx, setSplitModalIdx] = useState<number | null>(null);
+  const [splitModalRows, setSplitModalRows] = useState<{ department: string; qty: string }[]>([]);
 
   const [cart, setCart] = useState<DraftPurchaseLine[]>([]);
   const [cartBulkDept, setCartBulkDept] = useState('');
@@ -1777,6 +1782,36 @@ export function PurchaseView({
       notify('error', 'Select Direct Dept / Store or switch Direct Issue to NO (Keep in Store).');
       return;
     }
+
+    let splits: { department: string; qty: number }[] = [];
+    if (lineDirectIssue === 'YES' && lineDirectDept) {
+      splits = [{ department: lineDirectDept, qty }];
+    } else if (lineDirectIssue === 'SPLIT') {
+      const merged = new Map<string, { department: string; qty: number }>();
+      for (const row of lineDirectSplits) {
+        const d = row.department.trim();
+        const sq = Number(row.qty || 0);
+        if (!d || sq <= 0) continue;
+        const k = normKey(d);
+        const existing = merged.get(k);
+        if (existing) existing.qty += sq;
+        else merged.set(k, { department: d, qty: sq });
+      }
+      splits = Array.from(merged.values());
+      if (splits.length === 0) {
+        notify('error', 'Add at least one Department with positive qty in Multi-Dept Split, or switch to Store.');
+        return;
+      }
+      const splitTotal = splits.reduce((s, sp) => s + sp.qty, 0);
+      if (splitTotal > qty + 1e-6) {
+        notify(
+          'error',
+          `Total split issue qty (${formatQty(splitTotal)}) cannot exceed purchased qty (${formatQty(qty)}).`
+        );
+        return;
+      }
+    }
+
     const it = sortedItems.find((i) => normKey(i.name) === normKey(lineItem));
     const cat = lineCategory || it?.category || 'GENERAL';
     const baseU = it?.uom || linePackCapacityUom || lineUom;
@@ -1787,10 +1822,6 @@ export function PurchaseView({
       (normKey(lineUom) === normKey(baseU) &&
         Math.abs(effPackQty - 1) < 1e-9 &&
         normKey(effPackCapUom) === normKey(baseU));
-    const splits =
-      lineDirectIssue === 'YES' && lineDirectDept
-        ? [{ department: lineDirectDept, qty }]
-        : [];
 
     setCart((prev) => [
       ...prev,
@@ -1812,7 +1843,14 @@ export function PurchaseView({
       },
     ]);
 
-    // Keep lineDirectIssue & lineDirectDept sticky so adding 15-20 items to the same dept (e.g. MAIN KITCHEN) doesn't reset every single line.
+    // Keep lineDirectIssue & lineDirectDept sticky for single-dept bulk entry; clear split qtys so next item starts fresh.
+    if (lineDirectIssue === 'SPLIT') {
+      setLineDirectSplits((prev) =>
+        prev.some((r) => r.department)
+          ? prev.map((r) => ({ ...r, qty: '' }))
+          : [{ department: '', qty: '' }]
+      );
+    }
     setLineItem('');
     setLineBrand('');
     setLineHsn('');
@@ -1867,9 +1905,9 @@ export function PurchaseView({
       Boolean(supplier) &&
       (selectedSupplierMappedSet.size > 0 || (sup?.categories?.length || 0) > 0);
     setBulkVendorOnly(hasVendorFilter);
-    setBulkDirectIssue(lineDirectIssue);
+    setBulkDirectIssue(lineDirectIssue === 'NO' ? 'NO' : 'YES');
     setBulkDirectDept(
-      lineDirectIssue === 'YES' ? lineDirectDept || mainKitchen : lineDirectDept || mainKitchen
+      lineDirectIssue !== 'NO' ? lineDirectDept || mainKitchen : lineDirectDept || mainKitchen
     );
     setBulkDrafts({});
     setBulkAddOpen(true);
@@ -2082,6 +2120,8 @@ export function PurchaseView({
     setLineExpiry('');
     setLineDirectIssue('NO');
     setLineDirectDept('');
+    setLineDirectSplits([{ department: '', qty: '' }]);
+    setSplitModalIdx(null);
     setPayMode('CASH');
     setPayDate(todayStr());
     setPayTime(nowTimeHm());
@@ -3476,34 +3516,158 @@ export function PurchaseView({
                 className={selectCls}
                 value={lineDirectIssue}
                 onChange={(e) => {
-                  const nextVal = e.target.value as 'YES' | 'NO';
+                  const nextVal = e.target.value as 'YES' | 'NO' | 'SPLIT';
                   setLineDirectIssue(nextVal);
                   if (nextVal === 'NO') {
                     setLineDirectDept('');
+                  } else if (nextVal === 'SPLIT') {
+                    setLineDirectSplits((prev) => {
+                      if (prev.length >= 2) return prev;
+                      const firstDept = prev[0]?.department || lineDirectDept || '';
+                      return [
+                        { department: firstDept, qty: prev[0]?.qty || '' },
+                        { department: '', qty: '' },
+                      ];
+                    });
                   }
                 }}
               >
                 <option value="NO">NO (Keep in Store)</option>
-                <option value="YES">YES (Issue Directly)</option>
+                <option value="YES">YES (Single Dept)</option>
+                <option value="SPLIT">SPLIT (Multiple Depts)</option>
               </select>
             </div>
             <div>
               <label className={labelCls}>Direct Dept / Store</label>
-              <select
-                className={`${selectCls} ${
-                  lineDirectIssue !== 'YES' ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : ''
-                }`}
-                disabled={lineDirectIssue !== 'YES'}
-                value={lineDirectIssue === 'YES' ? lineDirectDept : ''}
-                onChange={(e) => setLineDirectDept(e.target.value)}
-              >
-                <option value="">{lineDirectIssue === 'YES' ? 'Select Dept' : ''}</option>
-                {sortedDepts.map((d) => (
-                  <option key={d.id} value={d.name}>{d.name}</option>
-                ))}
-              </select>
+              {lineDirectIssue === 'SPLIT' ? (
+                <div className="px-2.5 py-2 text-xs font-medium rounded-md border border-indigo-200 bg-indigo-50 text-indigo-900">
+                  Multi-Dept ({lineDirectSplits.filter((s) => s.department && Number(s.qty || 0) > 0).length} selected)
+                </div>
+              ) : (
+                <select
+                  className={`${selectCls} ${
+                    lineDirectIssue !== 'YES' ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : ''
+                  }`}
+                  disabled={lineDirectIssue !== 'YES'}
+                  value={lineDirectIssue === 'YES' ? lineDirectDept : ''}
+                  onChange={(e) => setLineDirectDept(e.target.value)}
+                >
+                  <option value="">{lineDirectIssue === 'YES' ? 'Select Dept' : ''}</option>
+                  {sortedDepts.map((d) => (
+                    <option key={d.id} value={d.name}>{d.name}</option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
+
+          {lineDirectIssue === 'SPLIT' ? (
+            (() => {
+              const pQty = Math.max(0, Number(lineQty || 0));
+              const splitSum = lineDirectSplits.reduce(
+                (s, r) => s + (r.department ? Math.max(0, Number(r.qty || 0)) : 0),
+                0
+              );
+              const remStore = Math.max(0, pQty - splitSum);
+              const over = splitSum > pQty + 1e-6;
+              return (
+                <div className="mt-3 p-3 rounded-lg border border-indigo-200 bg-indigo-50/60 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="font-semibold text-indigo-950">
+                        Split Single Item Across Multiple Departments
+                      </span>
+                      <span className="text-slate-700 num">
+                        Purchased: <strong>{formatQty(pQty)} {lineUom}</strong>
+                      </span>
+                      <span className={`num font-semibold ${over ? 'text-red-700' : 'text-indigo-900'}`}>
+                        Direct Issued: {formatQty(splitSum)} {lineUom}
+                      </span>
+                      <span className="text-emerald-900 num">
+                        Left in Store: <strong>{formatQty(remStore)} {lineUom}</strong>
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLineDirectSplits((prev) => [...prev, { department: '', qty: '' }])
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-900 bg-white border border-indigo-300 rounded hover:bg-indigo-100 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        Add Dept
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLineDirectSplits([{ department: '', qty: '' }])}
+                        className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {lineDirectSplits.map((row, rIdx) => (
+                      <div
+                        key={rIdx}
+                        className="flex items-center gap-1.5 bg-white p-1.5 rounded border border-indigo-100"
+                      >
+                        <select
+                          className="flex-1 min-w-0 px-2 py-1 text-xs border border-slate-300 rounded bg-white text-slate-800"
+                          value={row.department}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setLineDirectSplits((prev) =>
+                              prev.map((x, i) => (i === rIdx ? { ...x, department: val } : x))
+                            );
+                          }}
+                        >
+                          <option value="">Select Dept...</option>
+                          {sortedDepts.map((d) => (
+                            <option key={d.id} value={d.name}>
+                              {d.name}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          placeholder="Qty"
+                          className="w-20 px-2 py-1 text-right text-xs border border-slate-300 rounded num bg-white"
+                          value={row.qty}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setLineDirectSplits((prev) =>
+                              prev.map((x, i) => (i === rIdx ? { ...x, qty: val } : x))
+                            );
+                          }}
+                        />
+                        {lineDirectSplits.length > 1 ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLineDirectSplits((prev) => prev.filter((_, i) => i !== rIdx))
+                            }
+                            className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                            title="Remove department row"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                  {over ? (
+                    <div className="text-[11px] font-medium text-red-700">
+                      Split quantities exceed purchased quantity ({formatQty(pQty)} {lineUom}). Reduce split quantities to match or keep extra in Store.
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })()
+          ) : null}
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs flex flex-wrap items-center gap-2">
               {(() => {
@@ -3770,45 +3934,99 @@ export function PurchaseView({
                         </td>
                         <td className="px-3 py-2 text-right num font-semibold">{formatINR(lt)}</td>
                         <td className="px-3 py-2 text-xs text-slate-600">
-                          {l.directSplits.length > 1 ? (
-                            <div className="space-y-1">
-                              <div>{l.directSplits.map((s) => `${s.department} (${s.qty})`).join(', ')}</div>
-                              <button
-                                type="button"
-                                onClick={() => updateCartLine({ directIssue: 'NO', directSplits: [] })}
-                                className="text-[11px] text-teal-700 underline cursor-pointer"
-                              >
-                                Reset to Store
-                              </button>
-                            </div>
-                          ) : (
-                            <select
-                              className={`px-2 py-1 text-xs border rounded ${
-                                l.directIssue === 'YES' && currentSingleDept
-                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900 font-medium'
-                                  : 'border-slate-300 bg-white text-slate-700'
-                              }`}
-                              value={currentSingleDept}
-                              onChange={(e) => {
-                                const dept = e.target.value;
-                                if (dept) {
-                                  updateCartLine({
-                                    directIssue: 'YES',
-                                    directSplits: [{ department: dept, qty: l.qty }],
-                                  });
-                                } else {
-                                  updateCartLine({ directIssue: 'NO', directSplits: [] });
-                                }
-                              }}
-                            >
-                              <option value="">Keep in Store</option>
-                              {sortedDepts.map((d) => (
-                                <option key={d.id} value={d.name}>
-                                  → {d.name}
-                                </option>
-                              ))}
-                            </select>
-                          )}
+                          {(() => {
+                            const splitTotal = l.directSplits.reduce((s, sp) => s + Number(sp.qty || 0), 0);
+                            const remStore = Math.max(0, l.qty - splitTotal);
+                            const openCartSplitModal = () => {
+                              setSplitModalIdx(idx);
+                              setSplitModalRows(
+                                l.directSplits.length > 0
+                                  ? l.directSplits.map((s) => ({
+                                      department: s.department,
+                                      qty: String(s.qty),
+                                    }))
+                                  : [
+                                      { department: '', qty: '' },
+                                      { department: '', qty: '' },
+                                    ]
+                              );
+                            };
+                            if (l.directSplits.length > 1 || (l.directSplits.length === 1 && remStore > 1e-6)) {
+                              return (
+                                <div className="space-y-1">
+                                  <div className="flex flex-wrap gap-1">
+                                    {l.directSplits.map((s, si) => (
+                                      <span
+                                        key={si}
+                                        className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-900 font-medium num"
+                                      >
+                                        {s.department}: {formatQty(s.qty)}
+                                      </span>
+                                    ))}
+                                    {remStore > 1e-6 ? (
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 num">
+                                        Store: {formatQty(remStore)}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={openCartSplitModal}
+                                      className="text-[11px] font-semibold text-indigo-700 hover:underline cursor-pointer"
+                                    >
+                                      Edit Split
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => updateCartLine({ directIssue: 'NO', directSplits: [] })}
+                                      className="text-[11px] text-teal-700 hover:underline cursor-pointer"
+                                    >
+                                      Store
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            }
+                            return (
+                              <div className="flex items-center gap-1.5">
+                                <select
+                                  className={`px-2 py-1 text-xs border rounded ${
+                                    l.directIssue === 'YES' && currentSingleDept
+                                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900 font-medium'
+                                      : 'border-slate-300 bg-white text-slate-700'
+                                  }`}
+                                  value={currentSingleDept}
+                                  onChange={(e) => {
+                                    const dept = e.target.value;
+                                    if (dept) {
+                                      updateCartLine({
+                                        directIssue: 'YES',
+                                        directSplits: [{ department: dept, qty: l.qty }],
+                                      });
+                                    } else {
+                                      updateCartLine({ directIssue: 'NO', directSplits: [] });
+                                    }
+                                  }}
+                                >
+                                  <option value="">Keep in Store</option>
+                                  {sortedDepts.map((d) => (
+                                    <option key={d.id} value={d.name}>
+                                      → {d.name}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={openCartSplitModal}
+                                  className="px-2 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded hover:bg-indigo-100 cursor-pointer shrink-0"
+                                  title="Issue this item across multiple departments"
+                                >
+                                  Split
+                                </button>
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="px-3 py-2 text-right">
                           <button
@@ -5324,6 +5542,224 @@ export function PurchaseView({
             </div>
           </div>
         </div>
+      ) : null}
+
+      {/* ==================== SPLIT SINGLE ITEM ACROSS MULTIPLE DEPTS MODAL ==================== */}
+      {splitModalIdx !== null && cart[splitModalIdx] ? (
+        (() => {
+          const targetLine = cart[splitModalIdx];
+          const purchasedQty = Number(targetLine.qty || 0);
+          const issuedSum = splitModalRows.reduce(
+            (s, r) => s + (r.department ? Math.max(0, Number(r.qty || 0)) : 0),
+            0
+          );
+          const remainingStore = Math.max(0, purchasedQty - issuedSum);
+          const isOver = issuedSum > purchasedQty + 1e-6;
+
+          const applySplitToCartLine = (e: React.FormEvent) => {
+            e.preventDefault();
+            const merged = new Map<string, { department: string; qty: number }>();
+            for (const row of splitModalRows) {
+              const d = row.department.trim();
+              const sq = Number(row.qty || 0);
+              if (!d || sq <= 0) continue;
+              const k = normKey(d);
+              const ex = merged.get(k);
+              if (ex) ex.qty += sq;
+              else merged.set(k, { department: d, qty: sq });
+            }
+            const nextSplits = Array.from(merged.values());
+            const nextSum = nextSplits.reduce((s, sp) => s + sp.qty, 0);
+            if (nextSum > purchasedQty + 1e-6) {
+              notify(
+                'error',
+                `Split qty (${formatQty(nextSum)}) exceeds purchased qty (${formatQty(purchasedQty)}).`
+              );
+              return;
+            }
+            setCart((prev) =>
+              prev.map((row, i) =>
+                i === splitModalIdx
+                  ? {
+                      ...row,
+                      directIssue: nextSplits.length > 0 ? 'YES' : 'NO',
+                      directSplits: nextSplits,
+                    }
+                  : row
+              )
+            );
+            setSplitModalIdx(null);
+          };
+
+          const distributeEqually = () => {
+            const validIdx = splitModalRows
+              .map((r, i) => (r.department.trim() ? i : -1))
+              .filter((i) => i >= 0);
+            if (!validIdx.length) {
+              notify('error', 'Select at least one department first.');
+              return;
+            }
+            const each = Number((purchasedQty / validIdx.length).toFixed(3));
+            let running = 0;
+            setSplitModalRows((prev) =>
+              prev.map((r, i) => {
+                if (!r.department.trim()) return r;
+                const pos = validIdx.indexOf(i);
+                const val =
+                  pos === validIdx.length - 1
+                    ? Number(Math.max(0, purchasedQty - running).toFixed(3))
+                    : each;
+                running += val;
+                return { ...r, qty: String(val) };
+              })
+            );
+          };
+
+          return (
+            <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+              <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Split Direct Issue — {targetLine.item}
+                    </h3>
+                    <p className="text-xs text-slate-500 num">
+                      Purchased: {formatQty(purchasedQty)} {targetLine.uom} · Any unissued balance stays in Store.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSplitModalIdx(null)}
+                    className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <form onSubmit={applySplitToCartLine} className="p-5 flex-1 min-h-0 flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span>
+                        Total Purchased: <strong className="num">{formatQty(purchasedQty)} {targetLine.uom}</strong>
+                      </span>
+                      <span className={`num font-semibold ${isOver ? 'text-red-700' : 'text-indigo-800'}`}>
+                        Direct Issued: {formatQty(issuedSum)} {targetLine.uom}
+                      </span>
+                      <span className="text-emerald-800 num">
+                        Remaining in Store: <strong>{formatQty(remainingStore)} {targetLine.uom}</strong>
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={distributeEqually}
+                        className="px-2 py-1 text-[11px] font-semibold text-indigo-800 bg-white border border-indigo-200 rounded hover:bg-indigo-50 cursor-pointer"
+                      >
+                        Equal Split
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSplitModalRows((prev) => [...prev, { department: '', qty: '' }])
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-50 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" /> Add Dept
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 min-h-0 overflow-y-auto space-y-2">
+                    {splitModalRows.map((row, rIdx) => (
+                      <div key={rIdx} className="flex items-center gap-2">
+                        <select
+                          className={`${selectCls} flex-1`}
+                          value={row.department}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSplitModalRows((prev) =>
+                              prev.map((x, i) => (i === rIdx ? { ...x, department: val } : x))
+                            );
+                          }}
+                        >
+                          <option value="">Select Department...</option>
+                          {sortedDepts.map((d) => (
+                            <option key={d.id} value={d.name}>
+                              {d.name}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          placeholder={`Qty (${targetLine.uom})`}
+                          className={`${inputCls} w-28 text-right num`}
+                          value={row.qty}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSplitModalRows((prev) =>
+                              prev.map((x, i) => (i === rIdx ? { ...x, qty: val } : x))
+                            );
+                          }}
+                        />
+                        {remainingStore > 1e-6 && row.department ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const cur = Number(row.qty || 0);
+                              const nextVal = Number((cur + remainingStore).toFixed(3));
+                              setSplitModalRows((prev) =>
+                                prev.map((x, i) =>
+                                  i === rIdx ? { ...x, qty: String(nextVal) } : x
+                                )
+                              );
+                            }}
+                            className="px-2 py-1.5 text-[11px] font-medium text-slate-700 bg-slate-100 border border-slate-200 rounded hover:bg-slate-200 cursor-pointer shrink-0"
+                            title="Add remaining qty to this department"
+                          >
+                            +Rem
+                          </button>
+                        ) : null}
+                        {splitModalRows.length > 1 ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSplitModalRows((prev) => prev.filter((_, i) => i !== rIdx))
+                            }
+                            className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+
+                  {isOver ? (
+                    <div className="text-xs font-medium text-red-700">
+                      Total split qty ({formatQty(issuedSum)}) exceeds purchased qty ({formatQty(purchasedQty)}).
+                    </div>
+                  ) : null}
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setSplitModalIdx(null)}
+                      className={btnSecondaryCls}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" disabled={isOver} className={btnPrimaryCls}>
+                      <Check className="w-4 h-4" />
+                      Apply Split
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          );
+        })()
       ) : null}
     </div>
   );
