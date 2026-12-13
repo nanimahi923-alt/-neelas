@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, ChevronDown, Plus, Search, Trash2, X } from 'lucide-react';
+import { CheckCircle2, ChevronDown, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import type { TabKey, WorkspaceData } from '../types/inventory';
 import { PACK_TYPES, UOM_OPTIONS } from '../types/inventory';
 import { clampStr, removeSubdoc, saveSubdoc } from '../services/firestoreService';
@@ -211,12 +211,17 @@ export function OpeningWastageExpensesView({
   const [vpNote, setVpNote] = useState('');
 
   // Expense
+  const [editingExpId, setEditingExpId] = useState<string | null>(null);
   const [exDt, setExDt] = useState(today);
   const [exCat, setExCat] = useState('TRANSPORT CHARGES');
   const [exCustomCat, setExCustomCat] = useState('');
   const [exDept, setExDept] = useState('');
   const [exDesc, setExDesc] = useState('');
   const [exAmt, setExAmt] = useState('');
+  const [exFromDt, setExFromDt] = useState(`${today.slice(0, 7)}-01`);
+  const [exToDt, setExToDt] = useState(today);
+  const [exFilterDept, setExFilterDept] = useState('ALL');
+  const [exFilterSearch, setExFilterSearch] = useState('');
 
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
@@ -963,8 +968,69 @@ export function OpeningWastageExpensesView({
     return [...manual, ...grnTransportRows].sort((a, b) => (a.dt > b.dt ? -1 : 1));
   }, [data.expenses, grnTransportRows]);
 
-  const manualExpTotal = data.expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
-  const grnTransportTotal = grnTransportRows.reduce((s, r) => s + r.amount, 0);
+  const attendancePayrollInRange = useMemo(
+    () =>
+      data.attendanceLogs
+        .filter((l) => (!exFromDt || l.dt >= exFromDt) && (!exToDt || l.dt <= exToDt))
+        .filter((l) => exFilterDept === 'ALL' || normKey(l.department) === normKey(exFilterDept))
+        .reduce((s, l) => s + Number(l.dailyEarned || 0), 0),
+    [data.attendanceLogs, exFromDt, exToDt, exFilterDept]
+  );
+
+  const filteredExpenseRows = useMemo(() => {
+    const q = exFilterSearch.trim().toLowerCase();
+    return combinedExpenseRows.filter((row) => {
+      if (exFromDt && row.dt < exFromDt) return false;
+      if (exToDt && row.dt > exToDt) return false;
+      if (exFilterDept !== 'ALL' && normKey(row.department || 'GENERAL') !== normKey(exFilterDept))
+        return false;
+      if (q) {
+        const hay = `${row.category} ${row.department} ${row.description}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [combinedExpenseRows, exFromDt, exToDt, exFilterDept, exFilterSearch]);
+
+  const manualExpTotal = filteredExpenseRows
+    .filter((r) => !r.isGrnTransport)
+    .reduce((s, e) => s + Number(e.amount || 0), 0);
+  const grnTransportTotal = filteredExpenseRows
+    .filter((r) => r.isGrnTransport)
+    .reduce((s, r) => s + Number(r.amount || 0), 0);
+
+  const resetExpenseForm = () => {
+    setEditingExpId(null);
+    setExDt(today);
+    setExCat('TRANSPORT CHARGES');
+    setExCustomCat('');
+    setExDept('');
+    setExDesc('');
+    setExAmt('');
+  };
+
+  const handleEditExpense = (ex: {
+    id: string;
+    dt: string;
+    category: string;
+    department: string;
+    description: string;
+    amount: number;
+  }) => {
+    setEditingExpId(ex.id);
+    setExDt(ex.dt);
+    const upperCat = (ex.category || '').trim().toUpperCase();
+    if (EXPENSE_PRESETS.includes(upperCat) && upperCat !== 'CUSTOM') {
+      setExCat(upperCat);
+      setExCustomCat('');
+    } else {
+      setExCat('CUSTOM');
+      setExCustomCat(upperCat);
+    }
+    setExDept(ex.department || '');
+    setExDesc(ex.description || '');
+    setExAmt(String(ex.amount));
+  };
 
   const handleSaveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -974,13 +1040,34 @@ export function OpeningWastageExpensesView({
       notify('error', 'Category and positive Amount required.');
       return;
     }
+    if (editingExpId) {
+      const ok = await requireAdminApproval('Edit Expense', `${resolvedCat} (${formatINR(amt)})`);
+      if (!ok) return;
+      await saveSubdoc(
+        wsId,
+        'expenses',
+        editingExpId,
+        {
+          dt: clampStr(exDt, 25),
+          category: clampStr(resolvedCat, 120),
+          department: clampStr(exDept, 120),
+          description: clampStr(exDesc, 300),
+          amount: Number(amt.toFixed(2)),
+        },
+        true
+      );
+      notify('success', `Expense updated: ${formatINR(amt)} (${resolvedCat}).`);
+      resetExpenseForm();
+      await onReload();
+      return;
+    }
     await saveSubdoc(wsId, 'expenses', generateId('exp'), {
       legacyId: nextLegacyId(data.expenses),
-      dt: exDt,
+      dt: clampStr(exDt, 25),
       category: clampStr(resolvedCat, 120),
       department: clampStr(exDept, 120),
       description: clampStr(exDesc, 300),
-      amount: amt,
+      amount: Number(amt.toFixed(2)),
     });
     notify('success', `Expense ${formatINR(amt)} (${resolvedCat}) recorded.`);
     setExDesc('');
@@ -996,9 +1083,43 @@ export function OpeningWastageExpensesView({
         title="Operating Expenses"
         subtitle="Track Transport Charges, Delivery Charges, utilities, salaries, gas, rent, and store overheads for Profit & Loss."
       />
+
+      {/* Info strip linking GRN Transport & Attendance Salaries */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+          <div className="text-xs text-slate-500">Manual Operating Expenses (Filtered)</div>
+          <div className="mt-1 text-lg font-bold text-slate-900 num">{formatINR(manualExpTotal)}</div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+          <div className="text-xs text-slate-500">GRN Transport / Delivery Charges</div>
+          <div className="mt-1 text-lg font-bold text-rose-700 num">{formatINR(grnTransportTotal)}</div>
+        </div>
+        <div className="bg-teal-50/70 border border-teal-200 rounded-lg p-3.5">
+          <div className="text-xs text-teal-800">
+            Staff Attendance Payroll (Auto-synced to P&amp;L)
+          </div>
+          <div className="mt-1 text-lg font-bold text-teal-900 num">
+            {formatINR(attendancePayrollInRange)}
+          </div>
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <form onSubmit={handleSaveExpense} className="bg-white border border-slate-200 rounded-lg p-5 h-fit space-y-3">
-          <h2 className="text-sm font-semibold text-slate-900">Add Expense</h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-900">
+              {editingExpId ? 'Edit Expense' : 'Add Expense'}
+            </h2>
+            {editingExpId ? (
+              <button
+                type="button"
+                onClick={resetExpenseForm}
+                className="text-xs text-slate-500 hover:text-slate-800 flex items-center gap-1"
+              >
+                <X className="w-3.5 h-3.5" /> Cancel
+              </button>
+            ) : null}
+          </div>
           <div>
             <label className={labelCls}>Date</label>
             <input type="date" className={inputCls} value={exDt} onChange={(e) => setExDt(e.target.value)} />
@@ -1046,24 +1167,61 @@ export function OpeningWastageExpensesView({
             <label className={labelCls}>Amount (₹) *</label>
             <input type="number" step="0.01" className={`${inputCls} num`} value={exAmt} onChange={(e) => setExAmt(e.target.value)} />
           </div>
-          <button type="submit" className={btnPrimaryCls}>Save Expense</button>
+          <button type="submit" className={`${btnPrimaryCls} w-full`}>
+            {editingExpId ? 'Update Expense' : 'Save Expense'}
+          </button>
         </form>
 
         <div className="lg:col-span-2 bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm font-semibold text-slate-900">
-              Expenses ({combinedExpenseRows.length})
-            </span>
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
-              <span>
-                Manual: <strong className="num text-slate-900">{formatINR(manualExpTotal)}</strong>
+          <div className="px-4 py-3 border-b border-slate-200 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-slate-900">
+                Expenses ({filteredExpenseRows.length})
               </span>
-              <span>
-                GRN Transport / Delivery: <strong className="num text-rose-700">{formatINR(grnTransportTotal)}</strong>
+              <span className="text-xs text-slate-600">
+                Total Filtered:{' '}
+                <strong className="num text-teal-800">{formatINR(manualExpTotal + grnTransportTotal)}</strong>
               </span>
-              <span>
-                Total: <strong className="num text-teal-800">{formatINR(manualExpTotal + grnTransportTotal)}</strong>
-              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <input
+                type="date"
+                className={`${inputCls} text-xs py-1`}
+                value={exFromDt}
+                onChange={(e) => setExFromDt(e.target.value)}
+                title="From Date"
+              />
+              <input
+                type="date"
+                className={`${inputCls} text-xs py-1`}
+                value={exToDt}
+                onChange={(e) => setExToDt(e.target.value)}
+                title="To Date"
+              />
+              <select
+                className={`${selectCls} text-xs py-1`}
+                value={exFilterDept}
+                onChange={(e) => setExFilterDept(e.target.value)}
+              >
+                <option value="ALL">All Departments</option>
+                <option value="GENERAL">General</option>
+                <option value="STORE / GRN">STORE / GRN</option>
+                {sortedDepts.map((d) => (
+                  <option key={d.id} value={d.name}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                <input
+                  type="text"
+                  className={`${inputCls} text-xs py-1 pl-7`}
+                  placeholder="Search category/note..."
+                  value={exFilterSearch}
+                  onChange={(e) => setExFilterSearch(e.target.value)}
+                />
+              </div>
             </div>
           </div>
           <div className="overflow-x-auto max-h-[500px]">
@@ -1075,12 +1233,12 @@ export function OpeningWastageExpensesView({
                   <th className="px-3.5 py-2">Department</th>
                   <th className="px-3.5 py-2">Description</th>
                   <th className="px-3.5 py-2 text-right">Amount</th>
-                  <th className="px-3.5 py-2 text-right">Delete</th>
+                  <th className="px-3.5 py-2 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {combinedExpenseRows.map((ex) => (
-                  <tr key={ex.id}>
+                {filteredExpenseRows.map((ex) => (
+                  <tr key={ex.id} className={editingExpId === ex.id ? 'bg-amber-50/60' : ''}>
                     <td className="px-3.5 py-2 num text-slate-600">{ex.dt}</td>
                     <td className="px-3.5 py-2 font-medium text-slate-900">
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -1099,31 +1257,49 @@ export function OpeningWastageExpensesView({
                       {ex.isGrnTransport ? (
                         <span className="text-[11px] text-slate-400">From GRN</span>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setConfirmState({
-                              open: true,
-                              title: 'Delete Expense',
-                              message: `Delete expense ${ex.category} (${formatINR(ex.amount)})?`,
-                              onConfirm: async () => {
-                                setConfirmState((s) => ({ ...s, open: false }));
-                                const ok = await requireAdminApproval('Delete Expense', ex.category);
-                                if (!ok) return;
-                                await removeSubdoc(wsId, 'expenses', ex.id);
-                                notify('success', 'Expense deleted.');
-                                await onReload();
-                              },
-                            })
-                          }
-                          className={btnDangerCls}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="flex justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleEditExpense(ex)}
+                            className="px-2 py-1 text-xs border border-slate-200 rounded hover:bg-slate-50 text-slate-700"
+                            title="Edit Expense"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfirmState({
+                                open: true,
+                                title: 'Delete Expense',
+                                message: `Delete expense ${ex.category} (${formatINR(ex.amount)})?`,
+                                onConfirm: async () => {
+                                  setConfirmState((s) => ({ ...s, open: false }));
+                                  const ok = await requireAdminApproval('Delete Expense', ex.category);
+                                  if (!ok) return;
+                                  await removeSubdoc(wsId, 'expenses', ex.id);
+                                  if (editingExpId === ex.id) resetExpenseForm();
+                                  notify('success', 'Expense deleted.');
+                                  await onReload();
+                                },
+                              })
+                            }
+                            className={btnDangerCls}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>
                 ))}
+                {filteredExpenseRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                      No expenses match the selected filters.
+                    </td>
+                  </tr>
+                ) : null}
               </tbody>
             </table>
           </div>

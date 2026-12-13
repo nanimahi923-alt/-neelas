@@ -1,5 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, ClipboardList, Edit3, Link2, Plus, Printer, RotateCcw, Trash2, UserPlus, X } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  ClipboardList,
+  Copy,
+  Edit3,
+  Link2,
+  Mail,
+  MessageCircle,
+  Plus,
+  Printer,
+  RotateCcw,
+  Send,
+  Trash2,
+  UserPlus,
+  X,
+} from 'lucide-react';
 import type {
   ItemDoc,
   ItemVendorDoc,
@@ -28,6 +44,7 @@ import {
   todayStr,
   vendorInvoiceGroups,
 } from '../utils/fifo';
+import { buildWhatsappHref } from '../utils/nonMovingAlerts';
 import {
   classifyItemNature,
   hasPendingMandatoryApprovals,
@@ -138,12 +155,19 @@ export function PurchaseView({
   const [poExpected, setPoExpected] = useState('');
   const [poNotes, setPoNotes] = useState('');
   const [poItem, setPoItem] = useState('');
+  const [poLineVendor, setPoLineVendor] = useState('');
   const [poQty, setPoQty] = useState('');
   const [poRate, setPoRate] = useState('');
   const [poGst, setPoGst] = useState('0');
   const [poRateSource, setPoRateSource] = useState('');
   const [poLines, setPoLines] = useState<PurchaseOrderLine[]>([]);
   const [poLinkedReqNos, setPoLinkedReqNos] = useState<string[]>([]);
+  const [poDispatchChannel, setPoDispatchChannel] = useState<'WHATSAPP' | 'EMAIL' | 'BOTH' | 'NONE'>('WHATSAPP');
+  const [poDispatchResult, setPoDispatchResult] = useState<{
+    pos: PurchaseOrderDoc[];
+    channel: 'WHATSAPP' | 'EMAIL' | 'BOTH' | 'NONE';
+  } | null>(null);
+  const [poCopiedKey, setPoCopiedKey] = useState('');
   const [savingPo, setSavingPo] = useState(false);
   const [printPo, setPrintPo] = useState<PurchaseOrderDoc | null>(null);
 
@@ -265,6 +289,7 @@ export function PurchaseView({
   const [quickVendorOpen, setQuickVendorOpen] = useState(false);
   const [nvName, setNvName] = useState('');
   const [nvPhone, setNvPhone] = useState('');
+  const [nvEmail, setNvEmail] = useState('');
   const [nvOpenBal, setNvOpenBal] = useState('0');
   const [nvOpenDate, setNvOpenDate] = useState(todayStr());
   const [nvCats, setNvCats] = useState<string[]>([]);
@@ -276,6 +301,7 @@ export function PurchaseView({
   const openQuickNewVendorModal = () => {
     setNvName('');
     setNvPhone('');
+    setNvEmail('');
     setNvOpenBal('0');
     setNvOpenDate(todayStr());
     setNvCats([]);
@@ -329,6 +355,7 @@ export function PurchaseView({
             legacyId: nextLegacyId(data.suppliers),
             name: cleanName,
             phone: clampStr(nvPhone, 40),
+            email: clampStr(nvEmail, 160),
             openingBalance: openBal,
             openingDate: clampStr(nvOpenDate, 20),
             categories: cleanCats,
@@ -375,6 +402,7 @@ export function PurchaseView({
         workspaceId: wsId,
         name: cleanName,
         phone: clampStr(nvPhone, 40),
+        email: clampStr(nvEmail, 160),
         openingBalance: openBal,
         openingDate: clampStr(nvOpenDate, 20),
         categories: cleanCats,
@@ -1193,23 +1221,160 @@ export function PurchaseView({
   }, [poLines, sortedItems, activeMainKitchenPerishableSet, data.categories]);
 
   // ==================== PO LOGIC ====================
+  const resolvePreferredVendorForItem = (itemName: string): string => {
+    const ik = normKey(itemName);
+    if (!ik) return '';
+    const activeContract = data.vendorContracts.find(
+      (vc) =>
+        vc.active &&
+        normKey(vc.item) === ik &&
+        (!vc.validFrom || vc.validFrom <= poDt) &&
+        (!vc.validTo || vc.validTo >= poDt)
+    );
+    if (activeContract?.vendor) return activeContract.vendor;
+    const mapped = effectiveItemVendors.find((iv) => normKey(iv.item) === ik);
+    if (mapped?.vendor) return mapped.vendor;
+    const recentPurchase = [...data.purchases]
+      .sort((a, b) => (a.dt > b.dt ? -1 : a.dt < b.dt ? 1 : (b.legacyId || 0) - (a.legacyId || 0)))
+      .find((p) => normKey(p.item) === ik && p.supplier);
+    return recentPurchase?.supplier || '';
+  };
+
+  const buildPoOrderMessage = (po: PurchaseOrderDoc) => {
+    const totalAmt = po.lines.reduce((s, l) => s + Number(l.amount || 0), 0);
+    const linesText = po.lines
+      .map(
+        (l, idx) =>
+          `${idx + 1}. ${l.item} - ${formatQty(l.qty)} ${l.uom} @ ${formatINR(l.rate)}${
+            l.gst ? ` (+${l.gst}% GST)` : ''
+          } = ${formatINR(l.amount)}`
+      )
+      .join('\n');
+    return [
+      `*PURCHASE ORDER: ${po.poNo}*`,
+      `Outlet: ${data.workspace.restaurantName}`,
+      `Vendor: ${po.supplier}`,
+      `PO Date: ${po.dt}${po.expectedDate ? ` | Delivery By: ${po.expectedDate}` : ''}`,
+      po.linkedReqNos && po.linkedReqNos.length ? `Requisitions: ${po.linkedReqNos.join(', ')}` : '',
+      '',
+      '*Items Ordered:*',
+      linesText,
+      '',
+      `*Estimated Total: ${formatINR(totalAmt)}*`,
+      po.notes ? `Notes: ${po.notes}` : '',
+      'Please confirm delivery availability.',
+    ]
+      .filter((line, idx, arr) => !(line === '' && (idx === 0 || arr[idx - 1] === '')))
+      .join('\n');
+  };
+
+  const getVendorByName = (vendorName: string): SupplierDoc | undefined =>
+    sortedVendors.find((v) => normKey(v.name) === normKey(vendorName));
+
+  const buildPoWhatsappLink = (po: PurchaseOrderDoc) => {
+    const vendor = getVendorByName(po.supplier);
+    const text = buildPoOrderMessage(po);
+    return buildWhatsappHref(vendor?.phone || '', text);
+  };
+
+  const buildPoMailtoLink = (po: PurchaseOrderDoc) => {
+    const vendor = getVendorByName(po.supplier);
+    const subject = `Purchase Order ${po.poNo} - ${data.workspace.restaurantName} (${po.dt})`;
+    const body = buildPoOrderMessage(po).replace(/\*/g, '');
+    const emailTo = (vendor?.email || '').trim();
+    return `mailto:${emailTo ? encodeURIComponent(emailTo) : ''}?subject=${encodeURIComponent(
+      subject
+    )}&body=${encodeURIComponent(body)}`;
+  };
+
+  const triggerExternalAnchor = (href: string, newTab: boolean) => {
+    try {
+      const a = document.createElement('a');
+      a.href = href;
+      if (newTab) {
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+      }
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => a.remove(), 250);
+    } catch {
+      // Fallback handled cleanly inside PO Dispatch modal buttons
+    }
+  };
+
+  const markPoDispatched = async (po: PurchaseOrderDoc, via: 'WHATSAPP' | 'EMAIL') => {
+    const prev = po.sentVia || '';
+    const nextVia =
+      prev && prev !== via ? 'BOTH' : via;
+    try {
+      await saveSubdoc(
+        wsId,
+        'purchaseOrders',
+        po.id,
+        {
+          sentVia: nextVia,
+          sentAt: nowDateTimeStr(),
+        },
+        true
+      );
+      await onReload();
+    } catch {
+      // ignore non-blocking status tag error
+    }
+  };
+
   const handlePoSupplierChange = (vendorName: string) => {
     setPoSupplier(vendorName);
+    if (!poLineVendor && vendorName) setPoLineVendor(vendorName);
     if (!vendorName) return;
+    if (poItem) {
+      const targetVendor = poLineVendor || vendorName;
+      const contract = findContractRate(targetVendor, poItem, poDt);
+      if (contract) {
+        setPoRate(String(contract.rate));
+        setPoRateSource('CONTRACT');
+      } else {
+        const lastR = suggestItemRate(targetVendor, poItem, poDt);
+        if (lastR > 0 && !poRate) {
+          setPoRate(String(lastR));
+          setPoRateSource('LAST RATE');
+        }
+      }
+    }
     setPoLines((prev) =>
       prev.map((ln) => {
-        if (ln.rate > 0) return ln;
-        const contract = findContractRate(vendorName, ln.item, poDt);
-        if (!contract) return ln;
-        const nextAmt = ln.qty * contract.rate * (1 + (ln.gst || 0) / 100);
+        const v = ln.vendor || vendorName;
+        if (ln.rate > 0 && ln.vendor) return ln;
+        const contract = findContractRate(v, ln.item, poDt);
+        const nextRate = ln.rate > 0 ? ln.rate : contract ? contract.rate : 0;
+        const nextAmt = ln.qty * nextRate * (1 + (ln.gst || 0) / 100);
         return {
           ...ln,
-          rate: contract.rate,
+          vendor: v,
+          rate: nextRate,
           amount: nextAmt,
-          rateSource: 'CONTRACT',
+          rateSource: ln.rate > 0 ? ln.rateSource : contract ? 'CONTRACT' : '',
         };
       })
     );
+  };
+
+  const handlePoLineVendorChange = (vendorName: string) => {
+    setPoLineVendor(vendorName);
+    if (!poItem || !vendorName) return;
+    const contract = findContractRate(vendorName, poItem, poDt);
+    if (contract) {
+      setPoRate(String(contract.rate));
+      setPoRateSource('CONTRACT');
+    } else {
+      const sug = suggestItemRate(vendorName, poItem, poDt);
+      if (sug > 0) {
+        setPoRate(String(sug));
+        setPoRateSource('LAST RATE');
+      }
+    }
   };
 
   const loadRequisitionIntoPo = (req: StockRequisitionDoc) => {
@@ -1224,15 +1389,22 @@ export function PurchaseView({
         if (qtyToOrder <= 0) continue;
         const it = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
         const gst = Number(it?.gst || 0);
-        const contract = poSupplier ? findContractRate(poSupplier, ln.item, poDt) : null;
-        const rate = contract ? contract.rate : 0;
+        const assignedVendor = poSupplier || resolvePreferredVendorForItem(ln.item);
+        const contract = assignedVendor ? findContractRate(assignedVendor, ln.item, poDt) : null;
+        const rate = contract
+          ? contract.rate
+          : assignedVendor
+          ? suggestItemRate(assignedVendor, ln.item, poDt)
+          : 0;
         const existingIdx = next.findIndex((p) => normKey(p.item) === normKey(ln.item));
         if (existingIdx >= 0) {
           const ex = next[existingIdx];
           const updatedQty = Number((ex.qty + qtyToOrder).toFixed(3));
+          const effVendor = ex.vendor || assignedVendor;
           const effRate = ex.rate > 0 ? ex.rate : rate;
           next[existingIdx] = {
             ...ex,
+            vendor: effVendor,
             qty: updatedQty,
             rate: effRate,
             amount: updatedQty * effRate * (1 + (ex.gst || 0) / 100),
@@ -1240,6 +1412,7 @@ export function PurchaseView({
         } else {
           next.push({
             item: ln.item,
+            vendor: assignedVendor,
             category: ln.category || it?.category || '',
             packSize: it?.packSize || 'LOOSE',
             packQty: it?.packQty || 1,
@@ -1248,7 +1421,7 @@ export function PurchaseView({
             rate,
             gst,
             amount: qtyToOrder * rate * (1 + gst / 100),
-            rateSource: contract ? 'CONTRACT' : '',
+            rateSource: contract ? 'CONTRACT' : rate > 0 ? 'LAST RATE' : '',
           });
         }
       }
@@ -1258,19 +1431,23 @@ export function PurchaseView({
     setPoNotes((prev) =>
       prev.trim() ? prev : `Against ${req.reqNo} (${req.department})`
     );
-    notify('info', `Loaded ${req.reqNo} (${req.department}) into Purchase Order draft.`);
+    notify('info', `Loaded ${req.reqNo} (${req.department}) — review/assign vendor per material below.`);
   };
 
   const handlePoItemSelect = (name: string) => {
     setPoItem(name);
     const it = sortedItems.find((i) => normKey(i.name) === normKey(name));
     if (it) setPoGst(String(it.gst || 0));
-    const contract = poSupplier ? findContractRate(poSupplier, name, poDt) : null;
+    const autoVendor = poSupplier || resolvePreferredVendorForItem(name);
+    if (autoVendor) setPoLineVendor(autoVendor);
+    const contract = autoVendor ? findContractRate(autoVendor, name, poDt) : null;
     if (contract) {
       setPoRate(String(contract.rate));
       setPoRateSource('CONTRACT');
     } else {
-      setPoRateSource('');
+      const sug = autoVendor ? suggestItemRate(autoVendor, name, poDt) : suggestItemRate('', name, poDt);
+      setPoRate(sug > 0 ? String(sug) : '');
+      setPoRateSource(sug > 0 ? 'LAST RATE' : '');
     }
   };
 
@@ -1278,8 +1455,13 @@ export function PurchaseView({
     const qty = Number(poQty || 0);
     const rate = Number(poRate || 0);
     const gst = Number(poGst || 0);
+    const targetVendor = (poLineVendor || poSupplier || '').trim();
     if (!poItem || qty <= 0 || rate < 0) {
       notify('error', 'Select Item and enter positive Qty.');
+      return;
+    }
+    if (!targetVendor) {
+      notify('error', 'Select which Vendor this material should go to.');
       return;
     }
     const it = sortedItems.find((i) => normKey(i.name) === normKey(poItem));
@@ -1288,6 +1470,7 @@ export function PurchaseView({
       ...prev,
       {
         item: poItem,
+        vendor: targetVendor,
         category: it?.category || '',
         packSize: it?.packSize || 'LOOSE',
         packQty: it?.packQty || 1,
@@ -1303,11 +1486,38 @@ export function PurchaseView({
     setPoQty('');
     setPoRate('');
     setPoRateSource('');
+    if (!poSupplier) setPoLineVendor('');
+  };
+
+  const handleUpdateDraftPoLineVendor = (idx: number, nextVendor: string) => {
+    setPoLines((prev) =>
+      prev.map((ln, i) => {
+        if (i !== idx) return ln;
+        const contract = nextVendor ? findContractRate(nextVendor, ln.item, poDt) : null;
+        const sug = nextVendor ? suggestItemRate(nextVendor, ln.item, poDt) : ln.rate;
+        const nextRate = contract ? contract.rate : sug > 0 ? sug : ln.rate;
+        return {
+          ...ln,
+          vendor: nextVendor,
+          rate: nextRate,
+          amount: ln.qty * nextRate * (1 + (ln.gst || 0) / 100),
+          rateSource: contract ? 'CONTRACT' : sug > 0 ? 'LAST RATE' : ln.rateSource,
+        };
+      })
+    );
   };
 
   const handleSavePo = async () => {
-    if (!poSupplier || !poLines.length) {
-      notify('error', 'Select Vendor and add at least one line item.');
+    if (!poLines.length) {
+      notify('error', 'Add at least one material line item to raise a Purchase Order.');
+      return;
+    }
+    const unassignedLines = poLines.filter((l) => !(l.vendor || poSupplier || '').trim());
+    if (unassignedLines.length > 0) {
+      notify(
+        'error',
+        `Please select a Vendor for: ${unassignedLines.map((u) => u.item).join(', ')}`
+      );
       return;
     }
     if (poDraftMissingPerishables.length > 0) {
@@ -1325,25 +1535,100 @@ export function PurchaseView({
         return;
       }
     }
+
+    // Group items by assigned vendor so each vendor receives their own PO
+    const groupedByVendor = new Map<string, { vendorName: string; lines: PurchaseOrderLine[] }>();
+    for (const ln of poLines) {
+      const vName = (ln.vendor || poSupplier).trim();
+      const vk = normKey(vName);
+      let bucket = groupedByVendor.get(vk);
+      if (!bucket) {
+        bucket = { vendorName: vName, lines: [] };
+        groupedByVendor.set(vk, bucket);
+      }
+      bucket.lines.push({
+        item: ln.item,
+        category: ln.category || '',
+        packSize: ln.packSize || 'LOOSE',
+        packQty: ln.packQty || 1,
+        uom: ln.uom,
+        qty: ln.qty,
+        rate: ln.rate,
+        gst: ln.gst || 0,
+        amount: ln.amount,
+        rateSource: ln.rateSource || '',
+      });
+    }
+
     setSavingPo(true);
     try {
-      const poNo = nextSequenceNo('PO', data.purchaseOrders.map((p) => p.poNo));
-      await saveSubdoc(wsId, 'purchaseOrders', generateId('po'), {
-        legacyId: nextLegacyId(data.purchaseOrders),
-        poNo,
-        dt: poDt,
-        supplier: clampStr(poSupplier, 160),
-        expectedDate: clampStr(poExpected, 25),
-        status: 'OPEN',
-        notes: clampStr(poNotes, 400),
-        linkedReqNos: poLinkedReqNos.slice(0, 50),
-        lines: poLines.slice(0, 150),
-      });
-      notify('success', `Purchase Order ${poNo} created.`);
+      const existingPoNos = data.purchaseOrders.map((p) => p.poNo);
+      let legId = nextLegacyId(data.purchaseOrders);
+      const sentStamp = nowDateTimeStr();
+      const createdPos: PurchaseOrderDoc[] = [];
+      const ops: { sub: 'purchaseOrders'; docId: string; data: Record<string, unknown> }[] = [];
+
+      for (const bucket of groupedByVendor.values()) {
+        const poNo = nextSequenceNo('PO', existingPoNos);
+        existingPoNos.push(poNo);
+        const docId = generateId('po');
+        const poPayload: Record<string, unknown> = {
+          legacyId: legId++,
+          poNo,
+          dt: poDt,
+          supplier: clampStr(bucket.vendorName, 160),
+          expectedDate: clampStr(poExpected, 25),
+          status: 'OPEN',
+          notes: clampStr(poNotes, 400),
+          linkedReqNos: poLinkedReqNos.slice(0, 50),
+          lines: bucket.lines.slice(0, 150),
+        };
+        if (poDispatchChannel !== 'NONE') {
+          poPayload.sentVia = poDispatchChannel;
+          poPayload.sentAt = sentStamp;
+        }
+        ops.push({ sub: 'purchaseOrders', docId, data: poPayload });
+        createdPos.push({
+          id: docId,
+          workspaceId: wsId,
+          legacyId: legId - 1,
+          poNo,
+          dt: poDt,
+          supplier: bucket.vendorName,
+          expectedDate: poExpected,
+          status: 'OPEN',
+          notes: poNotes,
+          sentVia: poDispatchChannel !== 'NONE' ? poDispatchChannel : undefined,
+          sentAt: poDispatchChannel !== 'NONE' ? sentStamp : undefined,
+          linkedReqNos: poLinkedReqNos.slice(0, 50),
+          lines: bucket.lines.slice(0, 150),
+        });
+      }
+
+      await batchWriteSubdocs(wsId, ops);
+      notify(
+        'success',
+        createdPos.length === 1
+          ? `Purchase Order ${createdPos[0].poNo} created for ${createdPos[0].supplier}.`
+          : `Created ${createdPos.length} vendor-wise Purchase Orders (${createdPos
+              .map((p) => `${p.poNo}: ${p.supplier}`)
+              .join(', ')}).`
+      );
+
       setPoLines([]);
       setPoLinkedReqNos([]);
       setPoNotes('');
+      setPoLineVendor(poSupplier || '');
       await onReload();
+
+      if (poDispatchChannel !== 'NONE' && createdPos.length > 0) {
+        if (createdPos.length === 1 && poDispatchChannel === 'WHATSAPP') {
+          triggerExternalAnchor(buildPoWhatsappLink(createdPos[0]), true);
+        } else if (createdPos.length === 1 && poDispatchChannel === 'EMAIL') {
+          triggerExternalAnchor(buildPoMailtoLink(createdPos[0]), false);
+        }
+        setPoDispatchResult({ pos: createdPos, channel: poDispatchChannel });
+      }
     } finally {
       setSavingPo(false);
     }
@@ -2209,13 +2494,120 @@ export function PurchaseView({
 
   // ==================== RENDER PURCHASE ORDERS ====================
   if (activeTab === 'purchase_orders') {
+    const distinctDraftVendors = Array.from(
+      new Set(poLines.map((l) => (l.vendor || poSupplier || '').trim()).filter(Boolean))
+    );
+
     return (
       <div className="space-y-6">
         {confirmDialog}
         <SectionHeader
           title="Purchase Orders (PO)"
-          subtitle="Create vendor POs with automatic contract rates, print POs, or convert to Purchase Entry."
+          subtitle="Assign each material to its vendor, auto-split vendor POs, and dispatch directly via WhatsApp or Email."
         />
+
+        {poDispatchResult ? (
+          <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+            <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 bg-gradient-to-r from-emerald-50 via-white to-sky-50 flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <Send className="w-4 h-4 text-emerald-700" />
+                    PO Created &amp; Ready to Send ({poDispatchResult.pos.length} Vendor PO{poDispatchResult.pos.length > 1 ? 's' : ''})
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Click WhatsApp or Email below to dispatch each vendor&apos;s order immediately.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPoDispatchResult(null)}
+                  className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-5 overflow-y-auto space-y-3">
+                {poDispatchResult.pos.map((po) => {
+                  const vendorObj = getVendorByName(po.supplier);
+                  const tot = po.lines.reduce((s, l) => s + Number(l.amount || 0), 0);
+                  const waHref = buildPoWhatsappLink(po);
+                  const mailHref = buildPoMailtoLink(po);
+                  const msg = buildPoOrderMessage(po);
+                  return (
+                    <div key={po.id} className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/70 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-sm font-bold text-slate-900 num">
+                            {po.poNo} · {po.supplier}
+                          </div>
+                          <div className="text-xs text-slate-500 num">
+                            {po.lines.length} item(s) · Total {formatINR(tot)} · Phone:{' '}
+                            {vendorObj?.phone || 'Not set'} · Email: {vendorObj?.email || 'Not set'}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <a
+                            href={waHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => void markPoDispatched(po, 'WHATSAPP')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            Send WhatsApp
+                          </a>
+                          <a
+                            href={mailHref}
+                            onClick={() => void markPoDispatched(po, 'EMAIL')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                            Send Email
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(msg).then(() => {
+                                setPoCopiedKey(po.poNo);
+                                setTimeout(() => setPoCopiedKey(''), 2000);
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-100 cursor-pointer"
+                          >
+                            {poCopiedKey === po.poNo ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                Copied
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                Copy
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="text-xs text-slate-700 bg-white border border-slate-200 rounded p-2 whitespace-pre-line font-mono max-h-32 overflow-y-auto">
+                        {msg}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setPoDispatchResult(null)}
+                  className={btnPrimaryCls}
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         {printPo ? (
           <div className="bg-white border border-slate-300 rounded-lg p-6 space-y-4">
@@ -2232,7 +2624,23 @@ export function PurchaseView({
               </div>
               <div className="text-right">
                 <div className="text-sm font-semibold text-slate-900">Vendor: {printPo.supplier}</div>
-                <div className="mt-2 flex gap-2 justify-end no-print">
+                <div className="mt-2 flex flex-wrap gap-2 justify-end no-print">
+                  <a
+                    href={buildPoWhatsappLink(printPo)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => void markPoDispatched(printPo, 'WHATSAPP')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
+                  </a>
+                  <a
+                    href={buildPoMailtoLink(printPo)}
+                    onClick={() => void markPoDispatched(printPo, 'EMAIL')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold"
+                  >
+                    <Mail className="w-3.5 h-3.5" /> Email
+                  </a>
                   <button type="button" onClick={() => window.print()} className={btnPrimaryCls}>
                     <Printer className="w-4 h-4" /> Print
                   </button>
@@ -2366,16 +2774,16 @@ export function PurchaseView({
               </div>
             </div>
             <div>
-              <label className={labelCls}>Vendor *</label>
+              <label className={labelCls}>Default Vendor (Optional — or select per Material below)</label>
               <select className={selectCls} value={poSupplier} onChange={(e) => handlePoSupplierChange(e.target.value)}>
-                <option value="">Select Vendor</option>
+                <option value="">Multi-Vendor / Auto-Map per Item</option>
                 {sortedVendors.map((v) => (
                   <option key={v.id} value={v.name}>{v.name}</option>
                 ))}
               </select>
             </div>
             <div>
-              <label className={labelCls}>Item *</label>
+              <label className={labelCls}>Item / Material *</label>
               <select className={selectCls} value={poItem} onChange={(e) => handlePoItemSelect(e.target.value)}>
                 <option value="">Select Item</option>
                 {sortedItems.map((it) => (
@@ -2389,6 +2797,22 @@ export function PurchaseView({
                   Perishable item — no active MAIN KITCHEN Stock Requisition found. Raise a Main Kitchen requisition before saving PO.
                 </p>
               ) : null}
+            </div>
+            <div>
+              <label className={labelCls}>Send This Material To Vendor *</label>
+              <select
+                className={selectCls}
+                value={poLineVendor}
+                onChange={(e) => handlePoLineVendorChange(e.target.value)}
+              >
+                <option value="">Select Vendor for This Item</option>
+                {sortedVendors.map((v) => (
+                  <option key={v.id} value={v.name}>
+                    {v.name}
+                    {v.phone ? ` (${v.phone})` : ''}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="grid grid-cols-3 gap-2">
               <div>
@@ -2405,7 +2829,7 @@ export function PurchaseView({
               </div>
             </div>
             <button type="button" onClick={addPoLine} className={`${btnSecondaryCls} w-full`}>
-              <Plus className="w-4 h-4" /> Add Line to PO
+              <Plus className="w-4 h-4" /> Add Material to PO Basket
             </button>
 
             {poLinkedReqNos.length > 0 ? (
@@ -2429,21 +2853,47 @@ export function PurchaseView({
             ) : null}
 
             {poLines.length > 0 ? (
-              <div className="border border-slate-200 rounded-md divide-y divide-slate-100 max-h-44 overflow-y-auto">
-                {poLines.map((l, idx) => (
-                  <div key={idx} className="px-3 py-1.5 flex items-center justify-between text-xs">
-                    <span>
-                      <strong>{l.item}</strong> · {formatQty(l.qty)} {l.uom} @ {formatINR(l.rate)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setPoLines((prev) => prev.filter((_, i) => i !== idx))}
-                      className="text-red-600"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+              <div className="space-y-1.5">
+                {distinctDraftVendors.length > 1 ? (
+                  <div className="text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded px-2.5 py-1.5">
+                    Auto-Split: {distinctDraftVendors.length} Vendors selected — saving creates {distinctDraftVendors.length} separate POs &amp; dispatches to each vendor.
                   </div>
-                ))}
+                ) : null}
+                <div className="border border-slate-200 rounded-md divide-y divide-slate-100 max-h-60 overflow-y-auto">
+                  {poLines.map((l, idx) => (
+                    <div key={idx} className="px-2.5 py-2 space-y-1.5 text-xs bg-white">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900 truncate">
+                          {l.item} · {formatQty(l.qty)} {l.uom} @ {formatINR(l.rate)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setPoLines((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-red-600 shrink-0 cursor-pointer"
+                          title="Remove item"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <select
+                        className={`w-full px-2 py-1 text-[11px] border rounded ${
+                          !(l.vendor || poSupplier)
+                            ? 'border-red-400 bg-red-50 text-red-900'
+                            : 'border-slate-200 bg-slate-50 text-slate-800'
+                        }`}
+                        value={l.vendor || poSupplier || ''}
+                        onChange={(e) => handleUpdateDraftPoLineVendor(idx, e.target.value)}
+                      >
+                        <option value="">Select Vendor for this item *</option>
+                        {sortedVendors.map((v) => (
+                          <option key={v.id} value={v.name}>
+                            {v.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : null}
 
@@ -2451,8 +2901,30 @@ export function PurchaseView({
               <label className={labelCls}>Notes</label>
               <input type="text" className={inputCls} value={poNotes} onChange={(e) => setPoNotes(e.target.value)} maxLength={400} />
             </div>
+
+            <div>
+              <label className={labelCls}>Auto-Send PO Order to Vendor(s)</label>
+              <select
+                className={selectCls}
+                value={poDispatchChannel}
+                onChange={(e) =>
+                  setPoDispatchChannel(e.target.value as 'WHATSAPP' | 'EMAIL' | 'BOTH' | 'NONE')
+                }
+              >
+                <option value="WHATSAPP">WhatsApp Automatically on Save</option>
+                <option value="EMAIL">Email Automatically on Save</option>
+                <option value="BOTH">Both WhatsApp &amp; Email</option>
+                <option value="NONE">Save Only (No Auto Dispatch)</option>
+              </select>
+            </div>
+
             <button type="button" disabled={savingPo} onClick={() => void handleSavePo()} className={`${btnPrimaryCls} w-full`}>
-              Save Purchase Order
+              <Send className="w-4 h-4" />
+              {savingPo
+                ? 'Creating PO...'
+                : poDispatchChannel === 'NONE'
+                ? 'Save Purchase Order(s)'
+                : `Save & Send PO (${poDispatchChannel})`}
             </button>
           </div>
 
@@ -2469,17 +2941,24 @@ export function PurchaseView({
                     <th className="px-4 py-2.5">Vendor</th>
                     <th className="px-4 py-2.5">Items</th>
                     <th className="px-4 py-2.5 text-right">Total</th>
-                    <th className="px-4 py-2.5 text-right">Actions</th>
+                    <th className="px-4 py-2.5 text-right">Actions &amp; Send</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {[...data.purchaseOrders]
-                    .sort((a, b) => (a.dt > b.dt ? -1 : 1))
+                    .sort((a, b) => (a.dt !== b.dt ? (a.dt > b.dt ? -1 : 1) : (b.poNo || '').localeCompare(a.poNo || '')))
                     .map((po) => {
                       const tot = po.lines.reduce((s, l) => s + Number(l.amount || 0), 0);
                       return (
                         <tr key={po.id} className="hover:bg-slate-50/70">
-                          <td className="px-4 py-2.5 font-semibold num text-slate-900">{po.poNo}</td>
+                          <td className="px-4 py-2.5 font-semibold num text-slate-900">
+                            <div>{po.poNo}</div>
+                            {po.sentVia ? (
+                              <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                Sent · {po.sentVia}
+                              </span>
+                            ) : null}
+                          </td>
                           <td className="px-4 py-2.5 num text-slate-600">{po.dt}</td>
                           <td className="px-4 py-2.5 text-slate-800">{po.supplier}</td>
                           <td className="px-4 py-2.5 text-xs text-slate-600">
@@ -2492,6 +2971,24 @@ export function PurchaseView({
                           </td>
                           <td className="px-4 py-2.5 text-right num font-semibold">{formatINR(tot)}</td>
                           <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
+                            <a
+                              href={buildPoWhatsappLink(po)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() => void markPoDispatched(po, 'WHATSAPP')}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline"
+                              title="Send PO via WhatsApp"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" /> WA
+                            </a>
+                            <a
+                              href={buildPoMailtoLink(po)}
+                              onClick={() => void markPoDispatched(po, 'EMAIL')}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:underline"
+                              title="Send PO via Email"
+                            >
+                              <Mail className="w-3.5 h-3.5" /> Mail
+                            </a>
                             <button
                               type="button"
                               onClick={() => setPrintPo(po)}
@@ -3876,6 +4373,17 @@ export function PurchaseView({
                   />
                 </div>
                 <div>
+                  <label className={labelCls}>Email (For PO Dispatch, Optional)</label>
+                  <input
+                    type="email"
+                    className={inputCls}
+                    value={nvEmail}
+                    onChange={(e) => setNvEmail(e.target.value)}
+                    placeholder="orders@vendor.com"
+                    maxLength={160}
+                  />
+                </div>
+                <div>
                   <label className={labelCls}>Opening Balance (₹)</label>
                   <input
                     type="number"
@@ -3885,7 +4393,7 @@ export function PurchaseView({
                     onChange={(e) => setNvOpenBal(e.target.value)}
                   />
                 </div>
-                <div>
+                <div className="sm:col-span-2">
                   <label className={labelCls}>Opening Date</label>
                   <input
                     type="date"

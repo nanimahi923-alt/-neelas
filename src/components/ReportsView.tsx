@@ -16,11 +16,13 @@ import { btnPrimaryCls, btnSecondaryCls, inputCls, labelCls, SectionHeader, sele
 type ReportType =
   | 'STOCK_LEDGER'
   | 'POS_SALES'
+  | 'DEPT_COSTING'
   | 'PURCHASE_REGISTER'
   | 'PURCHASE_ITEM_WISE'
   | 'STOCK_OUT_DEPT'
   | 'VENDOR_OUTSTANDING'
   | 'WASTAGE'
+  | 'ATTENDANCE_PAYROLL'
   | 'EXPENSES';
 
 export function ReportsView({
@@ -440,6 +442,141 @@ export function ReportsView({
       return { columns: cols, rows };
     }
 
+    if (reportType === 'DEPT_COSTING') {
+      const recipeDeptById = new Map<string, string>();
+      const recipeDeptByName = new Map<string, string>();
+      for (const r of data.recipes) {
+        if (r.department) {
+          const d = r.department.trim().toUpperCase();
+          if (r.id) recipeDeptById.set(r.id, d);
+          if (r.name) recipeDeptByName.set(normKey(r.name), d);
+        }
+      }
+      const bucketMap = new Map<
+        string,
+        {
+          dt: string;
+          dept: string;
+          posSales: number;
+          directSales: number;
+          materials: number;
+          salary: number;
+          expenses: number;
+        }
+      >();
+      const getBucket = (dt: string, rawDept?: string) => {
+        const dept = (rawDept || '').trim().toUpperCase() || 'GENERAL / UNASSIGNED';
+        const k = `${dt}__${normKey(dept)}`;
+        let b = bucketMap.get(k);
+        if (!b) {
+          b = { dt, dept, posSales: 0, directSales: 0, materials: 0, salary: 0, expenses: 0 };
+          bucketMap.set(k, b);
+        }
+        return b;
+      };
+      for (const bill of data.posBills) {
+        if (bill.status !== 'PAID' || !inRange(bill.dt)) continue;
+        const net =
+          Math.max(0, Number(bill.subtotal || 0) - Number(bill.discountAmount || 0)) +
+          Number(bill.serviceCharge || 0) +
+          Number(bill.roundOff || 0);
+        if (!bill.lines?.length) {
+          getBucket(bill.dt, bill.department).posSales += net;
+        } else {
+          const map = new Map<string, number>();
+          let sum = 0;
+          for (const ln of bill.lines) {
+            const amt = Math.max(0, Number(ln.qty || 0) * Number(ln.rate || 0));
+            const d =
+              (ln.recipeId && recipeDeptById.get(ln.recipeId)) ||
+              recipeDeptByName.get(normKey(ln.itemName)) ||
+              bill.department ||
+              'GENERAL / UNASSIGNED';
+            map.set(d, (map.get(d) || 0) + amt);
+            sum += amt;
+          }
+          if (sum <= 0) getBucket(bill.dt, bill.department).posSales += net;
+          else {
+            for (const [d, amt] of map.entries()) {
+              getBucket(bill.dt, d).posSales += net * (amt / sum);
+            }
+          }
+        }
+      }
+      for (const ds of data.departmentSales) {
+        if (!inRange(ds.dt)) continue;
+        getBucket(ds.dt, ds.department).directSales += Number(ds.salesNet || 0);
+      }
+      for (const iss of data.issues) {
+        if (!inRange(iss.dt)) continue;
+        getBucket(iss.dt, iss.department).materials += Number(iss.issueCost || 0);
+      }
+      for (const att of data.attendanceLogs) {
+        if (!inRange(att.dt)) continue;
+        getBucket(att.dt, att.department).salary += Number(att.dailyEarned || 0);
+      }
+      for (const ex of data.expenses) {
+        if (!inRange(ex.dt)) continue;
+        getBucket(ex.dt, ex.department).expenses += Number(ex.amount || 0);
+      }
+
+      const cols = [
+        'Date',
+        'Department',
+        'POS Sales (₹)',
+        'Direct Sales (₹)',
+        'Total Revenue (₹)',
+        'Materials Taken (₹)',
+        'Staff Salary (₹)',
+        'Dept Expenses (₹)',
+        'Net Profit / Loss (₹)',
+      ];
+      const rows = Array.from(bucketMap.values())
+        .filter((b) => matchesDept(b.dept))
+        .sort((a, b) => (a.dt !== b.dt ? (a.dt > b.dt ? -1 : 1) : a.dept.localeCompare(b.dept)))
+        .map((b) => {
+          const rev = b.posSales + b.directSales;
+          const net = rev - (b.materials + b.salary + b.expenses);
+          return [
+            b.dt,
+            b.dept,
+            Number(b.posSales.toFixed(2)),
+            Number(b.directSales.toFixed(2)),
+            Number(rev.toFixed(2)),
+            Number(b.materials.toFixed(2)),
+            Number(b.salary.toFixed(2)),
+            Number(b.expenses.toFixed(2)),
+            Number(net.toFixed(2)),
+          ];
+        });
+      return { columns: cols, rows };
+    }
+
+    if (reportType === 'ATTENDANCE_PAYROLL') {
+      const cols = [
+        'Date',
+        'Employee',
+        'Department',
+        'Status',
+        'OT Hours',
+        'Deduction (₹)',
+        'Daily Earned (₹)',
+      ];
+      const rows = data.attendanceLogs
+        .filter((l) => inRange(l.dt) && matchesDept(l.department))
+        .sort((a, b) => (a.dt !== b.dt ? (a.dt > b.dt ? -1 : 1) : a.employeeName.localeCompare(b.employeeName)))
+        .map((l) => [
+          l.dt,
+          l.employeeName,
+          l.department,
+          l.status,
+          Number((l.overtimeHours || 0).toFixed(2)),
+          Number((l.deductionAmount || 0).toFixed(2)),
+          Number(l.dailyEarned.toFixed(2)),
+        ]);
+      return { columns: cols, rows };
+    }
+
     const cols = ['Date', 'Category', 'Department', 'Description', 'Amount (₹)'];
     const manualRows = data.expenses
       .filter(
@@ -458,6 +595,34 @@ export function ReportsView({
           Number(e.amount.toFixed(2)),
         ] as (string | number)[],
       }));
+
+    const attendanceRows =
+      catFilter === 'ALL' ||
+      normKey(catFilter) === 'SALARIES & WAGES' ||
+      normKey(catFilter) === 'STAFF SALARIES & WAGES' ||
+      normKey(catFilter) === 'EXPENSES'
+        ? (() => {
+            const grp = new Map<string, { dt: string; dept: string; count: number; amt: number }>();
+            for (const l of data.attendanceLogs) {
+              if (!inRange(l.dt) || !matchesDept(l.department)) continue;
+              const k = `${l.dt}__${normKey(l.department)}`;
+              const cur = grp.get(k) || { dt: l.dt, dept: l.department, count: 0, amt: 0 };
+              cur.count += 1;
+              cur.amt += Number(l.dailyEarned || 0);
+              grp.set(k, cur);
+            }
+            return Array.from(grp.values()).map((g) => ({
+              dt: g.dt,
+              row: [
+                g.dt,
+                'STAFF SALARIES (ATTENDANCE)',
+                g.dept,
+                `Daily attendance payroll (${g.count} staff)`,
+                Number(g.amt.toFixed(2)),
+              ] as (string | number)[],
+            }));
+          })()
+        : [];
 
     const grnTransportRows =
       !isDeptScoped &&
@@ -509,7 +674,7 @@ export function ReportsView({
           }))
       : [];
 
-    const rows = [...manualRows, ...grnTransportRows, ...grnExpenseLineRows]
+    const rows = [...manualRows, ...attendanceRows, ...grnTransportRows, ...grnExpenseLineRows]
       .sort((a, b) => (a.dt > b.dt ? -1 : 1))
       .map((x) => x.row);
     return { columns: cols, rows };
@@ -571,13 +736,15 @@ export function ReportsView({
             <label className={labelCls}>Report Type</label>
             <select className={selectCls} value={reportType} onChange={(e) => setReportType(e.target.value as ReportType)}>
               <option value="STOCK_LEDGER">Stock Ledger (Opening + Purchase - Issue)</option>
+              <option value="DEPT_COSTING">Day-by-Day Dept Sales, Materials &amp; Costing</option>
+              <option value="ATTENDANCE_PAYROLL">Staff Attendance &amp; Daily Salary Register</option>
               <option value="POS_SALES">Customer POS Sales &amp; GST Register</option>
               <option value="PURCHASE_REGISTER">Purchase Register (Invoice-Wise)</option>
               <option value="PURCHASE_ITEM_WISE">Purchase Register (Item-Wise)</option>
               <option value="STOCK_OUT_DEPT">Stock Out / Dispatch Cost</option>
               <option value="VENDOR_OUTSTANDING">Vendor Outstanding</option>
               <option value="WASTAGE">Wastage Report</option>
-              <option value="EXPENSES">Expenses Report</option>
+              <option value="EXPENSES">Expenses Report (Manual, GRN &amp; Salaries)</option>
             </select>
           </div>
           <div>

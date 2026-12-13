@@ -152,6 +152,7 @@ export function MastersView({
   const [editingVendorId, setEditingVendorId] = useState<string | null>(null);
   const [vName, setVName] = useState('');
   const [vPhone, setVPhone] = useState('');
+  const [vEmail, setVEmail] = useState('');
   const [vOpenBal, setVOpenBal] = useState('0');
   const [vOpenDate, setVOpenDate] = useState(todayStr());
   const [vCats, setVCats] = useState<string[]>([]);
@@ -1077,6 +1078,7 @@ export function MastersView({
     setEditingVendorId(null);
     setVName('');
     setVPhone('');
+    setVEmail('');
     setVOpenBal('0');
     setVOpenDate(todayStr());
     setVCats([]);
@@ -1086,6 +1088,7 @@ export function MastersView({
     setEditingVendorId(v.id);
     setVName(v.name);
     setVPhone(v.phone || '');
+    setVEmail(v.email || '');
     setVOpenBal(String(v.openingBalance ?? 0));
     setVOpenDate(v.openingDate || todayStr());
     setVCats(v.categories || []);
@@ -1121,6 +1124,7 @@ export function MastersView({
       const payload: Record<string, unknown> = {
         name: cleanName,
         phone: clampStr(vPhone, 40),
+        email: clampStr(vEmail, 160),
         openingBalance: openBal,
         openingDate: clampStr(vOpenDate, 20),
         categories: vCats.slice(0, 50),
@@ -2162,6 +2166,19 @@ export function MastersView({
                 />
               </div>
               <div>
+                <label className={labelCls}>Email (For PO Dispatch)</label>
+                <input
+                  type="email"
+                  className={inputCls}
+                  value={vEmail}
+                  onChange={(e) => setVEmail(e.target.value)}
+                  placeholder="orders@vendor.com"
+                  maxLength={160}
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
                 <label className={labelCls}>Opening Balance (₹)</label>
                 <input
                   type="number"
@@ -2171,15 +2188,15 @@ export function MastersView({
                   onChange={(e) => setVOpenBal(e.target.value)}
                 />
               </div>
-            </div>
-            <div>
-              <label className={labelCls}>Opening Balance As-On Date</label>
-              <input
-                type="date"
-                className={inputCls}
-                value={vOpenDate}
-                onChange={(e) => setVOpenDate(e.target.value)}
-              />
+              <div>
+                <label className={labelCls}>Opening Balance As-On Date</label>
+                <input
+                  type="date"
+                  className={inputCls}
+                  value={vOpenDate}
+                  onChange={(e) => setVOpenDate(e.target.value)}
+                />
+              </div>
             </div>
             <div>
               <label className={labelCls}>Supplied Categories (filters items in Purchase Entry)</label>
@@ -2259,8 +2276,10 @@ export function MastersView({
                         <tr key={v.id} className="hover:bg-slate-50/70">
                           <td className="px-4 py-2.5">
                             <div className="font-medium text-slate-900">{v.name}</div>
-                            {v.phone ? (
-                              <div className="text-xs text-slate-500 num">{v.phone}</div>
+                            {v.phone || v.email ? (
+                              <div className="text-xs text-slate-500 num">
+                                {[v.phone, v.email].filter(Boolean).join(' · ')}
+                              </div>
                             ) : null}
                           </td>
                           <td className="px-4 py-2.5 text-xs text-slate-600 max-w-[200px] truncate">

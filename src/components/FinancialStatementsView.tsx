@@ -176,7 +176,7 @@ export function FinancialStatementsView({
     );
     const periodNetPurchaseCharges = periodPurchaseRoundOff - periodPurchaseDiscounts;
 
-    // 4. Period Revenue (POS Paid Bills, Excl. GST)
+    // 4. Period Revenue (POS Paid Bills + Direct Dept Counter Sales, Excl. GST)
     const periodPaidBills = data.posBills.filter((b) => b.status === 'PAID' && inPeriod(b.dt));
     const periodFoodSalesNet = periodPaidBills.reduce(
       (s, b) => s + Math.max(0, Number(b.subtotal || 0) - Number(b.discountAmount || 0)),
@@ -186,8 +186,12 @@ export function FinancialStatementsView({
       (s, b) => s + Number(b.serviceCharge || 0) + Number(b.roundOff || 0),
       0
     );
-    const periodOutputGst = periodPaidBills.reduce((s, b) => s + Number(b.gstAmount || 0), 0);
-    const periodTotalRevenue = periodFoodSalesNet + periodServiceCharges;
+    const periodDeptSales = data.departmentSales.filter((d) => inPeriod(d.dt));
+    const periodDeptSalesNet = periodDeptSales.reduce((s, d) => s + Number(d.salesNet || 0), 0);
+    const periodDeptSalesGst = periodDeptSales.reduce((s, d) => s + Number(d.gstAmount || 0), 0);
+    const periodOutputGst =
+      periodPaidBills.reduce((s, b) => s + Number(b.gstAmount || 0), 0) + periodDeptSalesGst;
+    const periodTotalRevenue = periodFoodSalesNet + periodServiceCharges + periodDeptSalesNet;
 
     // 5. Period Kitchen FIFO Issues (info), Wastage, & COGS (no double-counting of wastage)
     const periodIssuesCost = data.issues
@@ -206,7 +210,7 @@ export function FinancialStatementsView({
     const grossProfit = periodTotalRevenue - periodMaterialCogs;
     const grossMarginPct = periodTotalRevenue > 0 ? (grossProfit / periodTotalRevenue) * 100 : 0;
 
-    // 6. Period Operating Expenses grouped by category (including GRN Transport / Delivery charges)
+    // 6. Period Operating Expenses grouped by category (Manual + Attendance Payroll + GRN Transport)
     const expCatMap = new Map<string, number>();
     let periodExpensesTotal = 0;
     for (const ex of data.expenses) {
@@ -215,6 +219,16 @@ export function FinancialStatementsView({
       const cat = String(ex.category || 'GENERAL').trim().toUpperCase() || 'GENERAL';
       expCatMap.set(cat, (expCatMap.get(cat) || 0) + amt);
       periodExpensesTotal += amt;
+    }
+    const periodAttendanceSalary = data.attendanceLogs
+      .filter((l) => inPeriod(l.dt))
+      .reduce((s, l) => s + Number(l.dailyEarned || 0), 0);
+    if (periodAttendanceSalary > 0.005) {
+      expCatMap.set(
+        'STAFF SALARIES & WAGES (ATTENDANCE)',
+        (expCatMap.get('STAFF SALARIES & WAGES (ATTENDANCE)') || 0) + periodAttendanceSalary
+      );
+      periodExpensesTotal += periodAttendanceSalary;
     }
     if (periodPurchaseTransport > 0.005) {
       expCatMap.set(
@@ -229,6 +243,81 @@ export function FinancialStatementsView({
 
     const netProfit = grossProfit - periodWastage - periodExpensesTotal;
     const netMarginPct = periodTotalRevenue > 0 ? (netProfit / periodTotalRevenue) * 100 : 0;
+
+    // Department Costing Snapshot for Period
+    const recipeDeptById = new Map<string, string>();
+    const recipeDeptByName = new Map<string, string>();
+    for (const r of data.recipes) {
+      if (r.department) {
+        const d = r.department.trim().toUpperCase();
+        if (r.id) recipeDeptById.set(r.id, d);
+        if (r.name) recipeDeptByName.set(normKey(r.name), d);
+      }
+    }
+    const deptSnapMap = new Map<
+      string,
+      { department: string; revenue: number; materials: number; salary: number; expenses: number }
+    >();
+    const getDeptSnap = (raw?: string) => {
+      const clean = (raw || '').trim().toUpperCase() || 'GENERAL / UNASSIGNED';
+      const k = normKey(clean);
+      let row = deptSnapMap.get(k);
+      if (!row) {
+        row = { department: clean, revenue: 0, materials: 0, salary: 0, expenses: 0 };
+        deptSnapMap.set(k, row);
+      }
+      return row;
+    };
+    for (const bill of periodPaidBills) {
+      const billNet =
+        Math.max(0, Number(bill.subtotal || 0) - Number(bill.discountAmount || 0)) +
+        Number(bill.serviceCharge || 0) +
+        Number(bill.roundOff || 0);
+      if (!bill.lines?.length) {
+        getDeptSnap(bill.department).revenue += billNet;
+      } else {
+        const lineTotals = new Map<string, number>();
+        let sum = 0;
+        for (const ln of bill.lines) {
+          const amt = Math.max(0, Number(ln.qty || 0) * Number(ln.rate || 0));
+          const d =
+            (ln.recipeId && recipeDeptById.get(ln.recipeId)) ||
+            recipeDeptByName.get(normKey(ln.itemName)) ||
+            bill.department ||
+            'GENERAL / UNASSIGNED';
+          lineTotals.set(d, (lineTotals.get(d) || 0) + amt);
+          sum += amt;
+        }
+        if (sum <= 0) getDeptSnap(bill.department).revenue += billNet;
+        else {
+          for (const [d, amt] of lineTotals.entries()) {
+            getDeptSnap(d).revenue += billNet * (amt / sum);
+          }
+        }
+      }
+    }
+    for (const ds of periodDeptSales) {
+      getDeptSnap(ds.department).revenue += Number(ds.salesNet || 0);
+    }
+    for (const iss of data.issues) {
+      if (!inPeriod(iss.dt)) continue;
+      getDeptSnap(iss.department).materials += Number(iss.issueCost || 0);
+    }
+    for (const att of data.attendanceLogs) {
+      if (!inPeriod(att.dt)) continue;
+      getDeptSnap(att.department).salary += Number(att.dailyEarned || 0);
+    }
+    for (const ex of data.expenses) {
+      if (!inPeriod(ex.dt)) continue;
+      getDeptSnap(ex.department).expenses += Number(ex.amount || 0);
+    }
+    const deptCostingSnapshot = Array.from(deptSnapMap.values())
+      .map((r) => ({
+        ...r,
+        totalCost: r.materials + r.salary + r.expenses,
+        net: r.revenue - (r.materials + r.salary + r.expenses),
+      }))
+      .sort((a, b) => b.revenue - a.revenue || b.totalCost - a.totalCost);
 
     // ==================== CUMULATIVE BALANCE SHEET AS ON asOfDt ====================
     const allOpeningStockVal = sumOpeningLotsValue(
@@ -250,15 +339,19 @@ export function FinancialStatementsView({
     );
 
     const allPaidBills = data.posBills.filter((b) => b.status === 'PAID' && upToAsOf(b.dt));
-    const allSalesNet = allPaidBills.reduce(
-      (s, b) =>
-        s +
-        Math.max(0, Number(b.subtotal || 0) - Number(b.discountAmount || 0)) +
-        Number(b.serviceCharge || 0) +
-        Number(b.roundOff || 0),
-      0
-    );
-    const allOutputGst = allPaidBills.reduce((s, b) => s + Number(b.gstAmount || 0), 0);
+    const allDeptSalesUpTo = data.departmentSales.filter((d) => upToAsOf(d.dt));
+    const allSalesNet =
+      allPaidBills.reduce(
+        (s, b) =>
+          s +
+          Math.max(0, Number(b.subtotal || 0) - Number(b.discountAmount || 0)) +
+          Number(b.serviceCharge || 0) +
+          Number(b.roundOff || 0),
+        0
+      ) + allDeptSalesUpTo.reduce((s, d) => s + Number(d.salesNet || 0), 0);
+    const allOutputGst =
+      allPaidBills.reduce((s, b) => s + Number(b.gstAmount || 0), 0) +
+      allDeptSalesUpTo.reduce((s, d) => s + Number(d.gstAmount || 0), 0);
 
     // Input GST up to asOfDt
     const allInputGst = allGroupsUpTo.reduce((s, g) => {
@@ -286,15 +379,31 @@ export function FinancialStatementsView({
 
     const netGstDiff = allOutputGst - allInputGst; // >= 0 => GST Payable, < 0 => GST Input Credit
 
-    // Cash & Bank flow
-    const posCashReceipts = allPaidBills.reduce((s, b) => s + Number(b.cashAmount || 0), 0);
-    const posBankReceipts = allPaidBills.reduce(
-      (s, b) => s + Number(b.upiAmount || 0) + Number(b.cardAmount || 0),
-      0
-    );
-    const posDueReceivables = allPaidBills
-      .filter((b) => b.paymentMode === 'DUE')
-      .reduce((s, b) => s + Number(b.grandTotal || 0), 0);
+    // Cash & Bank flow (POS Bills + Direct Department Sales + Salary Payouts)
+    let dsCashTotal = 0;
+    let dsBankTotal = 0;
+    let dsDueTotal = 0;
+    for (const ds of allDeptSalesUpTo) {
+      const gross = Number(ds.salesNet || 0) + Number(ds.gstAmount || 0);
+      const c = Number(ds.cashAmount || 0);
+      const b = Number(ds.upiAmount || 0) + Number(ds.cardAmount || 0);
+      const d = Number(ds.dueAmount || 0);
+      const splitSum = c + b + d;
+      dsCashTotal += Math.abs(splitSum - gross) > 0.01 ? c + (gross - splitSum) : c;
+      dsBankTotal += b;
+      dsDueTotal += d;
+    }
+
+    const posCashReceipts = allPaidBills.reduce((s, b) => s + Number(b.cashAmount || 0), 0) + dsCashTotal;
+    const posBankReceipts =
+      allPaidBills.reduce(
+        (s, b) => s + Number(b.upiAmount || 0) + Number(b.cardAmount || 0),
+        0
+      ) + dsBankTotal;
+    const posDueReceivables =
+      allPaidBills
+        .filter((b) => b.paymentMode === 'DUE')
+        .reduce((s, b) => s + Number(b.grandTotal || 0), 0) + dsDueTotal;
 
     const cashPurchasesPaid = allGroupsUpTo
       .filter((g) => g.purchaseType === 'CASH')
@@ -305,13 +414,16 @@ export function FinancialStatementsView({
     const operatingExpensesPaid = data.expenses
       .filter((e) => upToAsOf(e.dt))
       .reduce((s, e) => s + Number(e.amount || 0), 0);
+    const salaryPaymentsPaid = data.salaryPayments
+      .filter((p) => upToAsOf(p.dt))
+      .reduce((s, p) => s + Number(p.amount || 0), 0);
 
     const netCashPool =
       posCashReceipts +
       posBankReceipts -
-      (cashPurchasesPaid + vendorPaymentsPaid + operatingExpensesPaid);
+      (cashPurchasesPaid + vendorPaymentsPaid + operatingExpensesPaid + salaryPaymentsPaid);
 
-    // Liabilities: Sundry Creditors
+    // Liabilities: Sundry Creditors & Staff Salaries Payable / Advances
     const vendorPayableRows = data.suppliers
       .map((sup) => ({
         name: sup.name,
@@ -325,14 +437,21 @@ export function FinancialStatementsView({
       0
     );
 
+    const allAttendanceEarned = data.attendanceLogs
+      .filter((l) => upToAsOf(l.dt))
+      .reduce((s, l) => s + Number(l.dailyEarned || 0), 0);
+    const salaryPayableDiff = allAttendanceEarned - salaryPaymentsPaid;
+    const staffSalariesPayable = salaryPayableDiff >= 0 ? salaryPayableDiff : 0;
+    const staffSalaryAdvances = salaryPayableDiff < 0 ? Math.abs(salaryPayableDiff) : 0;
+
     const supplierOpeningTotal = data.suppliers
       .filter((sup) => !sup.openingDate || String(sup.openingDate).slice(0, 10) <= asOfDt)
       .reduce((s, sup) => s + Number(sup.openingBalance || 0), 0);
 
     const openingNetCapital = allOpeningStockVal - supplierOpeningTotal;
-    const allExpensesTotal = data.expenses
-      .filter((e) => upToAsOf(e.dt))
-      .reduce((s, e) => s + Number(e.amount || 0), 0);
+    const allExpensesTotal =
+      data.expenses.filter((e) => upToAsOf(e.dt)).reduce((s, e) => s + Number(e.amount || 0), 0) +
+      allAttendanceEarned;
     const cumulativeCogs =
       allOpeningStockVal + allPurchaseLotCost + allNetPurchaseCharges - closingStockValue;
     const cumulativeRetainedEarnings = allSalesNet - cumulativeCogs - allExpensesTotal;
@@ -341,10 +460,12 @@ export function FinancialStatementsView({
       closingStockValue +
       (netCashPool >= 0 ? netCashPool : 0) +
       posDueReceivables +
+      staffSalaryAdvances +
       (netGstDiff < 0 ? Math.abs(netGstDiff) : 0);
 
     const totalLiabilitiesAndEquity =
       sundryCreditorsTotal +
+      staffSalariesPayable +
       (netGstDiff >= 0 ? netGstDiff : 0) +
       (netCashPool < 0 ? Math.abs(netCashPool) : 0) +
       openingNetCapital +
@@ -355,8 +476,10 @@ export function FinancialStatementsView({
     return {
       asOfDt,
       paidBillCount: periodPaidBills.length,
+      deptSaleCount: periodDeptSales.length,
       periodFoodSalesNet,
       periodServiceCharges,
+      periodDeptSalesNet,
       periodOutputGst,
       periodTotalRevenue,
       periodOpeningStock,
@@ -373,14 +496,20 @@ export function FinancialStatementsView({
       grossMarginPct,
       expenseBreakdown,
       periodExpensesTotal,
+      periodAttendanceSalary,
       netProfit,
       netMarginPct,
+      deptCostingSnapshot,
       // Balance Sheet
       posCashReceipts,
       posBankReceipts,
       cashPurchasesPaid,
       vendorPaymentsPaid,
       operatingExpensesPaid,
+      salaryPaymentsPaid,
+      allAttendanceEarned,
+      staffSalariesPayable,
+      staffSalaryAdvances,
       netCashPool,
       posDueReceivables,
       allInputGst,
@@ -402,6 +531,7 @@ export function FinancialStatementsView({
       ['PROFIT & LOSS', 'Header', `Period: ${activeRange.label}`, ''],
       ['PROFIT & LOSS', 'Income', 'POS Food & Beverage Sales (Excl. GST)', Number(financials.periodFoodSalesNet.toFixed(2))],
       ['PROFIT & LOSS', 'Income', 'Packaging & Service Charges', Number(financials.periodServiceCharges.toFixed(2))],
+      ['PROFIT & LOSS', 'Income', 'Direct Department Counter Sales (Excl. GST)', Number(financials.periodDeptSalesNet.toFixed(2))],
       ['PROFIT & LOSS', 'Income', 'Total Operating Revenue', Number(financials.periodTotalRevenue.toFixed(2))],
       ['PROFIT & LOSS', 'COGS', 'Opening Stock (FIFO)', Number(financials.periodOpeningStock.toFixed(2))],
       ['PROFIT & LOSS', 'COGS', 'Purchases (Taxable)', Number(financials.periodPurchaseLotCost.toFixed(2))],
@@ -420,11 +550,13 @@ export function FinancialStatementsView({
       ['', '', '', ''],
       ['BALANCE SHEET', 'Header', `As On Date: ${financials.asOfDt}`, ''],
       ['BALANCE SHEET', 'Assets', 'Closing Inventory / Stock in Hand (FIFO)', Number(financials.closingStockValue.toFixed(2))],
-      ['BALANCE SHEET', 'Assets', 'Cash & Bank Balance (Net POS Collections)', financials.netCashPool >= 0 ? Number(financials.netCashPool.toFixed(2)) : 0],
-      ['BALANCE SHEET', 'Assets', 'Customer Receivables (POS Due Bills)', Number(financials.posDueReceivables.toFixed(2))],
+      ['BALANCE SHEET', 'Assets', 'Cash & Bank Balance (Net Collections)', financials.netCashPool >= 0 ? Number(financials.netCashPool.toFixed(2)) : 0],
+      ['BALANCE SHEET', 'Assets', 'Customer Receivables (POS / Dept Due)', Number(financials.posDueReceivables.toFixed(2))],
+      ['BALANCE SHEET', 'Assets', 'Staff Salary Advances', Number(financials.staffSalaryAdvances.toFixed(2))],
       ['BALANCE SHEET', 'Assets', 'Input GST Tax Credit Receivable', financials.netGstDiff < 0 ? Number(Math.abs(financials.netGstDiff).toFixed(2)) : 0],
       ['BALANCE SHEET', 'Assets', 'TOTAL ASSETS', Number(financials.totalAssets.toFixed(2))],
       ['BALANCE SHEET', 'Liabilities & Equity', 'Sundry Creditors (Vendor Payables)', Number(financials.sundryCreditorsTotal.toFixed(2))],
+      ['BALANCE SHEET', 'Liabilities & Equity', 'Staff Salaries Payable (Accrued Less Paid)', Number(financials.staffSalariesPayable.toFixed(2))],
       ['BALANCE SHEET', 'Liabilities & Equity', 'Net Output GST Payable', financials.netGstDiff >= 0 ? Number(financials.netGstDiff.toFixed(2)) : 0],
       ['BALANCE SHEET', 'Liabilities & Equity', 'Owner Cash Funding / Working Capital Utilized', financials.netCashPool < 0 ? Number(Math.abs(financials.netCashPool).toFixed(2)) : 0],
       ['BALANCE SHEET', 'Liabilities & Equity', 'Opening Net Capital', Number(financials.openingNetCapital.toFixed(2))],
@@ -731,6 +863,14 @@ export function FinancialStatementsView({
                         {formatINR(financials.periodServiceCharges)}
                       </td>
                     </tr>
+                    <tr>
+                      <td className="py-2 text-slate-700">
+                        Direct Department Counter Sales ({financials.deptSaleCount} entries, Excl. GST)
+                      </td>
+                      <td className="py-2 text-right num font-semibold text-slate-900">
+                        {formatINR(financials.periodDeptSalesNet)}
+                      </td>
+                    </tr>
                     <tr className="bg-slate-50 font-semibold">
                       <td className="py-2 px-2 text-slate-900">Total Operating Income</td>
                       <td className="py-2 px-2 text-right num text-slate-900">
@@ -771,7 +911,7 @@ export function FinancialStatementsView({
                     {financials.netProfit >= 0 ? 'Net Profit for Period' : 'Net Loss for Period'}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5">
-                    After COGS, Wastage, and Operating Expenses
+                    After COGS, Wastage, Attendance Payroll &amp; Operating Expenses
                   </div>
                 </div>
                 <div
@@ -784,6 +924,64 @@ export function FinancialStatementsView({
               </div>
             </div>
           </div>
+
+          {financials.deptCostingSnapshot.length > 0 ? (
+            <div className="border-t border-slate-200 p-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  Department-Wise Sales vs Materials, Salary &amp; Expenses Snapshot ({activeRange.label})
+                </div>
+                <div className="flex gap-3 text-xs no-print">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('dept_costing')}
+                    className="text-teal-700 font-medium hover:underline cursor-pointer"
+                  >
+                    Open Day-by-Day Dept Costing →
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('employees_attendance')}
+                    className="text-teal-700 font-medium hover:underline cursor-pointer"
+                  >
+                    Staff Attendance &amp; Payroll →
+                  </button>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 border-y border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="px-3 py-1.5">Department</th>
+                      <th className="px-3 py-1.5 text-right">Dept Revenue</th>
+                      <th className="px-3 py-1.5 text-right">Materials Taken</th>
+                      <th className="px-3 py-1.5 text-right">Attendance Salary</th>
+                      <th className="px-3 py-1.5 text-right">Direct Expenses</th>
+                      <th className="px-3 py-1.5 text-right">Net Dept Contribution</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {financials.deptCostingSnapshot.map((d) => (
+                      <tr key={d.department}>
+                        <td className="px-3 py-1.5 font-semibold text-slate-900">{d.department}</td>
+                        <td className="px-3 py-1.5 text-right num text-teal-800">{formatINR(d.revenue)}</td>
+                        <td className="px-3 py-1.5 text-right num text-amber-800">{formatINR(d.materials)}</td>
+                        <td className="px-3 py-1.5 text-right num">{formatINR(d.salary)}</td>
+                        <td className="px-3 py-1.5 text-right num">{formatINR(d.expenses)}</td>
+                        <td
+                          className={`px-3 py-1.5 text-right num font-semibold ${
+                            d.net >= 0 ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          {formatINR(d.net)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -828,6 +1026,21 @@ export function FinancialStatementsView({
                       </td>
                     </tr>
 
+                    {financials.staffSalariesPayable > 0.005 ? (
+                      <tr>
+                        <td className="py-2 text-slate-700">
+                          Staff Salaries Payable (Accrued Less Paid)
+                          <div className="text-[11px] text-slate-500">
+                            Attendance Earned {formatINR(financials.allAttendanceEarned)} − Paid{' '}
+                            {formatINR(financials.salaryPaymentsPaid)}
+                          </div>
+                        </td>
+                        <td className="py-2 text-right num font-medium text-amber-800 align-top">
+                          {formatINR(financials.staffSalariesPayable)}
+                        </td>
+                      </tr>
+                    ) : null}
+
                     {financials.netGstDiff >= 0 ? (
                       <tr>
                         <td className="py-2 text-slate-700">
@@ -845,7 +1058,7 @@ export function FinancialStatementsView({
                         <td className="py-2 text-slate-700">
                           Owner Cash Funding / Working Capital Utilized
                           <div className="text-[11px] text-slate-500">
-                            Outflows paid ({formatINR(financials.cashPurchasesPaid + financials.vendorPaymentsPaid + financials.operatingExpensesPaid)}) − POS Cash/UPI/Card ({formatINR(financials.posCashReceipts + financials.posBankReceipts)})
+                            Outflows paid ({formatINR(financials.cashPurchasesPaid + financials.vendorPaymentsPaid + financials.operatingExpensesPaid + financials.salaryPaymentsPaid)}) − Cash/UPI/Card ({formatINR(financials.posCashReceipts + financials.posBankReceipts)})
                           </div>
                         </td>
                         <td className="py-2 text-right num font-medium text-slate-900 align-top">
@@ -911,7 +1124,7 @@ export function FinancialStatementsView({
                       <td className="py-2 text-slate-700">
                         Cash &amp; Bank / UPI / Card Balance
                         <div className="text-[11px] text-slate-500">
-                          POS Cash {formatINR(financials.posCashReceipts)} · UPI/Card{' '}
+                          Collections Cash {formatINR(financials.posCashReceipts)} · UPI/Card{' '}
                           {formatINR(financials.posBankReceipts)} − Outflows Paid
                         </div>
                       </td>
@@ -922,12 +1135,23 @@ export function FinancialStatementsView({
 
                     <tr>
                       <td className="py-2 text-slate-700">
-                        Customer Receivables (Unpaid / Credit POS Bills)
+                        Customer Receivables (Unpaid / Credit POS &amp; Dept Sales)
                       </td>
                       <td className="py-2 text-right num font-medium text-slate-900">
                         {formatINR(financials.posDueReceivables)}
                       </td>
                     </tr>
+
+                    {financials.staffSalaryAdvances > 0.005 ? (
+                      <tr>
+                        <td className="py-2 text-slate-700">
+                          Staff Salary Advances Receivable
+                        </td>
+                        <td className="py-2 text-right num font-medium text-teal-800">
+                          {formatINR(financials.staffSalaryAdvances)}
+                        </td>
+                      </tr>
+                    ) : null}
 
                     {financials.netGstDiff < 0 ? (
                       <tr>

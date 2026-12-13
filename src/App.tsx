@@ -87,11 +87,21 @@ import { SidebarLayout } from './components/SidebarLayout';
 import { StaffSwitchModal } from './components/StaffSwitchModal';
 import { ToastStack, type ToastMessage } from './components/UiPrimitives';
 
+const AttendancePayrollView = lazy(() =>
+  import('./components/AttendancePayrollView').then((m) => ({
+    default: m.AttendancePayrollView,
+  }))
+);
 const CurrentStockView = lazy(() =>
   import('./components/CurrentStockView').then((m) => ({ default: m.CurrentStockView }))
 );
 const DataSyncUsersView = lazy(() =>
   import('./components/DataSyncUsersView').then((m) => ({ default: m.DataSyncUsersView }))
+);
+const DepartmentCostingView = lazy(() =>
+  import('./components/DepartmentCostingView').then((m) => ({
+    default: m.DepartmentCostingView,
+  }))
 );
 const DispatchView = lazy(() =>
   import('./components/DispatchView').then((m) => ({ default: m.DispatchView }))
@@ -1893,6 +1903,23 @@ function InventoryAppInner() {
                 currentUser={staffSession.username}
                 requireAdminApproval={requireAdminApproval}
                 onNavigate={setActiveTab}
+                notify={notify}
+                onReload={reloadWorkspaceData}
+              />
+            ) : activeTab === 'dept_costing' ? (
+              <DepartmentCostingView
+                wsId={wsData.workspace.workspaceId}
+                data={wsData}
+                staffSession={staffSession}
+                requireAdminApproval={requireAdminApproval}
+                notify={notify}
+                onReload={reloadWorkspaceData}
+              />
+            ) : activeTab === 'employees_attendance' ? (
+              <AttendancePayrollView
+                wsId={wsData.workspace.workspaceId}
+                data={wsData}
+                requireAdminApproval={requireAdminApproval}
                 notify={notify}
                 onReload={reloadWorkspaceData}
               />

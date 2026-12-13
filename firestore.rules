@@ -132,11 +132,12 @@ service cloud.firestore {
 
     function isValidSupplier(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'name', 'openingBalance', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'legacyId', 'name', 'phone', 'openingBalance', 'openingDate', 'categories', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'name', 'phone', 'email', 'openingBalance', 'openingDate', 'categories', 'updatedAt'])
         && data.workspaceId == workspaceId
         && isOptNum(data, 'legacyId')
         && isReqStr(data, 'name', 1, 160)
         && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'email', 160)
         && data.openingBalance is number
         && isOptStr(data, 'openingDate', 20)
         && (!( 'categories' in data ) || (data.categories is list && data.categories.size() <= 50 && (data.categories.size() == 0 || data.categories[0] is string)))
@@ -212,7 +213,7 @@ service cloud.firestore {
 
     function isValidPurchaseOrder(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'poNo', 'dt', 'supplier', 'status', 'lines', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'legacyId', 'poNo', 'dt', 'supplier', 'expectedDate', 'status', 'notes', 'linkedReqNos', 'lines', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'poNo', 'dt', 'supplier', 'expectedDate', 'status', 'notes', 'sentVia', 'sentAt', 'linkedReqNos', 'lines', 'updatedAt'])
         && data.workspaceId == workspaceId
         && isOptNum(data, 'legacyId')
         && isReqStr(data, 'poNo', 1, 60)
@@ -221,6 +222,8 @@ service cloud.firestore {
         && isOptStr(data, 'expectedDate', 25)
         && isReqStr(data, 'status', 1, 40)
         && isOptStr(data, 'notes', 400)
+        && isOptStr(data, 'sentVia', 20)
+        && isOptStr(data, 'sentAt', 40)
         && (!( 'linkedReqNos' in data ) || (data.linkedReqNos is list && data.linkedReqNos.size() <= 50 && (data.linkedReqNos.size() == 0 || data.linkedReqNos[0] is string)))
         && data.lines is list && data.lines.size() <= 150
         && (data.lines.size() == 0 || data.lines[0] is map)
@@ -552,6 +555,77 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidEmployee(data, workspaceId) {
+      return data.keys().hasAll(['workspaceId', 'name', 'department', 'payType', 'monthlySalary', 'dailyWage', 'shiftHours', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'name', 'phone', 'email', 'department', 'designation', 'payType', 'monthlySalary', 'dailyWage', 'shiftHours', 'joinedDate', 'active', 'updatedAt'])
+        && data.workspaceId == workspaceId
+        && isOptNum(data, 'legacyId')
+        && isReqStr(data, 'name', 1, 160)
+        && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'email', 160)
+        && isReqStr(data, 'department', 1, 120)
+        && isOptStr(data, 'designation', 120)
+        && data.payType in ['MONTHLY', 'DAILY']
+        && data.monthlySalary is number && data.monthlySalary >= 0
+        && data.dailyWage is number && data.dailyWage >= 0
+        && data.shiftHours is number && data.shiftHours > 0 && data.shiftHours <= 24
+        && isOptStr(data, 'joinedDate', 25)
+        && data.active is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAttendanceLog(data, workspaceId) {
+      return data.keys().hasAll(['workspaceId', 'dt', 'employeeId', 'employeeName', 'department', 'status', 'dailyEarned', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'dt', 'employeeId', 'employeeName', 'department', 'status', 'overtimeHours', 'deductionAmount', 'dailyEarned', 'notes', 'updatedAt'])
+        && data.workspaceId == workspaceId
+        && isOptNum(data, 'legacyId')
+        && isReqStr(data, 'dt', 8, 25)
+        && isReqStr(data, 'employeeId', 1, 128)
+        && isReqStr(data, 'employeeName', 1, 160)
+        && isReqStr(data, 'department', 1, 120)
+        && data.status in ['PRESENT', 'HALF_DAY', 'ABSENT', 'WEEKLY_OFF', 'PAID_LEAVE']
+        && isOptNum(data, 'overtimeHours')
+        && isOptNum(data, 'deductionAmount')
+        && data.dailyEarned is number && data.dailyEarned >= 0
+        && isOptStr(data, 'notes', 300)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSalaryPayment(data, workspaceId) {
+      return data.keys().hasAll(['workspaceId', 'dt', 'employeeId', 'employeeName', 'department', 'payMode', 'amount', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'dt', 'payTime', 'employeeId', 'employeeName', 'department', 'payMode', 'amount', 'reference', 'note', 'updatedAt'])
+        && data.workspaceId == workspaceId
+        && isOptNum(data, 'legacyId')
+        && isReqStr(data, 'dt', 8, 25)
+        && isOptStr(data, 'payTime', 20)
+        && isReqStr(data, 'employeeId', 1, 128)
+        && isReqStr(data, 'employeeName', 1, 160)
+        && isReqStr(data, 'department', 1, 120)
+        && isReqStr(data, 'payMode', 1, 40)
+        && data.amount is number && data.amount > 0
+        && isOptStr(data, 'reference', 120)
+        && isOptStr(data, 'note', 300)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidDepartmentSale(data, workspaceId) {
+      return data.keys().hasAll(['workspaceId', 'dt', 'department', 'salesNet', 'gstAmount', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'dt', 'department', 'salesNet', 'gstAmount', 'cashAmount', 'upiAmount', 'cardAmount', 'dueAmount', 'notes', 'createdBy', 'updatedAt'])
+        && data.workspaceId == workspaceId
+        && isOptNum(data, 'legacyId')
+        && isReqStr(data, 'dt', 8, 25)
+        && isReqStr(data, 'department', 1, 120)
+        && data.salesNet is number && data.salesNet >= 0
+        && data.gstAmount is number && data.gstAmount >= 0
+        && isOptNum(data, 'cashAmount')
+        && isOptNum(data, 'upiAmount')
+        && isOptNum(data, 'cardAmount')
+        && isOptNum(data, 'dueAmount')
+        && isOptStr(data, 'notes', 300)
+        && isOptStr(data, 'createdBy', 120)
+        && data.updatedAt == request.time;
+    }
+
     match /admins/{uid} {
       allow get: if isValidId(uid) && isEmailVerified() && (uid == request.auth.uid || isAdmin());
       allow list, create, update, delete: if false;
@@ -620,7 +694,7 @@ service cloud.firestore {
         allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && isWorkspaceMember(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidSupplier(incoming(), workspaceId);
         allow update: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidSupplier(incoming(), workspaceId)
-          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'openingBalance', 'openingDate', 'categories', 'updatedAt']));
+          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'openingBalance', 'openingDate', 'categories', 'updatedAt']));
         allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
       }
 
@@ -665,7 +739,7 @@ service cloud.firestore {
         allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && isWorkspaceMember(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidPurchaseOrder(incoming(), workspaceId);
         allow update: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidPurchaseOrder(incoming(), workspaceId)
-          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['poNo', 'dt', 'supplier', 'expectedDate', 'status', 'notes', 'linkedReqNos', 'lines', 'updatedAt']));
+          && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['poNo', 'dt', 'supplier', 'expectedDate', 'status', 'notes', 'sentVia', 'sentAt', 'linkedReqNos', 'lines', 'updatedAt']));
         allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
       }
 
@@ -812,6 +886,50 @@ service cloud.firestore {
         allow update: if isValidId(workspaceId) && isValidId(docId) && isValidStockRequisition(incoming(), workspaceId) && isWorkspaceMember(workspaceId) && (
           isAdmin() ||
           (!(existing().status in ['REJECTED']) && incoming().diff(existing()).affectedKeys().hasOnly(['neededBy', 'priority', 'status', 'notes', 'storeRemarks', 'linkedIssueNos', 'requisitionKind', 'workflowStage', 'consolidatedIntoReqNo', 'sourceReqNos', 'consolidatedBreakdown', 'chefAdjustedBy', 'chefApprovedBy', 'chefApprovedAt', 'kitchenHandedOverBy', 'kitchenHandedOverAt', 'requiresChefHeadApproval', 'autoApprovedReason', 'sousChefApprovedBy', 'sousChefApprovedAt', 'deptHeadApprovedBy', 'deptHeadApprovedAt', 'lines', 'updatedAt']))
+        );
+        allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /employees/{docId} {
+        allow get: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && isWorkspaceMember(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(docId) && isValidEmployee(incoming(), workspaceId) && isWorkspaceMember(workspaceId);
+        allow update: if isValidId(workspaceId) && isValidId(docId) && isValidEmployee(incoming(), workspaceId) && isWorkspaceMember(workspaceId) && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'department', 'designation', 'payType', 'monthlySalary', 'dailyWage', 'shiftHours', 'joinedDate', 'active', 'updatedAt'])
+        );
+        allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /attendanceLogs/{docId} {
+        allow get: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && isWorkspaceMember(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(docId) && isValidAttendanceLog(incoming(), workspaceId) && isWorkspaceMember(workspaceId);
+        allow update: if isValidId(workspaceId) && isValidId(docId) && isValidAttendanceLog(incoming(), workspaceId) && isWorkspaceMember(workspaceId) && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['dt', 'employeeId', 'employeeName', 'department', 'status', 'overtimeHours', 'deductionAmount', 'dailyEarned', 'notes', 'updatedAt'])
+        );
+        allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /salaryPayments/{docId} {
+        allow get: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && isWorkspaceMember(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(docId) && isValidSalaryPayment(incoming(), workspaceId) && isWorkspaceMember(workspaceId);
+        allow update: if isValidId(workspaceId) && isValidId(docId) && isValidSalaryPayment(incoming(), workspaceId) && isWorkspaceMember(workspaceId) && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['dt', 'payTime', 'employeeId', 'employeeName', 'department', 'payMode', 'amount', 'reference', 'note', 'updatedAt'])
+        );
+        allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /departmentSales/{docId} {
+        allow get: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && isWorkspaceMember(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(docId) && isValidDepartmentSale(incoming(), workspaceId) && isWorkspaceMember(workspaceId);
+        allow update: if isValidId(workspaceId) && isValidId(docId) && isValidDepartmentSale(incoming(), workspaceId) && isWorkspaceMember(workspaceId) && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['dt', 'department', 'salesNet', 'gstAmount', 'cashAmount', 'upiAmount', 'cardAmount', 'dueAmount', 'notes', 'createdBy', 'updatedAt'])
         );
         allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
       }

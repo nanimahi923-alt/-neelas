@@ -56,6 +56,7 @@
         "legacyId": { "type": "number" },
         "name": { "type": "string", "minLength": 1, "maxLength": 160 },
         "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
         "openingBalance": { "type": "number" },
         "openingDate": { "type": "string", "maxLength": 20 },
         "categories": { "type": "array", "description": "List of supplied categories (max 50)." },
@@ -154,6 +155,8 @@
         "expectedDate": { "type": "string", "maxLength": 25 },
         "status": { "type": "string", "maxLength": 40 },
         "notes": { "type": "string", "maxLength": 400 },
+        "sentVia": { "type": "string", "maxLength": 20 },
+        "sentAt": { "type": "string", "maxLength": 40 },
         "linkedReqNos": { "type": "array", "description": "Linked Stock Requisition numbers covered by this PO (max 50)." },
         "lines": { "type": "array" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -525,6 +528,89 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workspaceId", "reqNo", "dt", "department", "requestedBy", "priority", "status", "lines", "updatedAt"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Outlet/kitchen employee profile with monthly salary or daily wage configuration.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "designation": { "type": "string", "maxLength": 120 },
+        "payType": { "type": "string", "enum": ["MONTHLY", "DAILY"] },
+        "monthlySalary": { "type": "number" },
+        "dailyWage": { "type": "number" },
+        "shiftHours": { "type": "number" },
+        "joinedDate": { "type": "string", "maxLength": 25 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "name", "department", "payType", "monthlySalary", "dailyWage", "shiftHours", "active", "updatedAt"]
+    },
+    "AttendanceLog": {
+      "title": "AttendanceLog",
+      "description": "Daily employee attendance status and computed day-to-day salary earning.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "dt": { "type": "string", "minLength": 8, "maxLength": 25 },
+        "employeeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["PRESENT", "HALF_DAY", "ABSENT", "WEEKLY_OFF", "PAID_LEAVE"] },
+        "overtimeHours": { "type": "number" },
+        "deductionAmount": { "type": "number" },
+        "dailyEarned": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "dt", "employeeId", "employeeName", "department", "status", "dailyEarned", "updatedAt"]
+    },
+    "SalaryPayment": {
+      "title": "SalaryPayment",
+      "description": "Salary payout or advance settlement paid to an employee.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "dt": { "type": "string", "minLength": 8, "maxLength": 25 },
+        "payTime": { "type": "string", "maxLength": 20 },
+        "employeeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "payMode": { "type": "string", "maxLength": 40 },
+        "amount": { "type": "number" },
+        "reference": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "dt", "employeeId", "employeeName", "department", "payMode", "amount", "updatedAt"]
+    },
+    "DepartmentSale": {
+      "title": "DepartmentSale",
+      "description": "Day-to-day department counter/revenue entry with GST and settlement breakdown.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "dt": { "type": "string", "minLength": 8, "maxLength": 25 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "salesNet": { "type": "number" },
+        "gstAmount": { "type": "number" },
+        "cashAmount": { "type": "number" },
+        "upiAmount": { "type": "number" },
+        "cardAmount": { "type": "number" },
+        "dueAmount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "dt", "department", "salesNet", "gstAmount", "updatedAt"]
     }
   },
   "firestore": {
@@ -623,6 +709,22 @@
     "/workspaces/{workspaceId}/stockRequisitions/{docId}": {
       "schema": { "$ref": "#/entities/StockRequisition" },
       "description": "Department stock requisitions / indents submitted to store and fulfilled via Stock Out."
+    },
+    "/workspaces/{workspaceId}/employees/{docId}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "Employees master with salary/wage configuration."
+    },
+    "/workspaces/{workspaceId}/attendanceLogs/{docId}": {
+      "schema": { "$ref": "#/entities/AttendanceLog" },
+      "description": "Daily employee attendance and salary accruals."
+    },
+    "/workspaces/{workspaceId}/salaryPayments/{docId}": {
+      "schema": { "$ref": "#/entities/SalaryPayment" },
+      "description": "Employee salary payouts and advances."
+    },
+    "/workspaces/{workspaceId}/departmentSales/{docId}": {
+      "schema": { "$ref": "#/entities/DepartmentSale" },
+      "description": "Daily department counter sales and revenue logs."
     }
   }
 }

@@ -49,21 +49,23 @@ export type TabKey =
   | 'dashboard'
   | 'current_stock'
   | 'pos_billing'
+  | 'purchase_orders'
+  | 'purchase_entry'
+  | 'stock_requisition'
+  | 'stock_out'
+  | 'party_costing'
+  | 'dept_costing'
+  | 'opening_stock'
+  | 'wastage'
   | 'masters_items'
   | 'masters_vendors'
   | 'masters_categories'
   | 'masters_departments'
   | 'masters_contracts'
   | 'masters_recipes'
-  | 'purchase_orders'
-  | 'purchase_entry'
-  | 'stock_requisition'
-  | 'stock_out'
-  | 'party_costing'
-  | 'opening_stock'
-  | 'wastage'
   | 'vendor_payments'
   | 'expenses'
+  | 'employees_attendance'
   | 'financials'
   | 'reports'
   | 'data_sync'
@@ -78,6 +80,7 @@ export const ALL_TAB_LABELS: { key: TabKey; label: string; group: 'OPS' | 'MASTE
   { key: 'stock_requisition', label: 'Stock Requisition', group: 'OPS' },
   { key: 'stock_out', label: 'Stock Out / Dispatch', group: 'OPS' },
   { key: 'party_costing', label: 'Party & Event Costing', group: 'OPS' },
+  { key: 'dept_costing', label: 'Dept Costing & Sales', group: 'OPS' },
   { key: 'opening_stock', label: 'Opening Stock', group: 'OPS' },
   { key: 'wastage', label: 'Wastage', group: 'OPS' },
   { key: 'masters_items', label: 'Item Master', group: 'MASTERS' },
@@ -88,6 +91,7 @@ export const ALL_TAB_LABELS: { key: TabKey; label: string; group: 'OPS' | 'MASTE
   { key: 'masters_recipes', label: 'Recipe Master', group: 'MASTERS' },
   { key: 'vendor_payments', label: 'Vendor Payments', group: 'FINANCE' },
   { key: 'expenses', label: 'Expenses', group: 'FINANCE' },
+  { key: 'employees_attendance', label: 'Staff Attendance & Payroll', group: 'FINANCE' },
   { key: 'financials', label: 'P&L & Balance Sheet', group: 'FINANCE' },
   { key: 'reports', label: 'Reports', group: 'FINANCE' },
   { key: 'data_sync', label: 'SQLite & Excel Sync', group: 'ADMIN' },
@@ -111,15 +115,18 @@ export const ROLE_DEFAULT_TABS: Record<StaffRole, TabKey[] | 'ALL' | 'ALL_EXCEPT
     'stock_requisition',
     'stock_out',
     'party_costing',
+    'dept_costing',
     'opening_stock',
     'wastage',
   ],
   ACCOUNTS: [
     'dashboard',
     'pos_billing',
+    'dept_costing',
     'masters_vendors',
     'vendor_payments',
     'expenses',
+    'employees_attendance',
     'financials',
     'reports',
   ],
@@ -207,6 +214,7 @@ export interface SupplierDoc {
   legacyId?: number;
   name: string;
   phone?: string;
+  email?: string;
   openingBalance: number;
   openingDate?: string;
   categories?: string[];
@@ -284,6 +292,7 @@ export interface RecipeDoc {
 
 export interface PurchaseOrderLine {
   item: string;
+  vendor?: string;
   category?: string;
   packSize?: string;
   packQty?: number;
@@ -305,6 +314,8 @@ export interface PurchaseOrderDoc {
   expectedDate?: string;
   status: string;
   notes?: string;
+  sentVia?: string;
+  sentAt?: string;
   linkedReqNos?: string[];
   lines: PurchaseOrderLine[];
   updatedAt?: unknown;
@@ -673,6 +684,76 @@ export interface StockRequisitionDoc {
   updatedAt?: unknown;
 }
 
+export type EmployeePayType = 'MONTHLY' | 'DAILY';
+export type AttendanceStatus = 'PRESENT' | 'HALF_DAY' | 'ABSENT' | 'WEEKLY_OFF' | 'PAID_LEAVE';
+
+export interface EmployeeDoc {
+  id: string;
+  workspaceId: string;
+  legacyId?: number;
+  name: string;
+  phone?: string;
+  email?: string;
+  department: string;
+  designation?: string;
+  payType: EmployeePayType;
+  monthlySalary: number;
+  dailyWage: number;
+  shiftHours: number;
+  joinedDate?: string;
+  active: boolean;
+  updatedAt?: unknown;
+}
+
+export interface AttendanceLogDoc {
+  id: string;
+  workspaceId: string;
+  legacyId?: number;
+  dt: string;
+  employeeId: string;
+  employeeName: string;
+  department: string;
+  status: AttendanceStatus;
+  overtimeHours?: number;
+  deductionAmount?: number;
+  dailyEarned: number;
+  notes?: string;
+  updatedAt?: unknown;
+}
+
+export interface SalaryPaymentDoc {
+  id: string;
+  workspaceId: string;
+  legacyId?: number;
+  dt: string;
+  payTime?: string;
+  employeeId: string;
+  employeeName: string;
+  department: string;
+  payMode: string;
+  amount: number;
+  reference?: string;
+  note?: string;
+  updatedAt?: unknown;
+}
+
+export interface DepartmentSaleDoc {
+  id: string;
+  workspaceId: string;
+  legacyId?: number;
+  dt: string;
+  department: string;
+  salesNet: number;
+  gstAmount: number;
+  cashAmount?: number;
+  upiAmount?: number;
+  cardAmount?: number;
+  dueAmount?: number;
+  notes?: string;
+  createdBy?: string;
+  updatedAt?: unknown;
+}
+
 export interface WorkspaceData {
   workspace: WorkspaceDoc;
   departments: DepartmentDoc[];
@@ -697,6 +778,10 @@ export interface WorkspaceData {
   partyEvents: PartyEventDoc[];
   posBills: PosBillDoc[];
   stockRequisitions: StockRequisitionDoc[];
+  employees: EmployeeDoc[];
+  attendanceLogs: AttendanceLogDoc[];
+  salaryPayments: SalaryPaymentDoc[];
+  departmentSales: DepartmentSaleDoc[];
 }
 
 export interface StaffSession {
