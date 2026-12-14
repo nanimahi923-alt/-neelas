@@ -153,7 +153,13 @@ function resolveAllowedTabs(session: StaffSession): Set<TabKey> {
   const rule = ROLE_DEFAULT_TABS[session.role] || 'ALL';
   if (rule === 'ALL') return new Set(allKeys);
   if (rule === 'ALL_EXCEPT_USERS') {
-    return new Set(allKeys.filter((k) => k !== 'users'));
+    const isDeptScopedManager =
+      session.role === 'MANAGER' && resolveStaffDepartments(session).length > 0;
+    return new Set(
+      allKeys.filter(
+        (k) => k !== 'users' && (!isDeptScopedManager || k !== 'purchase_orders')
+      )
+    );
   }
   return new Set(rule);
 }
@@ -226,6 +232,8 @@ function InventoryAppInner() {
   const [staffSwitchOpen, setStaffSwitchOpen] = useState(false);
   const [approvalReq, setApprovalReq] = useState<ApprovalRequest | null>(null);
   const [pendingRequisitionForIssue, setPendingRequisitionForIssue] =
+    useState<StockRequisitionDoc | null>(null);
+  const [pendingRequisitionForPo, setPendingRequisitionForPo] =
     useState<StockRequisitionDoc | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [reqAlert, setReqAlert] = useState<{
@@ -1167,6 +1175,7 @@ function InventoryAppInner() {
     }
     setOperatorSession(null);
     setPendingRequisitionForIssue(null);
+    setPendingRequisitionForPo(null);
   };
 
   const handleOperatorLogin = async (sess: StaffSession, matchedUserId?: string) => {
@@ -1175,6 +1184,7 @@ function InventoryAppInner() {
     if (!targetWsId) return;
     setOperatorSession(sess);
     setPendingRequisitionForIssue(null);
+    setPendingRequisitionForPo(null);
     if (
       DEPARTMENT_LANDING_ROLES.includes(sess.role) &&
       resolveAllowedTabs(sess).has('stock_requisition')
@@ -1910,7 +1920,15 @@ function InventoryAppInner() {
                 activeTab={activeTab}
                 data={wsData}
                 isAdmin={staffSession.role === 'ADMIN'}
-                currentUser={staffSession.username}
+                canRaisePo={
+                  staffSession.role === 'ADMIN' ||
+                  staffSession.role === 'STORE' ||
+                  (staffSession.role === 'MANAGER' &&
+                    resolveStaffDepartments(staffSession).length === 0)
+                }
+                currentUser={getStaffDisplayName(staffSession) || staffSession.username}
+                pendingReqForPo={pendingRequisitionForPo}
+                onClearPendingReqForPo={() => setPendingRequisitionForPo(null)}
                 requireAdminApproval={requireAdminApproval}
                 notify={notify}
                 onReload={reloadWorkspaceData}
@@ -1926,13 +1944,22 @@ function InventoryAppInner() {
                   setPendingRequisitionForIssue(req);
                   setActiveTab('stock_out');
                 }}
+                onRaisePoFromRequisition={(req) => {
+                  setPendingRequisitionForPo(req);
+                  setActiveTab('purchase_orders');
+                }}
               />
             ) : activeTab === 'stock_out' ? (
               <DispatchView
                 data={wsData}
-                currentUser={staffSession.username}
+                currentUser={getStaffDisplayName(staffSession) || staffSession.username}
                 pendingRequisition={pendingRequisitionForIssue}
+                onSelectRequisition={(req) => setPendingRequisitionForIssue(req)}
                 onClearPendingRequisition={() => setPendingRequisitionForIssue(null)}
+                onRaisePoFromRequisition={(req) => {
+                  setPendingRequisitionForPo(req);
+                  setActiveTab('purchase_orders');
+                }}
                 requireAdminApproval={requireAdminApproval}
                 notify={notify}
                 onReload={reloadWorkspaceData}

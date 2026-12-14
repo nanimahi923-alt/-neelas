@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -92,7 +92,10 @@ export function PurchaseView({
   activeTab,
   data,
   isAdmin = false,
+  canRaisePo = true,
   currentUser = 'ADMIN',
+  pendingReqForPo = null,
+  onClearPendingReqForPo,
   requireAdminApproval,
   notify,
   onReload,
@@ -100,7 +103,10 @@ export function PurchaseView({
   activeTab: TabKey;
   data: WorkspaceData;
   isAdmin?: boolean;
+  canRaisePo?: boolean;
   currentUser?: string;
+  pendingReqForPo?: StockRequisitionDoc | null;
+  onClearPendingReqForPo?: () => void;
   requireAdminApproval: (action: string, detail?: string) => Promise<boolean>;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
   onReload: () => Promise<void>;
@@ -1221,18 +1227,18 @@ export function PurchaseView({
       .filter((r) => {
         if (r.status === 'REJECTED' || r.status === 'ISSUED') return false;
         if (r.requisitionKind === 'PERISHABLE_DEPT_INDENT') return false;
-        if (r.workflowStage === 'CHEF_REVIEW') return false;
+        if (r.workflowStage === 'CHEF_REVIEW' || r.workflowStage === 'DEPT_REVIEW') return false;
+        if (r.consolidatedIntoReqNo) return false;
         if (hasPendingMandatoryApprovals(r)) return false;
-        const isMain = isMainKitchenDepartment(r.department);
-        const hasPerishable = r.lines.some((ln) => {
-          const it = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
-          return classifyItemNature(it, ln.category, data.categories) === 'PERISHABLE';
-        });
-        if (isMain && hasPerishable) return true;
         return r.status === 'APPROVED' || r.status === 'PARTIAL';
       })
-      .sort((a, b) => (a.dt > b.dt ? -1 : a.dt < b.dt ? 1 : (b.legacyId || 0) - (a.legacyId || 0)));
-  }, [data.stockRequisitions, sortedItems, data.categories]);
+      .sort((a, b) => {
+        const aRecv = a.storeReceivedBy ? 1 : 0;
+        const bRecv = b.storeReceivedBy ? 1 : 0;
+        if (aRecv !== bRecv) return bRecv - aRecv;
+        return a.dt > b.dt ? -1 : a.dt < b.dt ? 1 : (b.legacyId || 0) - (a.legacyId || 0);
+      });
+  }, [data.stockRequisitions]);
 
   const selectedPoItemMaster = useMemo(
     () => sortedItems.find((i) => normKey(i.name) === normKey(poItem)) || null,
@@ -1474,6 +1480,36 @@ export function PurchaseView({
     notify('info', `Loaded ${req.reqNo} (${req.department}) — review/assign vendor per material below.`);
   };
 
+  const handleStoreReceiveReqForPo = async (req: StockRequisitionDoc, loadAfter: boolean) => {
+    if (!canRaisePo) {
+      notify('error', 'Only Store team / Admin can receive requisitions and raise POs.');
+      return;
+    }
+    const stamp = nowDateTimeStr();
+    const receiver = clampStr(currentUser || 'STORE', 120);
+    await saveSubdoc(
+      wsId,
+      'stockRequisitions',
+      req.id,
+      { storeReceivedBy: receiver, storeReceivedAt: stamp },
+      true
+    );
+    await onReload();
+    if (loadAfter) {
+      loadRequisitionIntoPo({ ...req, storeReceivedBy: receiver, storeReceivedAt: stamp });
+    } else {
+      notify('success', `${req.reqNo} (${req.department}) marked Received in Store.`);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'purchase_orders' || !pendingReqForPo) return;
+    loadRequisitionIntoPo(pendingReqForPo);
+    onClearPendingReqForPo?.();
+    // Load once when navigating from Stock Requisition / Stock Out with a requisition
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, pendingReqForPo?.id]);
+
   const poItemBrandChoices = useMemo(
     () => (poItem ? collectItemBrands(poItem, { ...data, items: sortedItems, itemVendors: effectiveItemVendors }) : []),
     [poItem, data, sortedItems, effectiveItemVendors]
@@ -1561,6 +1597,10 @@ export function PurchaseView({
   };
 
   const handleSavePo = async () => {
+    if (!canRaisePo) {
+      notify('error', 'Departments cannot raise POs directly. Only Store team / Admin can raise POs for Store-received requisitions.');
+      return;
+    }
     if (!poLines.length) {
       notify('error', 'Add at least one material line item to raise a Purchase Order.');
       return;
@@ -2862,37 +2902,57 @@ export function PurchaseView({
           </div>
         ) : null}
 
-        {/* Requisitions Ready for Purchase Order */}
+        {!canRaisePo ? (
+          <div className="bg-amber-50 border border-amber-300 rounded-lg p-4 text-sm text-amber-950 no-print">
+            <strong>Store Access Only:</strong> Departments only submit Stock Requisitions to Store. Only the <strong>Store team / Admin</strong> can raise Purchase Orders after receiving requisitions in Store.
+          </div>
+        ) : null}
+
+        {/* Requisitions Received & Ready for Purchase Order */}
         <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3 no-print">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
               <ClipboardList className="w-4 h-4 text-teal-700" />
-              Requisitions Ready for PO ({readyRequisitionsForPo.length})
+              Store Requisitions Ready for PO ({readyRequisitionsForPo.length})
             </div>
             <span className="text-xs text-slate-500">
-              Main Kitchen Perishables &amp; Approved Dry Grocery Indents
+              Only Store receives department requisitions &amp; raises vendor POs
             </span>
           </div>
           {readyRequisitionsForPo.length === 0 ? (
             <p className="text-xs text-slate-500">
-              No pending Main Kitchen Perishable or Approved Dry Grocery requisitions right now. Perishable items require a Main Kitchen requisition before placing a PO.
+              No pending approved requisitions in Store right now. Departments submit requisitions first; Store receives them and raises POs here.
             </p>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-52 overflow-y-auto">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-60 overflow-y-auto">
               {readyRequisitionsForPo.map((r) => {
                 const isMain = isMainKitchenDepartment(r.department);
                 const linkedPos = linkedReqPoLookup.get(normKey(r.reqNo)) || [];
                 const alreadyInDraft = poLinkedReqNos.includes(r.reqNo);
                 const sourceCount = r.sourceReqNos?.length || 0;
+                const isStoreReceived = Boolean(r.storeReceivedBy);
                 return (
                   <div
                     key={r.id}
-                    className="border border-slate-200 rounded-md p-2.5 bg-slate-50/70 flex flex-col justify-between gap-2 text-xs"
+                    className={`border rounded-md p-2.5 flex flex-col justify-between gap-2 text-xs ${
+                      isStoreReceived
+                        ? 'border-teal-300 bg-teal-50/35'
+                        : 'border-slate-200 bg-slate-50/70'
+                    }`}
                   >
                     <div>
                       <div className="flex items-center justify-between gap-1 flex-wrap">
                         <span className="font-semibold text-slate-900 num">{r.reqNo}</span>
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {isStoreReceived ? (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded border text-emerald-800 bg-emerald-50 border-emerald-200">
+                              Store Received
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded border text-amber-800 bg-amber-50 border-amber-200">
+                              Pending Receive
+                            </span>
+                          )}
                           {sourceCount > 0 ? (
                             <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded border text-amber-800 bg-amber-50 border-amber-200 num">
                               Consolidated ({sourceCount} Dept{sourceCount > 1 ? 's' : ''})
@@ -2911,16 +2971,19 @@ export function PurchaseView({
                       </div>
                       <div className="text-[11px] text-slate-500 mt-0.5 num">
                         {r.dt} · {r.lines.length} item(s) · {r.status}
-                        {r.autoApprovedReason ? ' · Chef/Head' : ''}
+                        {r.storeReceivedBy ? ` · Recv: ${r.storeReceivedBy}` : ''}
                       </div>
                       <div className="text-[11px] text-slate-700 mt-1 line-clamp-2">
                         {r.lines
-                          .map(
-                            (l) =>
-                              `${l.item} (${formatQty(l.requestedQty)} ${l.uom})${
-                                l.note ? ` [${l.note}]` : ''
-                              }`
-                          )
+                          .map((l) => {
+                            const rem = Math.max(
+                              0,
+                              Number(l.requestedQty || 0) - Number(l.issuedQty || 0)
+                            );
+                            return `${l.item} (${formatQty(rem > 0 ? rem : l.requestedQty)} ${l.uom})${
+                              l.note ? ` [${l.note}]` : ''
+                            }`;
+                          })
                           .join(', ')}
                       </div>
                       {linkedPos.length > 0 ? (
@@ -2929,13 +2992,39 @@ export function PurchaseView({
                         </div>
                       ) : null}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => loadRequisitionIntoPo(r)}
-                      className={alreadyInDraft ? `${btnSecondaryCls} py-1 text-xs` : `${btnPrimaryCls} py-1 text-xs`}
-                    >
-                      {alreadyInDraft ? 'Loaded in Draft' : 'Load Total into PO'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {!isStoreReceived ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={!canRaisePo}
+                            onClick={() => void handleStoreReceiveReqForPo(r, false)}
+                            className={`${btnSecondaryCls} py-1 px-2 text-xs disabled:opacity-50`}
+                          >
+                            Receive
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!canRaisePo}
+                            onClick={() => void handleStoreReceiveReqForPo(r, true)}
+                            className={`${btnPrimaryCls} py-1 text-xs flex-1 disabled:opacity-50`}
+                          >
+                            Receive &amp; Load PO
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!canRaisePo}
+                          onClick={() => loadRequisitionIntoPo(r)}
+                          className={`${
+                            alreadyInDraft ? btnSecondaryCls : btnPrimaryCls
+                          } py-1 text-xs w-full disabled:opacity-50`}
+                        >
+                          {alreadyInDraft ? 'Loaded in PO Draft' : 'Load Received Req into PO'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}

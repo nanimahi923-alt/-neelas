@@ -99,6 +99,7 @@ export function StockRequisitionView({
   notify,
   onReload,
   onIssueRequisition,
+  onRaisePoFromRequisition,
 }: {
   data: WorkspaceData;
   staffSession: StaffSession;
@@ -107,6 +108,7 @@ export function StockRequisitionView({
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
   onReload: () => Promise<void>;
   onIssueRequisition: (req: StockRequisitionDoc) => void;
+  onRaisePoFromRequisition?: (req: StockRequisitionDoc) => void;
 }) {
   const wsId = data.workspace.workspaceId;
   const staffDisplayName = useMemo(
@@ -788,6 +790,56 @@ export function StockRequisitionView({
       );
       notify('success', `${req.reqNo} marked Approved for store issue.`);
       await onReload();
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const linkedPoMap = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const po of data.purchaseOrders) {
+      for (const rn of po.linkedReqNos || []) {
+        const key = normKey(rn);
+        const list = map.get(key) || [];
+        list.push(po.poNo);
+        map.set(key, list);
+      }
+    }
+    return map;
+  }, [data.purchaseOrders]);
+
+  const handleStoreReceive = async (req: StockRequisitionDoc, openPoAfter = false) => {
+    if (!canFulfillStore) {
+      notify('error', 'Only Store team or Admin can receive requisitions in Store.');
+      return;
+    }
+    setUpdatingId(req.id);
+    try {
+      const stamp = nowDateTimeStr();
+      const receiver = clampStr(staffDisplayName, 120);
+      await saveSubdoc(
+        wsId,
+        'stockRequisitions',
+        req.id,
+        {
+          storeReceivedBy: receiver,
+          storeReceivedAt: stamp,
+        },
+        true
+      );
+      await onReload();
+      if (openPoAfter && onRaisePoFromRequisition) {
+        onRaisePoFromRequisition({
+          ...req,
+          storeReceivedBy: receiver,
+          storeReceivedAt: stamp,
+        });
+      } else {
+        notify(
+          'success',
+          `${req.reqNo} (${req.department}) received in Store — ready for Issue Stock or PO.`
+        );
+      }
     } finally {
       setUpdatingId(null);
     }
@@ -1748,6 +1800,7 @@ export function StockRequisitionView({
                       reqGroup === 'KITCHEN'
                         ? r.chefApprovedBy || r.deptHeadApprovedBy
                         : r.deptHeadApprovedBy || r.chefApprovedBy;
+                    const linkedPoNos = linkedPoMap.get(normKey(r.reqNo)) || [];
                     return (
                       <tr key={r.id} className="hover:bg-slate-50/70 align-top">
                         <td className="px-3.5 py-2.5 whitespace-nowrap">
@@ -1824,6 +1877,11 @@ export function StockRequisitionView({
                               Slips: {r.linkedIssueNos.join(', ')}
                             </div>
                           ) : null}
+                          {linkedPoNos.length > 0 ? (
+                            <div className="text-[11px] text-indigo-700 font-semibold num mt-0.5">
+                              Store PO: {linkedPoNos.join(', ')}
+                            </div>
+                          ) : null}
                           {r.storeRemarks ? (
                             <div className="text-[11px] text-red-700 mt-0.5">
                               Note: {r.storeRemarks}
@@ -1859,6 +1917,18 @@ export function StockRequisitionView({
                           {approverPerson && !isKitchenIndent ? (
                             <div className="text-[10px] font-semibold text-emerald-700 mt-0.5">
                               {reqApproverMeta.approvedLabel}: {approverPerson}
+                            </div>
+                          ) : null}
+                          {r.storeReceivedBy ? (
+                            <div className="text-[10px] font-semibold text-teal-800 mt-0.5">
+                              Store Received: {r.storeReceivedBy}
+                            </div>
+                          ) : !isKitchenIndent &&
+                            !isConsolidatedChild &&
+                            !hasPendingMandatoryApprovals(r) &&
+                            (r.status === 'APPROVED' || r.status === 'PARTIAL') ? (
+                            <div className="text-[10px] font-semibold text-slate-500 mt-0.5">
+                              Awaiting Store Receive
                             </div>
                           ) : null}
                         </td>
@@ -1904,13 +1974,42 @@ export function StockRequisitionView({
                             </button>
                           ) : null}
                           {canIssue ? (
-                            <button
-                              type="button"
-                              onClick={() => onIssueRequisition(r)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-teal-700 rounded hover:bg-teal-800 cursor-pointer"
-                            >
-                              Issue Stock <ArrowRight className="w-3.5 h-3.5" />
-                            </button>
+                            <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {!r.storeReceivedBy ? (
+                                <button
+                                  type="button"
+                                  disabled={updatingId === r.id}
+                                  onClick={() => void handleStoreReceive(r, false)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Check className="w-3 h-3" /> Receive
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                onClick={() => onIssueRequisition(r)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-teal-700 rounded hover:bg-teal-800 cursor-pointer"
+                              >
+                                Issue Stock <ArrowRight className="w-3.5 h-3.5" />
+                              </button>
+                              {onRaisePoFromRequisition ? (
+                                <button
+                                  type="button"
+                                  disabled={updatingId === r.id}
+                                  onClick={() => {
+                                    if (!r.storeReceivedBy) {
+                                      void handleStoreReceive(r, true);
+                                    } else {
+                                      onRaisePoFromRequisition(r);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-300 rounded hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Send className="w-3 h-3" />{' '}
+                                  {r.storeReceivedBy ? 'Raise PO' : 'Receive & PO'}
+                                </button>
+                              ) : null}
+                            </span>
                           ) : canFulfillStore && isKitchenIndent && !r.consolidatedIntoReqNo ? (
                             <span className="inline-block text-[10px] font-semibold text-amber-700">
                               Awaiting Main Kitchen

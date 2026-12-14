@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, ClipboardList, Plus, Printer, Trash2, Truck, X } from 'lucide-react';
+import { CheckCircle2, ClipboardList, Plus, Printer, Search, Send, Trash2, Truck, X } from 'lucide-react';
 import type {
   DispatchDoc,
   IssueDoc,
@@ -25,6 +25,10 @@ import {
   todayStr,
 } from '../utils/fifo';
 import {
+  hasPendingMandatoryApprovals,
+  isKitchenPerishableIndent,
+} from '../utils/itemClassification';
+import {
   btnDangerCls,
   btnPrimaryCls,
   btnSecondaryCls,
@@ -48,11 +52,27 @@ interface DraftIssueLine {
   note: string;
 }
 
+interface RequisitionIssueRow {
+  lineIndex: number;
+  item: string;
+  category: string;
+  brand: string;
+  reqQty: number;
+  alreadyIssued: number;
+  balanceReqQty: number;
+  reqUom: string;
+  issueQty: string;
+  issueUom: string;
+  note: string;
+}
+
 export function DispatchView({
   data,
   currentUser,
   pendingRequisition = null,
+  onSelectRequisition,
   onClearPendingRequisition,
+  onRaisePoFromRequisition,
   requireAdminApproval,
   notify,
   onReload,
@@ -60,7 +80,9 @@ export function DispatchView({
   data: WorkspaceData;
   currentUser: string;
   pendingRequisition?: StockRequisitionDoc | null;
+  onSelectRequisition?: (req: StockRequisitionDoc) => void;
   onClearPendingRequisition?: () => void;
+  onRaisePoFromRequisition?: (req: StockRequisitionDoc) => void;
   requireAdminApproval: (action: string, detail?: string) => Promise<boolean>;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
   onReload: () => Promise<void>;
@@ -81,11 +103,30 @@ export function DispatchView({
   const [issueUom, setIssueUom] = useState('KG');
   const [note, setNote] = useState('');
   const [cart, setCart] = useState<DraftIssueLine[]>([]);
+  const [reqIssueRows, setReqIssueRows] = useState<RequisitionIssueRow[]>([]);
+  const [reqPickerSearch, setReqPickerSearch] = useState('');
+  const [localSelectedReq, setLocalSelectedReq] = useState<StockRequisitionDoc | null>(null);
   const cartItemSet = useMemo(
-    () => new Set(cart.map((c) => normKey(c.item)).filter(Boolean)),
-    [cart]
+    () =>
+      new Set(
+        [...cart.map((c) => normKey(c.item)), ...reqIssueRows.map((r) => normKey(r.item))].filter(
+          Boolean
+        )
+      ),
+    [cart, reqIssueRows]
   );
   const [saving, setSaving] = useState(false);
+
+  const activeRequisition = pendingRequisition ?? localSelectedReq;
+  const handleChooseRequisition = (req: StockRequisitionDoc) => {
+    if (onSelectRequisition) onSelectRequisition(req);
+    else setLocalSelectedReq(req);
+  };
+  const handleResetSelectedRequisition = () => {
+    setLocalSelectedReq(null);
+    setReqIssueRows([]);
+    onClearPendingRequisition?.();
+  };
 
   const [search, setSearch] = useState('');
   const [challanNo, setChallanNo] = useState<string | null>(null);
@@ -151,71 +192,100 @@ export function DispatchView({
     setBrand(choices.length === 1 ? choices[0] : '');
   };
 
+  const openRequisitionsForIssue = useMemo(() => {
+    const q = reqPickerSearch.trim().toLowerCase();
+    return [...data.stockRequisitions]
+      .filter((r) => {
+        if (isKitchenPerishableIndent(r)) return false;
+        if (r.consolidatedIntoReqNo) return false;
+        if (hasPendingMandatoryApprovals(r)) return false;
+        if (r.status !== 'APPROVED' && r.status !== 'PARTIAL') return false;
+        if (!q) return true;
+        return (
+          r.reqNo.toLowerCase().includes(q) ||
+          r.department.toLowerCase().includes(q) ||
+          r.requestedBy.toLowerCase().includes(q) ||
+          r.lines.some((l) => l.item.toLowerCase().includes(q))
+        );
+      })
+      .sort((a, b) => {
+        const aRecv = a.storeReceivedBy ? 1 : 0;
+        const bRecv = b.storeReceivedBy ? 1 : 0;
+        if (aRecv !== bRecv) return bRecv - aRecv;
+        return a.dt > b.dt ? -1 : a.dt < b.dt ? 1 : (b.legacyId || 0) - (a.legacyId || 0);
+      });
+  }, [data.stockRequisitions, reqPickerSearch]);
+
   useEffect(() => {
-    if (!pendingRequisition) return;
-    setDepartment(pendingRequisition.department);
+    if (!activeRequisition) {
+      setReqIssueRows([]);
+      return;
+    }
+    setDepartment(activeRequisition.department);
     setRemarks(
       clampStr(
-        `Against ${pendingRequisition.reqNo}${
-          pendingRequisition.notes ? ` · ${pendingRequisition.notes}` : ''
+        `Against ${activeRequisition.reqNo}${
+          activeRequisition.notes ? ` · ${activeRequisition.notes}` : ''
         }`,
         300
       )
     );
-    const prefilled: DraftIssueLine[] = [];
-    const warnings: string[] = [];
     const consumedByItem = new Map<string, number>();
+    const rows: RequisitionIssueRow[] = [];
 
-    for (const ln of pendingRequisition.lines) {
-      const rem = Number((ln.requestedQty - (ln.issuedQty || 0)).toFixed(3));
-      if (rem <= 1e-6) continue;
+    activeRequisition.lines.forEach((ln, idx) => {
+      const alreadyIssued = Number((ln.issuedQty || 0).toFixed(3));
+      const balanceReqQty = Math.max(
+        0,
+        Number((Number(ln.requestedQty || 0) - alreadyIssued).toFixed(3))
+      );
       const itMaster = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
+      const reqUom = ln.uom || itMaster?.uom || 'NOS';
       const ik = normKey(ln.item);
       const overallAvail = computeItemStockSummary(ln.item, data).closing;
       const dateAvail = dt ? computeItemStockSummary(ln.item, data, dt).closing : overallAvail;
       const alreadyTaken = consumedByItem.get(ik) || 0;
-      const effectiveAvail = Math.max(0, Math.min(overallAvail, dateAvail) - alreadyTaken);
-      if (effectiveAvail <= 1e-6) {
-        warnings.push(`${ln.item} (0 avail)`);
-        continue;
+      const effectiveAvailBase = Math.max(0, Math.min(overallAvail, dateAvail) - alreadyTaken);
+      const perReqUnitBase = Math.max(1e-9, issueBaseQty(itMaster, 1, reqUom));
+      const maxInReqUom = Math.max(0, Number((effectiveAvailBase / perReqUnitBase).toFixed(3)));
+
+      let defaultIssue = 0;
+      if (balanceReqQty > 0 && effectiveAvailBase > 1e-6) {
+        defaultIssue = Math.min(balanceReqQty, maxInReqUom);
+        defaultIssue = Number(defaultIssue.toFixed(3));
       }
-      const reqUom = ln.uom || itMaster?.uom || 'NOS';
-      const reqBase = issueBaseQty(itMaster, rem, reqUom);
-      let issueQtyVal = rem;
-      let issueUomVal = reqUom;
-      let baseQtyVal = reqBase;
-      if (reqBase > effectiveAvail + 1e-6) {
-        issueQtyVal = Number(effectiveAvail.toFixed(3));
-        issueUomVal = itMaster?.uom || reqUom;
-        baseQtyVal = effectiveAvail;
-        warnings.push(`${ln.item} capped to ${formatQty(effectiveAvail)} ${issueUomVal}`);
+      if (defaultIssue > 0) {
+        consumedByItem.set(
+          ik,
+          alreadyTaken + issueBaseQty(itMaster, defaultIssue, reqUom)
+        );
       }
-      consumedByItem.set(ik, alreadyTaken + baseQtyVal);
-      const prev = fifoPreviewCost(ln.item, baseQtyVal, dt, data);
-      prefilled.push({
+
+      const choices = collectItemBrands(ln.item, data);
+      rows.push({
+        lineIndex: idx,
         item: ln.item,
-        brand: itMaster?.brand || '',
-        qty: issueQtyVal,
-        issueUom: issueUomVal,
-        baseQty: baseQtyVal,
-        cost: prev.cost,
-        avgRate: prev.avgRate,
-        breakup: prev.breakup,
-        note: clampStr(ln.note || `Req ${pendingRequisition.reqNo}`, 300),
+        category: ln.category || itMaster?.category || '',
+        brand: choices.length === 1 ? choices[0] : itMaster?.brand || '',
+        reqQty: Number(ln.requestedQty || 0),
+        alreadyIssued,
+        balanceReqQty,
+        reqUom,
+        issueQty: defaultIssue > 0 ? String(defaultIssue) : '0',
+        issueUom: reqUom,
+        note: clampStr(ln.note || `Req ${activeRequisition.reqNo}`, 300),
       });
-    }
-    setCart(prefilled);
-    if (warnings.length) {
-      notify(
-        'info',
-        `Loaded ${pendingRequisition.reqNo} with stock adjustments: ${warnings.join('; ')}.`
-      );
-    } else if (prefilled.length) {
-      notify('info', `Loaded ${pendingRequisition.reqNo} (${prefilled.length} item(s)) for issue.`);
-    }
-    // Only prefill when switching to a different requisition id
+    });
+
+    setReqIssueRows(rows);
+    setCart([]);
+    notify(
+      'info',
+      `Opened ${activeRequisition.reqNo} (${activeRequisition.department} · ${rows.length} material(s)). Review Requisition vs Issue Stock column below.`
+    );
+    // Only initialize when switching to a different requisition id
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingRequisition?.id]);
+  }, [activeRequisition?.id]);
 
   const addLine = () => {
     const q = Number(qty || 0);
@@ -270,9 +340,101 @@ export function DispatchView({
     setNote('');
   };
 
+  const computedReqIssueRows = useMemo(() => {
+    return reqIssueRows.map((row) => {
+      const itMaster = sortedItems.find((x) => normKey(x.name) === normKey(row.item));
+      const overallAvail = computeItemStockSummary(row.item, data).closing;
+      const dateAvail = dt ? computeItemStockSummary(row.item, data, dt).closing : overallAvail;
+      const effectiveAvailBase = Math.max(0, Math.min(overallAvail, dateAvail));
+      const qNum = Math.max(0, Number(row.issueQty || 0));
+      const baseQty = qNum > 0 ? issueBaseQty(itMaster, qNum, row.issueUom) : 0;
+      const prev =
+        baseQty > 0
+          ? fifoPreviewCost(row.item, baseQty, dt, data)
+          : { cost: 0, avgRate: 0, breakup: '' };
+      const perReqUnitBase = Math.max(1e-9, issueBaseQty(itMaster, 1, row.reqUom));
+      const maxInReqUom = Math.max(0, Number((effectiveAvailBase / perReqUnitBase).toFixed(3)));
+      const brandChoices = collectItemBrands(row.item, data);
+      const exceedsStock = baseQty > effectiveAvailBase + 1e-6;
+      return {
+        ...row,
+        itMaster,
+        baseUom: itMaster?.uom || row.reqUom,
+        overallAvail,
+        effectiveAvailBase,
+        maxInReqUom,
+        qNum,
+        baseQty,
+        cost: prev.cost,
+        avgRate: prev.avgRate,
+        breakup: prev.breakup,
+        brandChoices,
+        exceedsStock,
+      };
+    });
+  }, [reqIssueRows, sortedItems, data, dt]);
+
+  const handleFillAllAvailableReqRows = () => {
+    setReqIssueRows((prev) =>
+      prev.map((row) => {
+        if (row.balanceReqQty <= 0) return { ...row, issueQty: '0' };
+        const itMaster = sortedItems.find((x) => normKey(x.name) === normKey(row.item));
+        const overallAvail = computeItemStockSummary(row.item, data).closing;
+        const dateAvail = dt ? computeItemStockSummary(row.item, data, dt).closing : overallAvail;
+        const effectiveAvailBase = Math.max(0, Math.min(overallAvail, dateAvail));
+        const perIssueUnitBase = Math.max(1e-9, issueBaseQty(itMaster, 1, row.issueUom));
+        const maxInIssueUom = Math.max(0, Number((effectiveAvailBase / perIssueUnitBase).toFixed(3)));
+        const reqBalBase = issueBaseQty(itMaster, row.balanceReqQty, row.reqUom);
+        const targetInIssueUom = Number((reqBalBase / perIssueUnitBase).toFixed(3));
+        const fill = Math.min(targetInIssueUom, maxInIssueUom);
+        return {
+          ...row,
+          issueQty: fill > 0 ? String(Number(fill.toFixed(3))) : '0',
+        };
+      })
+    );
+  };
+
+  const handleZeroAllReqRows = () => {
+    setReqIssueRows((prev) => prev.map((row) => ({ ...row, issueQty: '0' })));
+  };
+
   const handleSaveDispatch = async () => {
-    if (!department || !cart.length) {
-      notify('error', 'Select Destination Department/Store and add at least one item.');
+    const positiveReqRows = computedReqIssueRows.filter((r) => r.qNum > 0);
+    const combinedLines: {
+      lineIndex?: number;
+      item: string;
+      brand: string;
+      qty: number;
+      issueUom: string;
+      baseQty: number;
+      cost: number;
+      avgRate: number;
+      breakup: string;
+      note: string;
+    }[] = [
+      ...positiveReqRows.map((r) => ({
+        lineIndex: r.lineIndex,
+        item: r.item,
+        brand: clampStr(r.brand, 120),
+        qty: r.qNum,
+        issueUom: r.issueUom,
+        baseQty: r.baseQty,
+        cost: r.cost,
+        avgRate: r.avgRate,
+        breakup: r.breakup,
+        note: clampStr(r.note, 300),
+      })),
+      ...cart,
+    ];
+
+    if (!department || !combinedLines.length) {
+      notify(
+        'error',
+        activeRequisition
+          ? 'Enter positive Issue Stock quantity for at least one requisition material (or add an item).'
+          : 'Select Destination Department/Store and add at least one item.'
+      );
       return;
     }
     if (isCentral && !vehicleNo.trim()) {
@@ -280,7 +442,7 @@ export function DispatchView({
       return;
     }
     const totalByItem = new Map<string, { itemName: string; baseQty: number; uom: string }>();
-    for (const ln of cart) {
+    for (const ln of combinedLines) {
       const ik = normKey(ln.item);
       const itMaster = sortedItems.find((x) => normKey(x.name) === ik);
       const prev = totalByItem.get(ik);
@@ -314,7 +476,7 @@ export function DispatchView({
       const ops: { sub: 'issues' | 'dispatches'; docId: string; data: Record<string, unknown> }[] = [];
       let iLeg = nextLegacyId(data.issues);
 
-      for (const ln of cart) {
+      for (const ln of combinedLines) {
         const itMaster = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
         ops.push({
           sub: 'issues',
@@ -363,34 +525,48 @@ export function DispatchView({
 
       await batchWriteSubdocs(wsId, ops);
 
-      if (pendingRequisition) {
-        const issuedInBatchByItem = new Map<string, number>();
-        for (const ln of cart) {
-          const ik = normKey(ln.item);
-          const itMaster = sortedItems.find((x) => normKey(x.name) === ik);
-          const matchingReqLine = pendingRequisition.lines.find(
-            (rl) => normKey(rl.item) === ik
-          );
-          const targetUom = matchingReqLine?.uom || itMaster?.uom || ln.issueUom;
-          let addInReqUom = ln.qty;
-          if (normKey(targetUom) !== normKey(ln.issueUom)) {
-            const perUnitBase = Math.max(
-              1e-9,
-              issueBaseQty(itMaster, 1, targetUom)
+      if (activeRequisition) {
+        const issuedByIndex = new Map<number, number>();
+        const issuedInCartByItem = new Map<string, number>();
+        for (const ln of combinedLines) {
+          const itMaster = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
+          if (ln.lineIndex !== undefined) {
+            const rl = activeRequisition.lines[ln.lineIndex];
+            const targetUom = rl?.uom || itMaster?.uom || ln.issueUom;
+            let addInReqUom = ln.qty;
+            if (normKey(targetUom) !== normKey(ln.issueUom)) {
+              const perUnitBase = Math.max(1e-9, issueBaseQty(itMaster, 1, targetUom));
+              addInReqUom = ln.baseQty / perUnitBase;
+            }
+            issuedByIndex.set(
+              ln.lineIndex,
+              (issuedByIndex.get(ln.lineIndex) || 0) + addInReqUom
             );
-            addInReqUom = ln.baseQty / perUnitBase;
+          } else {
+            const ik = normKey(ln.item);
+            const matchingReqLine = activeRequisition.lines.find(
+              (rl) => normKey(rl.item) === ik
+            );
+            const targetUom = matchingReqLine?.uom || itMaster?.uom || ln.issueUom;
+            let addInReqUom = ln.qty;
+            if (normKey(targetUom) !== normKey(ln.issueUom)) {
+              const perUnitBase = Math.max(1e-9, issueBaseQty(itMaster, 1, targetUom));
+              addInReqUom = ln.baseQty / perUnitBase;
+            }
+            issuedInCartByItem.set(ik, (issuedInCartByItem.get(ik) || 0) + addInReqUom);
           }
-          issuedInBatchByItem.set(ik, (issuedInBatchByItem.get(ik) || 0) + addInReqUom);
         }
 
-        const updatedLines = pendingRequisition.lines.map((rl) => {
+        const updatedLines = activeRequisition.lines.map((rl, idx) => {
+          const idxAdded = issuedByIndex.get(idx) || 0;
           const ik = normKey(rl.item);
-          const added = issuedInBatchByItem.get(ik) || 0;
-          if (added <= 0) return rl;
-          issuedInBatchByItem.set(ik, 0);
+          const cartAdded = issuedInCartByItem.get(ik) || 0;
+          if (cartAdded > 0) issuedInCartByItem.set(ik, 0);
+          const totalAdded = idxAdded + cartAdded;
+          if (totalAdded <= 0) return rl;
           return {
             ...rl,
-            issuedQty: Number(((rl.issuedQty || 0) + added).toFixed(3)),
+            issuedQty: Number(((rl.issuedQty || 0) + totalAdded).toFixed(3)),
           };
         });
         const allIssued = updatedLines.every(
@@ -401,38 +577,45 @@ export function DispatchView({
           ? 'ISSUED'
           : anyIssued
           ? 'PARTIAL'
-          : pendingRequisition.status;
+          : activeRequisition.status;
         const isConsolidatedMainKitchen =
-          pendingRequisition.requisitionKind === 'PERISHABLE_MAIN_KITCHEN' &&
-          (pendingRequisition.sourceReqNos?.length || 0) > 0;
+          activeRequisition.requisitionKind === 'PERISHABLE_MAIN_KITCHEN' &&
+          (activeRequisition.sourceReqNos?.length || 0) > 0;
         const nextWorkflowStage = isConsolidatedMainKitchen
           ? anyIssued
             ? 'MAIN_KITCHEN_DIST'
-            : pendingRequisition.workflowStage || 'STORE_QUEUE'
+            : activeRequisition.workflowStage || 'STORE_QUEUE'
           : allIssued
           ? 'COMPLETED'
-          : pendingRequisition.workflowStage || 'STORE_QUEUE';
+          : activeRequisition.workflowStage || 'STORE_QUEUE';
         const nextLinked = Array.from(
-          new Set([...(pendingRequisition.linkedIssueNos || []), issueNo])
+          new Set([...(activeRequisition.linkedIssueNos || []), issueNo])
         ).slice(-30);
+
+        const reqUpdatePayload: Record<string, unknown> = {
+          status: nextStatus,
+          workflowStage: nextWorkflowStage,
+          linkedIssueNos: nextLinked,
+          lines: updatedLines,
+        };
+        if (!activeRequisition.storeReceivedBy) {
+          reqUpdatePayload.storeReceivedBy = clampStr(currentUser || 'STORE', 120);
+          reqUpdatePayload.storeReceivedAt = nowDateTimeStr();
+        }
 
         await saveSubdoc(
           wsId,
           'stockRequisitions',
-          pendingRequisition.id,
-          {
-            status: nextStatus,
-            workflowStage: nextWorkflowStage,
-            linkedIssueNos: nextLinked,
-            lines: updatedLines,
-          },
+          activeRequisition.id,
+          reqUpdatePayload,
           true
         );
-        onClearPendingRequisition?.();
+        handleResetSelectedRequisition();
       }
 
       notify('success', `${issueNo} saved for ${department}.`);
       setCart([]);
+      setReqIssueRows([]);
       setRemarks('');
       setDispatchTime(nowTimeHm());
       setChallanNo(issueNo);
@@ -614,29 +797,138 @@ export function DispatchView({
           subtitle="Issue stock with live FIFO cost calculation, delivery vehicle tracking, and printable challans."
         />
 
-        {pendingRequisition ? (
+        {/* In-Page Requisition Browser: Open any Department Requisition right inside Stock Out */}
+        <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <ClipboardList className="w-4 h-4 text-teal-700" />
+              Open Department Requisition to Issue ({openRequisitionsForIssue.length})
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-teal-600"
+                value={reqPickerSearch}
+                onChange={(e) => setReqPickerSearch(e.target.value)}
+                placeholder="Search dept (e.g. BAR), REQ no, item..."
+              />
+              {reqPickerSearch ? (
+                <button
+                  type="button"
+                  onClick={() => setReqPickerSearch('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {openRequisitionsForIssue.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              No pending approved department requisitions waiting for Stock Out right now. You can still issue stock manually below.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-56 overflow-y-auto">
+              {openRequisitionsForIssue.map((r) => {
+                const isSelected = activeRequisition?.id === r.id;
+                return (
+                  <div
+                    key={r.id}
+                    className={`border rounded-md p-2.5 flex flex-col justify-between gap-2 text-xs transition-colors ${
+                      isSelected
+                        ? 'border-teal-600 bg-teal-50/70 ring-1 ring-teal-500/30'
+                        : 'border-slate-200 bg-slate-50/60 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                        <span className="font-bold text-slate-900 num">
+                          {r.reqNo} · {r.department}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {r.storeReceivedBy ? (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              Store Received
+                            </span>
+                          ) : null}
+                          <span
+                            className={`px-1.5 py-0.5 text-[10px] font-semibold rounded border ${
+                              r.status === 'PARTIAL'
+                                ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                : 'bg-teal-50 text-teal-800 border-teal-200'
+                            }`}
+                          >
+                            {r.status}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 num">
+                        {r.dt} · By: {r.requestedBy} · {r.lines.length} material(s)
+                      </div>
+                      <div className="text-[11px] text-slate-700 mt-1 line-clamp-2">
+                        {r.lines
+                          .map((l) => {
+                            const rem = Math.max(
+                              0,
+                              Number(l.requestedQty || 0) - Number(l.issuedQty || 0)
+                            );
+                            return `${l.item} (${formatQty(rem > 0 ? rem : l.requestedQty)} ${l.uom})`;
+                          })
+                          .join(', ')}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleChooseRequisition(r)}
+                      className={`${
+                        isSelected ? btnSecondaryCls : btnPrimaryCls
+                      } py-1 text-xs w-full`}
+                    >
+                      {isSelected ? 'Opened Below (Reload)' : 'Open Requisition Materials'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {activeRequisition ? (
           <div className="bg-teal-50 border border-teal-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-start gap-2.5 text-sm text-teal-900">
               <ClipboardList className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
               <div>
                 <span>
-                  Fulfilling Requisition <strong className="num">{pendingRequisition.reqNo}</strong> for{' '}
-                  <strong>{pendingRequisition.department}</strong> (Requested by {pendingRequisition.requestedBy})
+                  Opened Requisition <strong className="num">{activeRequisition.reqNo}</strong> for{' '}
+                  <strong>{activeRequisition.department}</strong> (Requested by {activeRequisition.requestedBy})
                 </span>
-                {pendingRequisition.sourceReqNos && pendingRequisition.sourceReqNos.length > 0 ? (
+                {activeRequisition.sourceReqNos && activeRequisition.sourceReqNos.length > 0 ? (
                   <div className="text-xs text-teal-800 mt-0.5 num">
-                    Consolidated Store Total covering Kitchen Indents: {pendingRequisition.sourceReqNos.join(', ')}
+                    Consolidated Store Total covering Kitchen Indents: {activeRequisition.sourceReqNos.join(', ')}
                   </div>
                 ) : null}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => onClearPendingRequisition?.()}
-              className="text-xs font-medium text-teal-800 hover:underline cursor-pointer"
-            >
-              Clear Requisition Link
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onRaisePoFromRequisition ? (
+                <button
+                  type="button"
+                  onClick={() => onRaisePoFromRequisition(activeRequisition)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-indigo-800 bg-white border border-indigo-300 rounded hover:bg-indigo-50 cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" /> Raise PO for Short / Balance
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={handleResetSelectedRequisition}
+                className="text-xs font-medium text-teal-800 hover:underline cursor-pointer"
+              >
+                Close Requisition
+              </button>
+            </div>
           </div>
         ) : null}
 
@@ -650,9 +942,9 @@ export function DispatchView({
               <label className={labelCls}>{isCentral ? 'Receiving Store *' : 'Department *'}</label>
               <select className={selectCls} value={department} onChange={(e) => setDepartment(e.target.value)}>
                 <option value="">Select...</option>
-                {pendingRequisition &&
-                !sortedDepts.some((d) => normKey(d.name) === normKey(pendingRequisition.department)) ? (
-                  <option value={pendingRequisition.department}>{pendingRequisition.department}</option>
+                {activeRequisition &&
+                !sortedDepts.some((d) => normKey(d.name) === normKey(activeRequisition.department)) ? (
+                  <option value={activeRequisition.department}>{activeRequisition.department}</option>
                 ) : null}
                 {sortedDepts.map((d) => (
                   <option key={d.id} value={d.name}>{d.name}</option>
@@ -709,17 +1001,258 @@ export function DispatchView({
             </div>
           </div>
 
-          <div className="border-t border-slate-100 pt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 items-end">
-            <div className="lg:col-span-2">
-              <label className={labelCls}>Item *</label>
-              <SearchableItemSelect
-                items={sortedItems}
-                value={item}
-                onSelect={handleSelectItem}
-                addedSet={cartItemSet}
-                placeholder="Type any words to search item..."
-              />
+          {/* Opened Requisition Materials: Requisition Qty + Side-by-Side Issue Stock Column */}
+          {activeRequisition && computedReqIssueRows.length > 0 ? (
+            <div className="border border-teal-300 rounded-lg overflow-hidden bg-teal-50/20">
+              <div className="px-4 py-2.5 bg-teal-50 border-b border-teal-200 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-bold text-teal-950 num">
+                    {activeRequisition.reqNo} · {activeRequisition.department} Requested Materials ({computedReqIssueRows.length})
+                  </div>
+                  <div className="text-xs text-teal-800">
+                    Enter or verify quantity in the <strong>Issue Stock</strong> column beside each <strong>Requisition Qty</strong>.
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleFillAllAvailableReqRows}
+                    className="px-2.5 py-1 text-xs font-semibold text-teal-900 bg-white border border-teal-300 rounded hover:bg-teal-100 cursor-pointer"
+                  >
+                    Fill Available Stock
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleZeroAllReqRows}
+                    className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                  >
+                    Zero All
+                  </button>
+                </div>
+              </div>
+              <div className="overflow-x-auto bg-white">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2">#</th>
+                      <th className="px-3 py-2">Material / Item</th>
+                      <th className="px-3 py-2 text-right">Requisition Qty</th>
+                      <th className="px-3 py-2 text-right">Store Stock</th>
+                      <th className="px-3 py-2 bg-teal-50/80 text-teal-900 font-bold">
+                        Issue Stock *
+                      </th>
+                      <th className="px-3 py-2 text-right">FIFO Cost</th>
+                      <th className="px-3 py-2">Note</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {computedReqIssueRows.map((row, idx) => {
+                      const outOfStock = row.effectiveAvailBase <= 1e-6;
+                      return (
+                        <tr
+                          key={row.lineIndex}
+                          className={
+                            row.exceedsStock
+                              ? 'bg-red-50/40'
+                              : row.balanceReqQty <= 0
+                              ? 'bg-slate-50/60 opacity-75'
+                              : 'hover:bg-slate-50/60'
+                          }
+                        >
+                          <td className="px-3 py-2.5 text-xs text-slate-500 num">{idx + 1}</td>
+                          <td className="px-3 py-2.5 min-w-[200px]">
+                            <div className="font-semibold text-slate-900">{row.item}</div>
+                            {row.category ? (
+                              <div className="text-[11px] text-slate-500">{row.category}</div>
+                            ) : null}
+                            {row.brandChoices.length > 0 ? (
+                              <select
+                                className="mt-1 px-2 py-0.5 text-[11px] border border-slate-200 rounded bg-slate-50 text-slate-700"
+                                value={row.brand}
+                                onChange={(e) => {
+                                  const nextBrand = e.target.value;
+                                  setReqIssueRows((prev) =>
+                                    prev.map((p) =>
+                                      p.lineIndex === row.lineIndex ? { ...p, brand: nextBrand } : p
+                                    )
+                                  );
+                                }}
+                              >
+                                <option value="">Any Brand (FIFO)</option>
+                                {row.brandChoices.map((b) => (
+                                  <option key={b} value={b}>
+                                    {b}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : null}
+                          </td>
+                          <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                            <div className="font-bold text-slate-900 num text-sm">
+                              {formatQty(row.reqQty)} {row.reqUom}
+                            </div>
+                            {row.alreadyIssued > 0 ? (
+                              <div className="text-[11px] text-sky-700 num">
+                                Issued: {formatQty(row.alreadyIssued)} · Bal:{' '}
+                                <strong>{formatQty(row.balanceReqQty)}</strong> {row.reqUom}
+                              </div>
+                            ) : null}
+                          </td>
+                          <td className="px-3 py-2.5 text-right whitespace-nowrap num">
+                            <span
+                              className={`font-semibold text-xs px-2 py-0.5 rounded border ${
+                                outOfStock
+                                  ? 'text-red-700 bg-red-50 border-red-200'
+                                  : row.maxInReqUom < row.balanceReqQty
+                                  ? 'text-amber-800 bg-amber-50 border-amber-200'
+                                  : 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                              }`}
+                            >
+                              {formatQty(row.effectiveAvailBase)} {row.baseUom}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 bg-teal-50/35 whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                step="any"
+                                min={0}
+                                aria-label={`Issue stock for ${row.item}`}
+                                className={`w-24 px-2.5 py-1.5 border rounded-md text-right num font-bold text-sm focus:outline-none ${
+                                  row.exceedsStock
+                                    ? 'border-red-500 bg-red-50 text-red-900'
+                                    : 'border-teal-400 bg-white text-slate-900 focus:border-teal-700'
+                                }`}
+                                value={row.issueQty}
+                                onChange={(e) => {
+                                  const nextVal = e.target.value;
+                                  setReqIssueRows((prev) =>
+                                    prev.map((p) =>
+                                      p.lineIndex === row.lineIndex ? { ...p, issueQty: nextVal } : p
+                                    )
+                                  );
+                                }}
+                              />
+                              <select
+                                className="px-2 py-1.5 border border-slate-300 rounded-md text-xs font-medium bg-white text-slate-800"
+                                value={row.issueUom}
+                                onChange={(e) => {
+                                  const nextUom = e.target.value;
+                                  setReqIssueRows((prev) =>
+                                    prev.map((p) =>
+                                      p.lineIndex === row.lineIndex ? { ...p, issueUom: nextUom } : p
+                                    )
+                                  );
+                                }}
+                              >
+                                {UOM_OPTIONS.map((u) => (
+                                  <option key={u} value={u}>
+                                    {u}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const fill = Math.min(row.balanceReqQty, row.maxInReqUom);
+                                  setReqIssueRows((prev) =>
+                                    prev.map((p) =>
+                                      p.lineIndex === row.lineIndex
+                                        ? {
+                                            ...p,
+                                            issueUom: row.reqUom,
+                                            issueQty: fill > 0 ? String(Number(fill.toFixed(3))) : '0',
+                                          }
+                                        : p
+                                    )
+                                  );
+                                }}
+                                className="px-1.5 py-1 text-[10px] font-semibold bg-white border border-slate-300 rounded text-slate-700 hover:bg-slate-100 cursor-pointer"
+                                title="Fill max available up to requisition balance"
+                              >
+                                Full
+                              </button>
+                            </div>
+                            {row.exceedsStock ? (
+                              <div className="text-[10px] font-semibold text-red-700 mt-0.5">
+                                Exceeds available stock!
+                              </div>
+                            ) : outOfStock && row.balanceReqQty > 0 ? (
+                              <div className="text-[10px] font-semibold text-red-700 mt-0.5">
+                                Out of stock in Store
+                              </div>
+                            ) : null}
+                          </td>
+                          <td className="px-3 py-2.5 text-right num font-semibold text-slate-900 whitespace-nowrap">
+                            {row.qNum > 0 ? formatINR(row.cost) : '₹0.00'}
+                          </td>
+                          <td className="px-3 py-2.5 min-w-[140px]">
+                            <input
+                              type="text"
+                              className="w-full px-2 py-1 text-xs border border-slate-200 rounded bg-white text-slate-700"
+                              value={row.note}
+                              onChange={(e) => {
+                                const nextNote = e.target.value;
+                                setReqIssueRows((prev) =>
+                                  prev.map((p) =>
+                                    p.lineIndex === row.lineIndex ? { ...p, note: nextNote } : p
+                                  )
+                                );
+                              }}
+                              placeholder="Note"
+                              maxLength={300}
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div className="px-4 py-3 bg-teal-50/70 border-t border-teal-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-slate-800 space-y-0.5">
+                  <div className="font-semibold num">
+                    Issuing {computedReqIssueRows.filter((r) => r.qNum > 0).length} of{' '}
+                    {computedReqIssueRows.length} Requisition Material(s) · Req FIFO Value:{' '}
+                    <span className="text-teal-900 font-bold">
+                      {formatINR(computedReqIssueRows.reduce((s, r) => s + r.cost, 0))}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveDispatch()}
+                  className={btnPrimaryCls}
+                >
+                  <Truck className="w-4 h-4" />
+                  {saving
+                    ? 'Saving...'
+                    : isCentral
+                    ? 'Save Requisition Dispatch & Print Challan'
+                    : 'Save Requisition Stock Out'}
+                </button>
+              </div>
             </div>
+          ) : null}
+
+          <div className="border-t border-slate-100 pt-4">
+            {activeRequisition ? (
+              <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
+                Add Extra / Unrequested Material to Same Slip (Optional)
+              </div>
+            ) : null}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 items-end">
+              <div className="lg:col-span-2">
+                <label className={labelCls}>Item *</label>
+                <SearchableItemSelect
+                  items={sortedItems}
+                  value={item}
+                  onSelect={handleSelectItem}
+                  addedSet={cartItemSet}
+                  placeholder="Type any words to search item..."
+                />
+              </div>
             <div>
               <label className={labelCls}>Brand (Optional)</label>
               <input
@@ -756,6 +1289,7 @@ export function DispatchView({
             <button type="button" onClick={addLine} className={btnPrimaryCls}>
               <Plus className="w-4 h-4" /> Add Item
             </button>
+            </div>
           </div>
 
           {item && liveStockSummary ? (

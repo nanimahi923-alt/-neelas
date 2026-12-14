@@ -707,6 +707,8 @@ export interface StockRequisitionDoc {
   sousChefApprovedAt?: string;
   deptHeadApprovedBy?: string;
   deptHeadApprovedAt?: string;
+  storeReceivedBy?: string;
+  storeReceivedAt?: string;
   lines: StockRequisitionLine[];
   updatedAt?: unknown;
 }

@@ -536,6 +536,8 @@
         "sousChefApprovedAt": { "type": "string", "maxLength": 40 },
         "deptHeadApprovedBy": { "type": "string", "maxLength": 120 },
         "deptHeadApprovedAt": { "type": "string", "maxLength": 40 },
+        "storeReceivedBy": { "type": "string", "maxLength": 120 },
+        "storeReceivedAt": { "type": "string", "maxLength": 40 },
         "lines": { "type": "array", "description": "Requested item lines (max 120)." },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
