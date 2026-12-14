@@ -16,6 +16,9 @@ import { btnPrimaryCls, btnSecondaryCls, inputCls, labelCls, SectionHeader, sele
 type ReportType =
   | 'STOCK_LEDGER'
   | 'POS_SALES'
+  | 'POS_NC'
+  | 'POS_DISCOUNT'
+  | 'POS_ITEM_CANCELLED'
   | 'DEPT_COSTING'
   | 'PURCHASE_REGISTER'
   | 'PURCHASE_ITEM_WISE'
@@ -213,6 +216,136 @@ export function ReportsView({
           Number((b.gstAmount || 0).toFixed(2)),
           Number((b.grandTotal || 0).toFixed(2)),
         ]);
+      return { columns: cols, rows };
+    }
+
+    if (reportType === 'POS_NC') {
+      const cols = [
+        'Date & Time',
+        'Bill No',
+        'Type',
+        'Table / Customer',
+        'Items',
+        'NC Reason',
+        'Approved By',
+        'Menu Value (₹)',
+      ];
+      const rows = data.posBills
+        .filter(
+          (b) =>
+            (b.status === 'NC' || b.paymentMode === 'NC') &&
+            inRange(b.dt) &&
+            matchesDept(b.department)
+        )
+        .sort((a, b) => (a.dt !== b.dt ? (a.dt > b.dt ? -1 : 1) : (b.billNo || '').localeCompare(a.billNo || '')))
+        .map((b) => [
+          `${b.dt}${b.billTime ? ` ${b.billTime}` : ''}`,
+          b.billNo,
+          b.orderType,
+          `${b.tableNo || '-'}${b.customerName ? ` · ${b.customerName}` : ''}`,
+          (b.lines || []).map((l) => `${l.itemName} x${l.qty}`).join(', '),
+          b.ncReason || 'Complimentary / NC',
+          b.ncApprovedBy || b.createdBy || '-',
+          Number(Number(b.ncAmount ?? b.subtotal ?? 0).toFixed(2)),
+        ]);
+      return { columns: cols, rows };
+    }
+
+    if (reportType === 'POS_DISCOUNT') {
+      const cols = [
+        'Date & Time',
+        'Bill No',
+        'Table / Customer',
+        'Subtotal (₹)',
+        'Net Total (₹)',
+        'Discount Reason',
+        'Approved By',
+        'Discount (₹)',
+      ];
+      const rows = data.posBills
+        .filter(
+          (b) =>
+            b.status !== 'CANCELLED' &&
+            b.status !== 'NC' &&
+            b.paymentMode !== 'NC' &&
+            Number(b.discountAmount || 0) > 0.005 &&
+            inRange(b.dt) &&
+            matchesDept(b.department)
+        )
+        .sort((a, b) => (a.dt !== b.dt ? (a.dt > b.dt ? -1 : 1) : (b.billNo || '').localeCompare(a.billNo || '')))
+        .map((b) => [
+          `${b.dt}${b.billTime ? ` ${b.billTime}` : ''}`,
+          b.billNo,
+          `${b.tableNo || b.orderType}${b.customerName ? ` · ${b.customerName}` : ''}`,
+          Number((b.subtotal || 0).toFixed(2)),
+          Number((b.grandTotal || 0).toFixed(2)),
+          b.discountReason || (b.discountType === 'PCT' ? `${b.discountValue || 0}% Discount` : 'Bill Discount'),
+          b.discountApprovedBy || b.createdBy || '-',
+          Number((b.discountAmount || 0).toFixed(2)),
+        ]);
+      return { columns: cols, rows };
+    }
+
+    if (reportType === 'POS_ITEM_CANCELLED') {
+      const cols = [
+        'Date & Time',
+        'Cancel Type',
+        'Bill No',
+        'KOT No',
+        'Table / Dept',
+        'Item Name',
+        'Reason',
+        'Cancelled By',
+        'Qty',
+        'Rate (₹)',
+        'Cancelled Value (₹)',
+      ];
+      const rows: (string | number)[][] = [];
+      for (const b of data.posBills) {
+        if (!matchesDept(b.department)) continue;
+        const tblRef = `${b.orderType === 'DINE_IN' ? b.tableNo || 'Dine-In' : b.orderType}${
+          b.department ? ` · ${b.department}` : ''
+        }`;
+        for (const cl of b.cancelledLines || []) {
+          const dtOnly = String(cl.cancelledAt || b.dt).slice(0, 10);
+          if (!inRange(dtOnly)) continue;
+          const amt = Number(cl.amount ?? Number(cl.qty || 0) * Number(cl.rate || 0));
+          rows.push([
+            cl.cancelledAt || `${b.dt}${b.billTime ? ` ${b.billTime}` : ''}`,
+            'ITEM VOID (KOT)',
+            b.billNo,
+            cl.kotNo || b.kotNo || '-',
+            tblRef,
+            cl.itemName,
+            cl.reason || 'Item Cancelled',
+            cl.cancelledBy || b.createdBy || '-',
+            Number(Number(cl.qty || 0).toFixed(3)),
+            Number(Number(cl.rate || 0).toFixed(2)),
+            Number(amt.toFixed(2)),
+          ]);
+        }
+        if (b.status === 'CANCELLED') {
+          const dtOnly = String(b.cancelledAt || b.dt).slice(0, 10);
+          if (!inRange(dtOnly)) continue;
+          for (const ln of b.lines || []) {
+            const amt = Number(ln.qty || 0) * Number(ln.rate || 0);
+            rows.push([
+              b.cancelledAt || `${b.dt}${b.billTime ? ` ${b.billTime}` : ''}`,
+              'FULL BILL CANCELLED',
+              b.billNo,
+              b.kotNo || '-',
+              tblRef,
+              ln.itemName,
+              b.cancelReason || 'Full Bill Cancelled',
+              b.cancelledBy || b.createdBy || '-',
+              Number(Number(ln.qty || 0).toFixed(3)),
+              Number(Number(ln.rate || 0).toFixed(2)),
+              Number(amt.toFixed(2)),
+            ]);
+          }
+        }
+      }
+      rows.sort((a, b) => (String(a[0]) > String(b[0]) ? -1 : String(a[0]) < String(b[0]) ? 1 : 0));
       return { columns: cols, rows };
     }
 
@@ -739,6 +872,9 @@ export function ReportsView({
               <option value="DEPT_COSTING">Day-by-Day Dept Sales, Materials &amp; Costing</option>
               <option value="ATTENDANCE_PAYROLL">Staff Attendance &amp; Daily Salary Register</option>
               <option value="POS_SALES">Customer POS Sales &amp; GST Register</option>
+              <option value="POS_NC">POS Non-Chargeable (NC) Report</option>
+              <option value="POS_DISCOUNT">POS Discount Report</option>
+              <option value="POS_ITEM_CANCELLED">POS Item &amp; Bill Cancelled Report</option>
               <option value="PURCHASE_REGISTER">Purchase Register (Invoice-Wise)</option>
               <option value="PURCHASE_ITEM_WISE">Purchase Register (Item-Wise)</option>
               <option value="STOCK_OUT_DEPT">Stock Out / Dispatch Cost</option>

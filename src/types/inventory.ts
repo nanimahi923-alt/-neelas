@@ -577,8 +577,8 @@ export interface PartyEventDoc {
 }
 
 export type PosOrderType = 'DINE_IN' | 'TAKEAWAY' | 'DELIVERY';
-export type PosPaymentMode = 'CASH' | 'UPI' | 'CARD' | 'SPLIT' | 'DUE';
-export type PosBillStatus = 'OPEN_KOT' | 'PAID' | 'CANCELLED';
+export type PosPaymentMode = 'CASH' | 'UPI' | 'CARD' | 'SPLIT' | 'DUE' | 'NC';
+export type PosBillStatus = 'OPEN_KOT' | 'PAID' | 'NC' | 'CANCELLED';
 
 export interface PosBillLine {
   recipeId?: string;
@@ -589,6 +589,19 @@ export interface PosBillLine {
   rate: number;
   gstPct: number;
   notes?: string;
+}
+
+export interface PosCancelledLine {
+  itemName: string;
+  category?: string;
+  qty: number;
+  rate: number;
+  amount: number;
+  reason?: string;
+  cancelledAt: string;
+  cancelledBy: string;
+  kotNo?: string;
+  hadKotSent?: boolean;
 }
 
 export interface PosBillDoc {
@@ -605,10 +618,19 @@ export interface PosBillDoc {
   customerPhone?: string;
   department?: string;
   lines: PosBillLine[];
+  cancelledLines?: PosCancelledLine[];
   subtotal: number;
   discountType?: 'PCT' | 'AMT';
   discountValue?: number;
   discountAmount: number;
+  discountReason?: string;
+  discountApprovedBy?: string;
+  ncAmount?: number;
+  ncReason?: string;
+  ncApprovedBy?: string;
+  cancelReason?: string;
+  cancelledBy?: string;
+  cancelledAt?: string;
   gstAmount: number;
   serviceCharge?: number;
   roundOff?: number;

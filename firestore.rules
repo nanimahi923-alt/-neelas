@@ -487,7 +487,7 @@ service cloud.firestore {
 
     function isValidPosBill(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'billNo', 'dt', 'orderType', 'lines', 'subtotal', 'discountAmount', 'gstAmount', 'grandTotal', 'paymentMode', 'status', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'legacyId', 'billNo', 'kotNo', 'dt', 'billTime', 'orderType', 'tableNo', 'customerName', 'customerPhone', 'department', 'lines', 'subtotal', 'discountType', 'discountValue', 'discountAmount', 'gstAmount', 'serviceCharge', 'roundOff', 'grandTotal', 'paymentMode', 'cashAmount', 'upiAmount', 'cardAmount', 'amountTendered', 'changeDue', 'status', 'stockDeducted', 'postedIssueNo', 'createdBy', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'billNo', 'kotNo', 'dt', 'billTime', 'orderType', 'tableNo', 'customerName', 'customerPhone', 'department', 'lines', 'cancelledLines', 'subtotal', 'discountType', 'discountValue', 'discountAmount', 'discountReason', 'discountApprovedBy', 'ncAmount', 'ncReason', 'ncApprovedBy', 'cancelReason', 'cancelledBy', 'cancelledAt', 'gstAmount', 'serviceCharge', 'roundOff', 'grandTotal', 'paymentMode', 'cashAmount', 'upiAmount', 'cardAmount', 'amountTendered', 'changeDue', 'status', 'stockDeducted', 'postedIssueNo', 'createdBy', 'updatedAt'])
         && data.workspaceId == workspaceId
         && isOptNum(data, 'legacyId')
         && isReqStr(data, 'billNo', 1, 60)
@@ -501,21 +501,30 @@ service cloud.firestore {
         && isOptStr(data, 'department', 120)
         && data.lines is list && data.lines.size() <= 100
         && (data.lines.size() == 0 || data.lines[0] is map)
+        && (!( 'cancelledLines' in data ) || (data.cancelledLines is list && data.cancelledLines.size() <= 100 && (data.cancelledLines.size() == 0 || data.cancelledLines[0] is map)))
         && data.subtotal is number && data.subtotal >= 0
         && (!( 'discountType' in data ) || data.discountType in ['PCT', 'AMT'])
         && isOptNum(data, 'discountValue')
         && data.discountAmount is number && data.discountAmount >= 0
+        && isOptStr(data, 'discountReason', 200)
+        && isOptStr(data, 'discountApprovedBy', 120)
+        && (!('ncAmount' in data) || (data.ncAmount is number && data.ncAmount >= 0))
+        && isOptStr(data, 'ncReason', 200)
+        && isOptStr(data, 'ncApprovedBy', 120)
+        && isOptStr(data, 'cancelReason', 200)
+        && isOptStr(data, 'cancelledBy', 120)
+        && isOptStr(data, 'cancelledAt', 40)
         && data.gstAmount is number && data.gstAmount >= 0
         && isOptNum(data, 'serviceCharge')
         && isOptNum(data, 'roundOff')
         && data.grandTotal is number && data.grandTotal >= 0
-        && data.paymentMode in ['CASH', 'UPI', 'CARD', 'SPLIT', 'DUE']
+        && data.paymentMode in ['CASH', 'UPI', 'CARD', 'SPLIT', 'DUE', 'NC']
         && isOptNum(data, 'cashAmount')
         && isOptNum(data, 'upiAmount')
         && isOptNum(data, 'cardAmount')
         && isOptNum(data, 'amountTendered')
         && isOptNum(data, 'changeDue')
-        && data.status in ['OPEN_KOT', 'PAID', 'CANCELLED']
+        && data.status in ['OPEN_KOT', 'PAID', 'NC', 'CANCELLED']
         && (!( 'stockDeducted' in data ) || data.stockDeducted is bool)
         && isOptStr(data, 'postedIssueNo', 60)
         && isOptStr(data, 'createdBy', 120)
@@ -877,7 +886,7 @@ service cloud.firestore {
         allow create: if isValidId(workspaceId) && isValidId(docId) && isValidPosBill(incoming(), workspaceId) && isWorkspaceMember(workspaceId);
         allow update: if isValidId(workspaceId) && isValidId(docId) && isValidPosBill(incoming(), workspaceId) && isWorkspaceMember(workspaceId) && (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['billNo', 'kotNo', 'dt', 'billTime', 'orderType', 'tableNo', 'customerName', 'customerPhone', 'department', 'lines', 'subtotal', 'discountType', 'discountValue', 'discountAmount', 'gstAmount', 'serviceCharge', 'roundOff', 'grandTotal', 'paymentMode', 'cashAmount', 'upiAmount', 'cardAmount', 'amountTendered', 'changeDue', 'status', 'stockDeducted', 'postedIssueNo', 'createdBy', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['billNo', 'kotNo', 'dt', 'billTime', 'orderType', 'tableNo', 'customerName', 'customerPhone', 'department', 'lines', 'cancelledLines', 'subtotal', 'discountType', 'discountValue', 'discountAmount', 'discountReason', 'discountApprovedBy', 'ncAmount', 'ncReason', 'ncApprovedBy', 'cancelReason', 'cancelledBy', 'cancelledAt', 'gstAmount', 'serviceCharge', 'roundOff', 'grandTotal', 'paymentMode', 'cashAmount', 'upiAmount', 'cardAmount', 'amountTendered', 'changeDue', 'status', 'stockDeducted', 'postedIssueNo', 'createdBy', 'updatedAt'])
         );
         allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
       }
