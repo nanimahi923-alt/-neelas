@@ -4,6 +4,7 @@ import type { TabKey, WorkspaceData } from '../types/inventory';
 import { PACK_TYPES, UOM_OPTIONS } from '../types/inventory';
 import { clampStr, removeSubdoc, saveSubdoc } from '../services/firestoreService';
 import {
+  collectItemBrands,
   computeAllStockSummaries,
   computeItemStockSummary,
   fifoPreviewCost,
@@ -63,6 +64,7 @@ export function OpeningWastageExpensesView({
   // Opening Stock
   const [opDt, setOpDt] = useState(today);
   const [opItem, setOpItem] = useState('');
+  const [opBrand, setOpBrand] = useState('');
   const [opPack, setOpPack] = useState('LOOSE');
   const [opPackQty, setOpPackQty] = useState('1');
   const [opUom, setOpUom] = useState('KG');
@@ -142,7 +144,7 @@ export function OpeningWastageExpensesView({
       const payload: Record<string, unknown> = {
         dt: opDt,
         item: opItem,
-        brand: it?.brand || '',
+        brand: clampStr(opBrand, 120),
         category: it?.category || 'GENERAL',
         packSize: opPack,
         packQty,
@@ -191,6 +193,7 @@ export function OpeningWastageExpensesView({
       notify('success', editingOpId ? 'Opening stock updated.' : 'Opening stock added.');
       setEditingOpId(null);
       setOpItem('');
+      setOpBrand('');
       setOpQty('');
       setOpRate('0');
       setOpExpiry('');
@@ -223,6 +226,7 @@ export function OpeningWastageExpensesView({
                     const latest = getLatestItemBaseRate(it.name, data);
                     setEditingOpId(null);
                     setOpItem(it.name);
+                    setOpBrand(it.brand || '');
                     setOpPack('LOOSE');
                     setOpPackQty('1');
                     setOpUom(it.uom || 'NOS');
@@ -265,9 +269,51 @@ export function OpeningWastageExpensesView({
                     setOpPackQty(String(it.packQty || 1));
                     setOpUom(it.packSize !== 'LOOSE' ? it.packSize : it.uom);
                   }
+                  const choices = collectItemBrands(nm, data);
+                  setOpBrand(choices.length === 1 ? choices[0] : it?.brand || '');
                 }}
               />
             </div>
+            {(() => {
+              const brandChoices = opItem ? collectItemBrands(opItem, data) : [];
+              return (
+                <div>
+                  <label className={labelCls}>Brand (Optional)</label>
+                  <input
+                    type="text"
+                    list="op-brand-list"
+                    className={inputCls}
+                    value={opBrand}
+                    onChange={(e) => setOpBrand(e.target.value)}
+                    placeholder="e.g. AMUL, MILKY MIST"
+                    maxLength={120}
+                  />
+                  <datalist id="op-brand-list">
+                    {brandChoices.map((b) => (
+                      <option key={b} value={b} />
+                    ))}
+                  </datalist>
+                  {brandChoices.length > 0 ? (
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      {brandChoices.map((b) => (
+                        <button
+                          key={b}
+                          type="button"
+                          onClick={() => setOpBrand(b)}
+                          className={`px-1.5 py-0.5 text-[10px] font-medium rounded border cursor-pointer ${
+                            normKey(opBrand) === normKey(b)
+                              ? 'bg-teal-700 text-white border-teal-700'
+                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {b}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })()}
             <div className="grid grid-cols-3 gap-2">
               <div>
                 <label className={labelCls}>Pack</label>
@@ -310,6 +356,7 @@ export function OpeningWastageExpensesView({
                   onClick={() => {
                     setEditingOpId(null);
                     setOpItem('');
+                    setOpBrand('');
                     setOpQty('');
                     setOpRate('0');
                     setOpExpiry('');
@@ -386,7 +433,12 @@ export function OpeningWastageExpensesView({
                         filteredOp.map((op) => (
                           <tr key={op.id}>
                         <td className="px-3.5 py-2 num text-slate-600">{op.dt}</td>
-                        <td className="px-3.5 py-2 font-medium text-slate-900">{op.item}</td>
+                        <td className="px-3.5 py-2 font-medium text-slate-900">
+                          <div>{op.item}</div>
+                          {op.brand ? (
+                            <div className="text-[11px] font-normal text-slate-500">{op.brand}</div>
+                          ) : null}
+                        </td>
                         <td className="px-3.5 py-2 text-right num">
                           {formatQty(op.qty)} {op.uom || op.unit}
                         </td>
@@ -400,6 +452,7 @@ export function OpeningWastageExpensesView({
                               setEditingOpId(op.id);
                               setOpDt(op.dt);
                               setOpItem(op.item);
+                              setOpBrand(op.brand || '');
                               setOpPack(op.packSize || 'LOOSE');
                               setOpPackQty(String(op.packQty || 1));
                               setOpUom(op.uom || op.unit || 'NOS');

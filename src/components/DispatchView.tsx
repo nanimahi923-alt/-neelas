@@ -9,6 +9,8 @@ import type {
 import { UOM_OPTIONS } from '../types/inventory';
 import { batchWriteSubdocs, clampStr, removeSubdoc, saveSubdoc } from '../services/firestoreService';
 import {
+  collectItemBrands,
+  computeItemBrandBreakdown,
   computeItemStockSummary,
   fifoPreviewCost,
   formatINR,
@@ -74,6 +76,7 @@ export function DispatchView({
   const [remarks, setRemarks] = useState('');
 
   const [item, setItem] = useState('');
+  const [brand, setBrand] = useState('');
   const [qty, setQty] = useState('');
   const [issueUom, setIssueUom] = useState('KG');
   const [note, setNote] = useState('');
@@ -130,10 +133,22 @@ export function DispatchView({
     return { baseQty, ...prev };
   }, [item, qty, issueUom, dt, selectedMaster, data]);
 
+  const itemBrandChoices = useMemo(
+    () => (item ? collectItemBrands(item, data) : []),
+    [item, data]
+  );
+
+  const itemBrandBreakdown = useMemo(
+    () => (item ? computeItemBrandBreakdown(item, data, dt || undefined) : []),
+    [item, data, dt]
+  );
+
   const handleSelectItem = (name: string) => {
     setItem(name);
     const it = sortedItems.find((i) => normKey(i.name) === normKey(name));
     if (it) setIssueUom(it.uom || 'NOS');
+    const choices = collectItemBrands(name, data);
+    setBrand(choices.length === 1 ? choices[0] : '');
   };
 
   useEffect(() => {
@@ -239,7 +254,7 @@ export function DispatchView({
       ...prev,
       {
         item,
-        brand: selectedMaster?.brand || '',
+        brand: clampStr(brand, 120),
         qty: q,
         issueUom,
         baseQty,
@@ -250,6 +265,7 @@ export function DispatchView({
       },
     ]);
     setItem('');
+    setBrand('');
     setQty('');
     setNote('');
   };
@@ -693,7 +709,7 @@ export function DispatchView({
             </div>
           </div>
 
-          <div className="border-t border-slate-100 pt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+          <div className="border-t border-slate-100 pt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 items-end">
             <div className="lg:col-span-2">
               <label className={labelCls}>Item *</label>
               <SearchableItemSelect
@@ -703,6 +719,23 @@ export function DispatchView({
                 addedSet={cartItemSet}
                 placeholder="Type any words to search item..."
               />
+            </div>
+            <div>
+              <label className={labelCls}>Brand (Optional)</label>
+              <input
+                type="text"
+                list="dispatch-brand-list"
+                className={inputCls}
+                value={brand}
+                onChange={(e) => setBrand(e.target.value)}
+                placeholder="Any / pick brand"
+                maxLength={120}
+              />
+              <datalist id="dispatch-brand-list">
+                {itemBrandChoices.map((b) => (
+                  <option key={b} value={b} />
+                ))}
+              </datalist>
             </div>
             <div>
               <label className={labelCls}>Qty *</label>
@@ -807,6 +840,34 @@ export function DispatchView({
                 </div>
               ) : null}
 
+              {itemBrandBreakdown.length > 0 &&
+              (itemBrandBreakdown.length > 1 ||
+                itemBrandBreakdown[0].brand !== 'Unspecified / General') ? (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200/80 text-xs">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    Stock by Brand (click to select):
+                  </span>
+                  {itemBrandBreakdown.map((br) => {
+                    const isGeneral = br.brand === 'Unspecified / General';
+                    const active = !isGeneral && normKey(brand) === normKey(br.brand);
+                    return (
+                      <button
+                        key={br.brand}
+                        type="button"
+                        onClick={() => setBrand(isGeneral ? '' : br.brand)}
+                        className={`px-2 py-0.5 rounded border text-[11px] font-medium num cursor-pointer ${
+                          active
+                            ? 'bg-teal-700 text-white border-teal-700'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        {br.brand}: <strong>{formatQty(br.closing)}</strong> {selectedMaster?.uom || ''}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
               {Number(qty || 0) > 0 ? (
                 <div className="text-xs flex flex-wrap items-center gap-4 pt-1 border-t border-slate-200/80 text-slate-700">
                   <span>
@@ -855,7 +916,12 @@ export function DispatchView({
                 <tbody className="divide-y divide-slate-100">
                   {cart.map((l, idx) => (
                     <tr key={idx}>
-                      <td className="px-3 py-2 font-medium text-slate-900">{l.item}</td>
+                      <td className="px-3 py-2 font-medium text-slate-900">
+                        <div>{l.item}</div>
+                        {l.brand ? (
+                          <div className="text-[11px] font-normal text-slate-500">{l.brand}</div>
+                        ) : null}
+                      </td>
                       <td className="px-3 py-2 text-right num">
                         {formatQty(l.qty)} {l.issueUom}
                       </td>

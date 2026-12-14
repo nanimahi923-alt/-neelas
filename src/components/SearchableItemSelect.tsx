@@ -9,6 +9,7 @@ export interface SearchableItemOption {
   category?: string;
   subCategory?: string;
   brand?: string;
+  brands?: string[];
   hsnCode?: string;
   packSize?: string;
   packQty?: number;
@@ -126,6 +127,7 @@ export function SearchableItemSelect<T extends SearchableItemOption>({
       it.category,
       it.subCategory,
       it.brand,
+      ...(it.brands || []),
       it.hsnCode,
       it.packSize,
       it.uom,

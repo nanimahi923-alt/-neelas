@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import tirumalaBg from '../assets/images/tirumala_temple_hills_theme_1796967682774.jpg';
 import {
+  getStaffDisplayName,
   resolveStaffDepartments,
   type StaffSession,
   type TabKey,
@@ -144,7 +145,9 @@ export function SidebarLayout({
     staffSession.role === 'STORE' ||
     staffSession.role === 'MANAGER' ||
     staffSession.role === 'SOUS_CHEF' ||
-    staffSession.role === 'KITCHEN_HEAD';
+    staffSession.role === 'KITCHEN_HEAD' ||
+    staffSession.role === 'BAR_MANAGER' ||
+    staffSession.role === 'SERVICE_MANAGER';
 
   const activeLabel =
     NAV_GROUPS.flatMap((g) => g.items).find((i) => i.key === activeTab)?.label || 'Dashboard';
@@ -237,7 +240,7 @@ export function SidebarLayout({
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-xs font-semibold text-slate-800 truncate">
-              {staffSession.username} · {staffSession.role}
+              {getStaffDisplayName(staffSession)} · {staffSession.role}
             </div>
             {(() => {
               const depts = resolveStaffDepartments(staffSession);

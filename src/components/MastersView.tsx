@@ -23,11 +23,13 @@ import type {
 import { PACK_TYPES, UOM_OPTIONS } from '../types/inventory';
 import { batchWriteSubdocs, clampStr, removeSubdoc, saveSubdoc } from '../services/firestoreService';
 import {
+  collectItemBrands,
   formatINR,
   formatQty,
   generateId,
   nextLegacyId,
   normKey,
+  parseBrandTokens,
   sanitizeDocId,
   todayStr,
   vendorInvoiceGroups,
@@ -181,6 +183,8 @@ export function MastersView({
   const [iSubCategory, setISubCategory] = useState('');
   const [iDept, setIDept] = useState('');
   const [iBrand, setIBrand] = useState('');
+  const [iBrands, setIBrands] = useState<string[]>([]);
+  const [iBrandInput, setIBrandInput] = useState('');
   const [iHsnCode, setIHsnCode] = useState('');
   const [iPackSize, setIPackSize] = useState('LOOSE');
   const [iPackQty, setIPackQty] = useState('1');
@@ -280,10 +284,11 @@ export function MastersView({
     return rankItemMatches(preFiltered, itemSearch, (it) => [
       it.hsnCode,
       it.brand,
+      ...collectItemBrands(it.name, data),
       it.category,
       it.subCategory,
     ]);
-  }, [sortedItems, itemSearch, itemCatFilter, itemNatureFilter, data.categories]);
+  }, [sortedItems, itemSearch, itemCatFilter, itemNatureFilter, data]);
 
   const misclassifiedItems: ItemAuditSuggestion[] = useMemo(
     () => detectMisclassifiedItems(sortedItems, data.categories),
@@ -1146,6 +1151,8 @@ export function MastersView({
     setISubCategory('');
     setIDept('');
     setIBrand('');
+    setIBrands([]);
+    setIBrandInput('');
     setIHsnCode('');
     setIPackSize('LOOSE');
     setIPackQty('1');
@@ -1165,6 +1172,8 @@ export function MastersView({
     setISubCategory(it.subCategory || '');
     setIDept(it.department || '');
     setIBrand(it.brand || '');
+    setIBrands(collectItemBrands(it.name, data));
+    setIBrandInput('');
     setIHsnCode(it.hsnCode || '');
     setIPackSize(it.packSize || 'LOOSE');
     setIPackQty(String(it.packQty || 1));
@@ -1229,10 +1238,18 @@ export function MastersView({
           undefined,
           data.categories
         );
+      const mergedBrands = parseBrandTokens(
+        iBrand,
+        [...iBrands, ...parseBrandTokens(iBrandInput)]
+      )
+        .map((b) => clampStr(b, 80))
+        .slice(0, 40);
+      const primaryBrand = clampStr(iBrand.trim() || mergedBrands[0] || '', 120);
       const payload: Record<string, unknown> = {
         name: cleanName,
         department: clampStr(iDept, 120),
-        brand: clampStr(iBrand, 120),
+        brand: primaryBrand,
+        brands: mergedBrands,
         hsnCode: clampStr(iHsnCode, 30),
         category: cleanCat,
         subCategory: cleanSubCat,
@@ -2514,15 +2531,76 @@ export function MastersView({
               </div>
             </div>
             <div>
-              <label className={labelCls}>Brand</label>
+              <label className={labelCls}>Default Brand (Optional)</label>
               <input
                 type="text"
                 className={inputCls}
                 value={iBrand}
                 onChange={(e) => setIBrand(e.target.value)}
-                placeholder="Optional"
+                placeholder="e.g. AMUL (or leave blank if any)"
                 maxLength={120}
               />
+            </div>
+            <div>
+              <label className={labelCls}>Multiple Allowed Brands (for this single item)</label>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  className={inputCls}
+                  value={iBrandInput}
+                  onChange={(e) => setIBrandInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ',') {
+                      e.preventDefault();
+                      const tokens = parseBrandTokens(iBrandInput);
+                      if (tokens.length) {
+                        setIBrands((prev) => parseBrandTokens('', [...prev, ...tokens]));
+                        setIBrandInput('');
+                      }
+                    }
+                  }}
+                  placeholder="Add brand e.g. MILKY MIST, AMUL..."
+                  maxLength={120}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const tokens = parseBrandTokens(iBrandInput);
+                    if (!tokens.length) return;
+                    setIBrands((prev) => parseBrandTokens('', [...prev, ...tokens]));
+                    setIBrandInput('');
+                  }}
+                  className={`${btnSecondaryCls} shrink-0`}
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add
+                </button>
+              </div>
+              {iBrands.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
+                  {iBrands.map((b) => (
+                    <span
+                      key={b}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-indigo-50 border border-indigo-200 text-indigo-900 rounded"
+                    >
+                      {b}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setIBrands((prev) => prev.filter((x) => normKey(x) !== normKey(b)))
+                        }
+                        className="text-indigo-500 hover:text-red-600 cursor-pointer"
+                        title={`Remove ${b}`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Keep 1 item (e.g. FRESH CREAM) and list all brands here — new GRN brands auto-add too.
+                </p>
+              )}
             </div>
             <div className="grid grid-cols-3 gap-2.5">
               <div>
@@ -2846,9 +2924,22 @@ export function MastersView({
                       </td>
                       <td className="px-3 py-2.5">
                         <div className="font-medium text-slate-900">{it.name}</div>
-                        {it.brand ? (
-                          <div className="text-xs text-slate-500">Brand: {it.brand}</div>
-                        ) : null}
+                        {(() => {
+                          const allBrands = collectItemBrands(it.name, data);
+                          if (!allBrands.length) return null;
+                          return (
+                            <div className="flex flex-wrap gap-1 mt-0.5">
+                              {allBrands.map((b) => (
+                                <span
+                                  key={b}
+                                  className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-indigo-50 border border-indigo-100 text-indigo-800"
+                                >
+                                  {b}
+                                </span>
+                              ))}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="px-3 py-2.5 text-slate-600">
                         <div>{it.category}</div>

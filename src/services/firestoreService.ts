@@ -929,6 +929,7 @@ export async function upsertStaffAccess(
   input: {
     staffDocId: string;
     username: string;
+    displayName?: string;
     role: StaffRole;
     department?: string;
     assignedDepartments?: string[];
@@ -945,7 +946,8 @@ export async function upsertStaffAccess(
       .map((d) => clampStr(d, 120))
       .filter(Boolean)
       .slice(0, 30);
-    await setDoc(doc(db, 'workspaces', safeWs, 'staffAccess', safeUid), {
+    const cleanDisplayName = clampStr(input.displayName || '', 120);
+    const accessPayload: Record<string, unknown> = {
       workspaceId: safeWs,
       staffDocId: clampStr(input.staffDocId, 128),
       username: clampStr(input.username, 80),
@@ -956,7 +958,11 @@ export async function upsertStaffAccess(
       allowedTabs: (input.allowedTabs || []).slice(0, 30),
       active: Boolean(input.active),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (cleanDisplayName) {
+      accessPayload.displayName = cleanDisplayName;
+    }
+    await setDoc(doc(db, 'workspaces', safeWs, 'staffAccess', safeUid), accessPayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

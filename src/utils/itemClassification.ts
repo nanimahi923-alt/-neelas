@@ -1,4 +1,11 @@
-import type { CategoryDoc, ItemDoc, StaffRole, StockRequisitionDoc } from '../types/inventory';
+import {
+  resolveStaffDepartments,
+  type CategoryDoc,
+  type ItemDoc,
+  type StaffRole,
+  type StaffSession,
+  type StockRequisitionDoc,
+} from '../types/inventory';
 
 export type ItemNature = 'PERISHABLE' | 'DRY_GROCERY' | 'GENERAL';
 
@@ -619,17 +626,133 @@ export function isMainKitchenDepartment(deptName?: string | null): boolean {
   );
 }
 
-export function isNonKitchenDepartment(deptName?: string | null): boolean {
-  const clean = (deptName || '').trim().toUpperCase();
-  if (!clean) return false;
-  return (
-    clean.includes('BAR') ||
+export type DepartmentGroup = 'BAR' | 'SERVICE' | 'HOUSEKEEPING' | 'KITCHEN' | 'OTHER';
+
+export interface DepartmentApproverMeta {
+  group: DepartmentGroup;
+  approverRoleTitle: string;
+  awaitingLabel: string;
+  approvedLabel: string;
+  approveBtnLabel: string;
+}
+
+export function getDepartmentGroup(deptName?: string | null): DepartmentGroup {
+  const clean = (deptName || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!clean) return 'OTHER';
+  if (
+    (/\bBAR\b/.test(clean) ||
+      clean.includes('LIQUOR') ||
+      clean.includes('MOCKTAIL') ||
+      clean.includes('LOUNGE') ||
+      clean.includes('PUB')) &&
+    !clean.includes('BARBEQ') &&
+    !clean.includes('KITCHEN')
+  ) {
+    return 'BAR';
+  }
+  if (
+    clean.includes('HOUSEKEEP') ||
+    clean.includes('HOUSE KEEP') ||
+    /\bHK\b/.test(clean) ||
+    clean.includes('LAUNDRY')
+  ) {
+    return 'HOUSEKEEPING';
+  }
+  if (
+    isMainKitchenDepartment(clean) ||
+    clean.includes('KITCHEN') ||
+    clean.includes('CHEF') ||
+    clean.includes('INDIAN') ||
+    clean.includes('TANDOOR') ||
+    clean.includes('CHINESE') ||
+    clean.includes('CONTINENTAL') ||
+    clean.includes('CONTI') ||
+    clean.includes('BAKERY') ||
+    clean.includes('PASTRY') ||
+    clean.includes('BIRYANI') ||
+    clean.includes('PANTRY') ||
+    clean.includes('PREP') ||
+    clean.includes('HALWAI') ||
+    clean.includes('CHAAT') ||
+    /\bCHAT\b/.test(clean) ||
+    clean.includes('BUTCHERY') ||
+    clean.includes('CURRY') ||
+    clean.includes('GRILL') ||
+    clean.includes('COMMISSARY') ||
+    clean.includes('SOUTH') ||
+    clean.includes('NORTH')
+  ) {
+    return 'KITCHEN';
+  }
+  if (
     clean.includes('SERVICE') ||
     clean.includes('STEWARD') ||
-    clean.includes('HOUSEKEEP') ||
-    clean.includes('HK') ||
-    clean.includes('FRONT OFFICE')
-  );
+    clean.includes('DINING') ||
+    clean.includes('BANQUET') ||
+    clean.includes('CAPTAIN') ||
+    clean.includes('F&B') ||
+    clean.includes('F & B') ||
+    clean.includes('FRONT OFFICE') ||
+    clean.includes('RECEPTION') ||
+    clean.includes('WAITER') ||
+    clean.includes('COUNTER')
+  ) {
+    return 'SERVICE';
+  }
+  return 'OTHER';
+}
+
+export function getDepartmentApproverMeta(deptName?: string | null): DepartmentApproverMeta {
+  const group = getDepartmentGroup(deptName);
+  switch (group) {
+    case 'BAR':
+      return {
+        group,
+        approverRoleTitle: 'Bar Manager',
+        awaitingLabel: 'Awaiting Bar Manager Approval',
+        approvedLabel: 'Bar Manager Approved',
+        approveBtnLabel: 'Bar Manager Approve',
+      };
+    case 'SERVICE':
+      return {
+        group,
+        approverRoleTitle: 'Service Manager',
+        awaitingLabel: 'Awaiting Service Manager Approval',
+        approvedLabel: 'Service Manager Approved',
+        approveBtnLabel: 'Service Manager Approve',
+      };
+    case 'HOUSEKEEPING':
+      return {
+        group,
+        approverRoleTitle: 'HK / Service Manager',
+        awaitingLabel: 'Awaiting HK Manager Approval',
+        approvedLabel: 'HK Manager Approved',
+        approveBtnLabel: 'HK Manager Approve',
+      };
+    case 'KITCHEN':
+      return {
+        group,
+        approverRoleTitle: 'Sous Chef / Executive Chef',
+        awaitingLabel: 'Awaiting Chef Approval',
+        approvedLabel: 'Chef Approved',
+        approveBtnLabel: 'Chef Approve',
+      };
+    case 'OTHER':
+    default:
+      return {
+        group: 'OTHER',
+        approverRoleTitle: 'Department Manager',
+        awaitingLabel: 'Awaiting Dept Manager Approval',
+        approvedLabel: 'Dept Manager Approved',
+        approveBtnLabel: 'Dept Manager Approve',
+      };
+  }
+}
+
+export function isNonKitchenDepartment(deptName?: string | null): boolean {
+  const clean = (deptName || '').trim();
+  if (!clean) return false;
+  return getDepartmentGroup(clean) !== 'KITCHEN';
 }
 
 export function canChefApproveRequisition(role: StaffRole): boolean {
@@ -661,7 +784,65 @@ export function canGiveSousChefApproval(role: StaffRole): boolean {
   return role === 'ADMIN' || role === 'SOUS_CHEF' || role === 'KITCHEN_HEAD';
 }
 
+/**
+ * Strictly enforces department-level requisition approval:
+ * - ADMIN can approve any department.
+ * - BAR_MANAGER can approve BAR departments (and only their assigned departments if scoped).
+ * - SERVICE_MANAGER can approve SERVICE / HOUSEKEEPING departments (and only assigned if scoped).
+ * - SOUS_CHEF / KITCHEN_HEAD can ONLY approve KITCHEN departments (never BAR / SERVICE / HK).
+ * - MANAGER can approve their assigned departments (or any if unassigned).
+ * - Regular DEPARTMENT / STORE / CASHIER / ACCOUNTS / VIEWER roles cannot approve.
+ */
+export function canUserApproveDepartmentReq(
+  session: Pick<StaffSession, 'role' | 'department' | 'assignedDepartments'>,
+  reqDepartment?: string | null
+): boolean {
+  if (session.role === 'ADMIN') return true;
+  const targetUp = (reqDepartment || '').trim().toUpperCase();
+  if (!targetUp) return false;
+
+  const group = getDepartmentGroup(targetUp);
+  const assigned = resolveStaffDepartments(session).map((d) => d.trim().toUpperCase());
+
+  if (session.role === 'BAR_MANAGER') {
+    if (assigned.length > 0) {
+      return assigned.includes(targetUp);
+    }
+    return group === 'BAR';
+  }
+
+  if (session.role === 'SERVICE_MANAGER') {
+    if (assigned.length > 0) {
+      return assigned.includes(targetUp);
+    }
+    return group === 'SERVICE' || group === 'HOUSEKEEPING';
+  }
+
+  if (session.role === 'SOUS_CHEF' || session.role === 'KITCHEN_HEAD') {
+    if (group === 'BAR' || group === 'SERVICE' || group === 'HOUSEKEEPING') {
+      return false;
+    }
+    if (group === 'KITCHEN') {
+      if (assigned.length === 0 || assigned.some((d) => isMainKitchenDepartment(d))) {
+        return true;
+      }
+      return assigned.includes(targetUp);
+    }
+    return assigned.includes(targetUp);
+  }
+
+  if (session.role === 'MANAGER') {
+    if (assigned.length > 0) {
+      return assigned.includes(targetUp);
+    }
+    return true;
+  }
+
+  return false;
+}
+
 export function needsSousChefApproval(req: StockRequisitionDoc): boolean {
+  if (getDepartmentGroup(req.department) !== 'KITCHEN') return false;
   return Boolean(req.requiresChefHeadApproval) && !req.sousChefApprovedBy;
 }
 
@@ -669,11 +850,18 @@ export function needsDeptHeadApproval(req: StockRequisitionDoc): boolean {
   return Boolean(req.requiresChefHeadApproval) && !req.deptHeadApprovedBy;
 }
 
+export function isKitchenPerishableIndent(req: StockRequisitionDoc): boolean {
+  return (
+    req.requisitionKind === 'PERISHABLE_DEPT_INDENT' &&
+    getDepartmentGroup(req.department) === 'KITCHEN'
+  );
+}
+
 export function hasPendingMandatoryApprovals(req: StockRequisitionDoc): boolean {
-  if (req.requisitionKind === 'PERISHABLE_DEPT_INDENT' && !req.consolidatedIntoReqNo) {
+  if (isKitchenPerishableIndent(req) && !req.consolidatedIntoReqNo) {
     return true;
   }
-  if (req.workflowStage === 'CHEF_REVIEW') {
+  if (req.workflowStage === 'CHEF_REVIEW' || req.workflowStage === 'DEPT_REVIEW') {
     return true;
   }
   return needsSousChefApproval(req) || needsDeptHeadApproval(req);

@@ -107,6 +107,7 @@ export function DataSyncUsersView({
   ]);
 
   // ==================== STAFF USERS ====================
+  const [sDisplayName, setSDisplayName] = useState('');
   const [sUsername, setSUsername] = useState('');
   const [sPassword, setSPassword] = useState('');
   const [sOldPassword, setSOldPassword] = useState('');
@@ -383,9 +384,10 @@ export function DataSyncUsersView({
 
   const handleSaveStaff = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanUser = clampStr(sUsername, 80);
-    if (!cleanUser) {
-      notify('error', 'Username is required.');
+    const cleanName = clampStr(sDisplayName || sUsername, 120);
+    const cleanUser = clampStr(sUsername || sDisplayName, 80);
+    if (!cleanUser || !cleanName) {
+      notify('error', 'Staff Name and Login Username are required.');
       return;
     }
     if (!editingStaffId && sPassword.length < 4) {
@@ -441,6 +443,7 @@ export function DataSyncUsersView({
       const locDefault = cleanDepts.length > 0 ? cleanDepts.join(', ') : 'Main Store';
       const payload: Record<string, unknown> = {
         username: cleanUser,
+        displayName: cleanName,
         pwHash,
         authUid: resolvedAuthUid,
         authEmail: resolvedAuthEmail,
@@ -465,6 +468,7 @@ export function DataSyncUsersView({
         await upsertStaffAccess(wsId, resolvedAuthUid, {
           staffDocId: targetDocId,
           username: cleanUser,
+          displayName: cleanName,
           role: sRole,
           department: primaryDept,
           assignedDepartments: cleanDepts,
@@ -477,17 +481,18 @@ export function DataSyncUsersView({
       if (needsConsoleNotice) {
         notify(
           'info',
-          `Saved ${cleanUser}. Enable Email/Password in Firebase Console once, then click Edit -> Save to activate no-Gmail login.`
+          `Saved ${cleanName} (${cleanUser}). Enable Email/Password in Firebase Console once, then click Edit -> Save to activate no-Gmail login.`
         );
       } else {
         notify(
           'success',
           editingStaffId
-            ? `Updated operator ${cleanUser} (Direct Username/Password Login ready).`
-            : `Created operator ${cleanUser} (Direct Username/Password Login ready).`
+            ? `Updated operator ${cleanName} (Direct Username/Password Login ready).`
+            : `Created operator ${cleanName} (Direct Username/Password Login ready).`
         );
       }
       setEditingStaffId(null);
+      setSDisplayName('');
       setSUsername('');
       setSPassword('');
       setSOldPassword('');
@@ -925,13 +930,30 @@ export function DataSyncUsersView({
           <form onSubmit={handleSaveStaff} className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className={labelCls}>Username *</label>
+                <label className={labelCls}>Staff Person Name *</label>
+                <input
+                  type="text"
+                  className={inputCls}
+                  value={sDisplayName}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSDisplayName(val);
+                    if (!editingStaffId && (!sUsername || sUsername === sDisplayName)) {
+                      setSUsername(val);
+                    }
+                  }}
+                  placeholder="e.g. KISHORE"
+                  maxLength={120}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Login Username *</label>
                 <input
                   type="text"
                   className={inputCls}
                   value={sUsername}
                   onChange={(e) => setSUsername(e.target.value)}
-                  placeholder="e.g. STORE_KITCHEN"
+                  placeholder="e.g. KISHORE or BAR_KISHORE"
                   disabled={Boolean(editingStaffId && data.staffUsers.find((u) => u.id === editingStaffId)?.authUid)}
                 />
               </div>
@@ -950,7 +972,7 @@ export function DataSyncUsersView({
               {editingStaffId &&
               data.staffUsers.find((u) => u.id === editingStaffId)?.authUid &&
               sPassword.trim().length > 0 ? (
-                <div className="sm:col-span-2">
+                <div>
                   <label className={labelCls}>Current Password (only needed when changing password)</label>
                   <input
                     type="password"
@@ -960,8 +982,18 @@ export function DataSyncUsersView({
                     placeholder="Enter previous password to update"
                   />
                 </div>
-              ) : null}
-              <div>
+              ) : (
+                <div>
+                  <label className={labelCls}>Location</label>
+                  <input
+                    type="text"
+                    className={inputCls}
+                    value={sLocation}
+                    onChange={(e) => setSLocation(e.target.value)}
+                  />
+                </div>
+              )}
+              <div className="sm:col-span-2">
                 <label className={labelCls}>Role</label>
                 <select
                   className={selectCls}
@@ -986,24 +1018,32 @@ export function DataSyncUsersView({
                   ))}
                 </select>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  {sRole === 'SOUS_CHEF'
-                    ? 'Approves kitchen Dry Grocery requisitions and raises Main Kitchen Perishable requisitions.'
-                    : sRole === 'KITCHEN_HEAD' || sRole === 'BAR_MANAGER' || sRole === 'SERVICE_MANAGER'
-                    ? 'Department Head requisitions are auto-approved (no approval needed) and can give final Head approval.'
+                  {sRole === 'BAR_MANAGER'
+                    ? 'Bar Manager: approves ONLY Bar department requisitions (Bar requests submitted by Bar Manager auto-approve to Store).'
+                    : sRole === 'SERVICE_MANAGER'
+                    ? 'Service Manager: approves ONLY Service / Housekeeping requisitions (own requests auto-approve to Store).'
+                    : sRole === 'SOUS_CHEF' || sRole === 'KITCHEN_HEAD'
+                    ? 'Kitchen Chef / Head: approves ONLY Kitchen requisitions & Main Kitchen Perishable consolidation (cannot approve Bar/Service).'
                     : sRole === 'DEPARTMENT'
-                    ? 'Dry Grocery requisitions require Sous Chef & Department Head approval before Store issue.'
+                    ? 'Department Staff: requisitions go strictly to your OWN Department Manager (Bar -> Bar Manager, Service -> Service Manager, Kitchen -> Chef).'
+                    : sRole === 'MANAGER'
+                    ? 'Manager: approves requisitions for assigned departments (leave unassigned for all departments).'
                     : 'Full role access per selected tabs below.'}
                 </p>
               </div>
-              <div>
-                <label className={labelCls}>Location</label>
-                <input
-                  type="text"
-                  className={inputCls}
-                  value={sLocation}
-                  onChange={(e) => setSLocation(e.target.value)}
-                />
-              </div>
+              {editingStaffId &&
+              data.staffUsers.find((u) => u.id === editingStaffId)?.authUid &&
+              sPassword.trim().length > 0 ? (
+                <div className="sm:col-span-2">
+                  <label className={labelCls}>Location</label>
+                  <input
+                    type="text"
+                    className={inputCls}
+                    value={sLocation}
+                    onChange={(e) => setSLocation(e.target.value)}
+                  />
+                </div>
+              ) : null}
             </div>
 
             <div>
@@ -1192,6 +1232,7 @@ export function DataSyncUsersView({
                   type="button"
                   onClick={() => {
                     setEditingStaffId(null);
+                    setSDisplayName('');
                     setSUsername('');
                     setSPassword('');
                     setSOldPassword('');
@@ -1211,7 +1252,7 @@ export function DataSyncUsersView({
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
-                  <th className="px-3 py-2">Username</th>
+                  <th className="px-3 py-2">Staff Name / Login</th>
                   <th className="px-3 py-2">Role &amp; Departments</th>
                   <th className="px-3 py-2">Status</th>
                   <th className="px-3 py-2 text-right">Actions</th>
@@ -1222,6 +1263,9 @@ export function DataSyncUsersView({
                   const customCount = (u.allowedTabs || []).length;
                   const roleRule = ROLE_DEFAULT_TABS[u.role];
                   const userDepts = getUserDepts(u);
+                  const shownName = (u.displayName || '').trim() || u.username;
+                  const hasSeparateLogin =
+                    Boolean(u.displayName) && normKey(u.displayName || '') !== normKey(u.username);
                   const accessSummary =
                     customCount > 0
                       ? `Custom (${customCount} tabs)`
@@ -1235,7 +1279,10 @@ export function DataSyncUsersView({
                   return (
                   <tr key={u.id}>
                     <td className="px-3 py-2">
-                      <div className="font-medium text-slate-900">{u.username}</div>
+                      <div className="font-semibold text-slate-900">{shownName}</div>
+                      {hasSeparateLogin ? (
+                        <div className="text-[11px] text-slate-500">Login: {u.username}</div>
+                      ) : null}
                       {u.authUid ? (
                         <div className="text-[10px] font-semibold text-emerald-700">
                           Direct Login Ready (No Gmail)
@@ -1245,6 +1292,7 @@ export function DataSyncUsersView({
                           type="button"
                           onClick={() => {
                             setEditingStaffId(u.id);
+                            setSDisplayName(u.displayName || u.username);
                             setSUsername(u.username);
                             setSPassword('');
                             setSOldPassword('');
@@ -1282,6 +1330,7 @@ export function DataSyncUsersView({
                             await upsertStaffAccess(wsId, u.authUid, {
                               staffDocId: u.id,
                               username: u.username,
+                              displayName: u.displayName || u.username,
                               role: u.role,
                               department: userDepts[0] || '',
                               assignedDepartments: userDepts,
@@ -1302,6 +1351,7 @@ export function DataSyncUsersView({
                         type="button"
                         onClick={() => {
                           setEditingStaffId(u.id);
+                          setSDisplayName(u.displayName || u.username);
                           setSUsername(u.username);
                           setSPassword('');
                           setSOldPassword('');

@@ -1163,3 +1163,149 @@ export function computePartyCostBreakdown(
     shortageCount,
   };
 }
+
+export function parseBrandTokens(brandStr?: string, brandsArr?: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushVal = (raw?: string) => {
+    const clean = String(raw || '').trim();
+    if (!clean) return;
+    const k = normKey(clean);
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(clean);
+  };
+  for (const part of String(brandStr || '').split(',')) {
+    pushVal(part);
+  }
+  if (Array.isArray(brandsArr)) {
+    for (const b of brandsArr) pushVal(b);
+  }
+  return out;
+}
+
+export function collectItemBrands(
+  itemName: string,
+  data: Pick<WorkspaceData, 'items' | 'itemVendors' | 'purchases' | 'openingStock' | 'issues'>
+): string[] {
+  const k = normKey(itemName);
+  if (!k) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (raw?: string) => {
+    const clean = String(raw || '').trim();
+    if (!clean) return;
+    const bk = normKey(clean);
+    if (seen.has(bk)) return;
+    seen.add(bk);
+    out.push(clean);
+  };
+
+  const master = data.items.find((i) => normKey(i.name) === k);
+  if (master) {
+    for (const b of parseBrandTokens(master.brand, master.brands)) add(b);
+  }
+  for (const iv of data.itemVendors) {
+    if (normKey(iv.item) === k) {
+      for (const b of parseBrandTokens(iv.brand)) add(b);
+    }
+  }
+  for (const pu of data.purchases) {
+    if (normKey(pu.item) === k) add(pu.brand);
+  }
+  for (const op of data.openingStock) {
+    if (normKey(op.item) === k) add(op.brand);
+  }
+  for (const iss of data.issues) {
+    if (normKey(iss.item) === k) add(iss.brand);
+  }
+  return out;
+}
+
+export interface BrandStockRow {
+  brand: string;
+  opening: number;
+  purchased: number;
+  issued: number;
+  closing: number;
+}
+
+export function computeItemBrandBreakdown(
+  itemName: string,
+  data: Pick<WorkspaceData, 'items' | 'openingStock' | 'purchases' | 'issues' | 'stockBaselines'>,
+  asOfDate?: string
+): BrandStockRow[] {
+  const k = normKey(itemName);
+  if (!k) return [];
+  const itemMaster = data.items.find((i) => normKey(i.name) === k);
+  const baseu = itemMaster?.uom || itemMaster?.unit || '';
+  const bm = getBaselineForItem(itemName, data.stockBaselines);
+  const baseDt = bm?.baselineDt || '';
+  const openCut = Number(bm?.openingCutoffId || 0);
+  const purchCut = Number(bm?.purchaseCutoffId || 0);
+  const issueCut = Number(bm?.issueCutoffId || 0);
+  const asof = (asOfDate || '').slice(0, 10);
+
+  const map = new Map<string, BrandStockRow>();
+  const ensure = (rawBrand?: string): BrandStockRow => {
+    const clean = String(rawBrand || '').trim() || 'Unspecified / General';
+    const bk = normKey(clean);
+    let row = map.get(bk);
+    if (!row) {
+      row = { brand: clean, opening: 0, purchased: 0, issued: 0, closing: 0 };
+      map.set(bk, row);
+    }
+    return row;
+  };
+
+  for (const op of data.openingStock) {
+    if (normKey(op.item) !== k) continue;
+    if (isBeforeBaseline(op.dt, op.legacyId, baseDt, openCut, true)) continue;
+    if (asof && String(op.dt || '').slice(0, 10) > asof) continue;
+    const { base } = lotBaseAndRate(
+      op.qty,
+      op.rate,
+      op.packQty || 1,
+      op.packCapacityUom || op.uom || op.unit,
+      op.uom || op.unit,
+      op.packSize || 'LOOSE',
+      baseu
+    );
+    ensure(op.brand).opening += base;
+  }
+
+  for (const pu of data.purchases) {
+    if (normKey(pu.item) !== k) continue;
+    if (isBeforeBaseline(pu.dt, pu.legacyId, baseDt, purchCut, false)) continue;
+    if (asof && String(pu.dt || '').slice(0, 10) > asof) continue;
+    const { base } = lotBaseAndRate(
+      pu.qty,
+      pu.rate,
+      pu.packQty || 1,
+      pu.packCapacityUom || pu.uom,
+      pu.uom,
+      pu.packSize || 'LOOSE',
+      baseu
+    );
+    ensure(pu.brand).purchased += base;
+  }
+
+  for (const iss of data.issues) {
+    if (normKey(iss.item) !== k) continue;
+    if (isBeforeBaseline(iss.dt, iss.legacyId, baseDt, issueCut, false)) continue;
+    if (asof && String(iss.dt || '').slice(0, 10) > asof) continue;
+    const baseNeed =
+      Number(iss.issueQtyBase || 0) > 1e-9
+        ? Number(iss.issueQtyBase)
+        : issueBaseQty(itemMaster, iss.qty, iss.issueUom || iss.uom || iss.unit || '');
+    ensure(iss.brand).issued += baseNeed;
+  }
+
+  const rows = Array.from(map.values()).map((r) => ({
+    ...r,
+    closing: r.opening + r.purchased - r.issued,
+  }));
+  rows.sort((a, b) => b.closing - a.closing || a.brand.localeCompare(b.brand));
+  return rows;
+}
+

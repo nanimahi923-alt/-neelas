@@ -15,7 +15,9 @@ import {
 import type { ItemDoc, WorkspaceData } from '../types/inventory';
 import { removeSubdoc, saveSubdoc, updateWorkspaceMeta } from '../services/firestoreService';
 import {
+  collectItemBrands,
   computeAllStockSummaries,
+  computeItemBrandBreakdown,
   formatINR,
   formatQty,
   generateId,
@@ -51,6 +53,7 @@ interface AuditRow {
   kind: 'OPENING' | 'PURCHASE' | 'ISSUE' | 'WASTAGE';
   dt: string;
   ref: string;
+  brand?: string;
   partyOrDept: string;
   rawQty: number;
   rawUom: string;
@@ -202,12 +205,13 @@ export function CurrentStockView({
         return false;
       }
       if (q) {
+        const allBrands = collectItemBrands(item.name, data);
         return matchesMultiWordQuery(
           q,
           item.name,
           item.category,
           item.subCategory,
-          item.brand,
+          ...allBrands,
           item.hsnCode
         );
       }
@@ -216,10 +220,24 @@ export function CurrentStockView({
     if (!q) return filtered;
     return [...filtered].sort(
       (a, b) =>
-        scoreItemMatch(a.item.name, q, a.item.category, a.item.subCategory, a.item.brand, a.item.hsnCode) -
-        scoreItemMatch(b.item.name, q, b.item.category, b.item.subCategory, b.item.brand, b.item.hsnCode)
+        scoreItemMatch(
+          a.item.name,
+          q,
+          a.item.category,
+          a.item.subCategory,
+          ...collectItemBrands(a.item.name, data),
+          a.item.hsnCode
+        ) -
+        scoreItemMatch(
+          b.item.name,
+          q,
+          b.item.category,
+          b.item.subCategory,
+          ...collectItemBrands(b.item.name, data),
+          b.item.hsnCode
+        )
     );
-  }, [allRows, search, catFilter, statusFilter]);
+  }, [allRows, search, catFilter, statusFilter, data]);
 
   const totalValue = useMemo(
     () => rows.reduce((s, r) => s + r.sum.value, 0),
@@ -259,6 +277,7 @@ export function CurrentStockView({
         kind: 'OPENING',
         dt: String(op.dt || ''),
         ref: 'OPENING',
+        brand: op.brand || '',
         partyOrDept: 'Store Opening',
         rawQty: op.qty,
         rawUom: op.uom || op.unit || baseu,
@@ -287,6 +306,7 @@ export function CurrentStockView({
         kind: 'PURCHASE',
         dt: String(pu.dt || ''),
         ref: pu.grnNo || pu.invoice || 'GRN',
+        brand: pu.brand || '',
         partyOrDept: pu.supplier,
         rawQty: pu.qty,
         rawUom: pu.uom || pu.packSize || baseu,
@@ -310,6 +330,7 @@ export function CurrentStockView({
         kind: 'ISSUE',
         dt: String(iss.dt || ''),
         ref: iss.issueNo || 'ISSUE',
+        brand: iss.brand || '',
         partyOrDept: iss.department,
         rawQty: iss.qty,
         rawUom: iss.issueUom || iss.uom || iss.unit || baseu,
@@ -677,6 +698,28 @@ export function CurrentStockView({
                         </span>
                       ) : null}
                     </div>
+                    {(() => {
+                      const knownBrands = collectItemBrands(item.name, data);
+                      if (knownBrands.length <= 1) return null;
+                      const breakdown = computeItemBrandBreakdown(
+                        item.name,
+                        data,
+                        asof || undefined
+                      );
+                      if (breakdown.length === 0) return null;
+                      return (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {breakdown.map((br) => (
+                            <span
+                              key={br.brand}
+                              className="inline-block px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-100 text-slate-700 border border-slate-200 num"
+                            >
+                              {br.brand}: <strong>{formatQty(br.closing)}</strong> {item.uom}
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </td>
                   <td className="px-3.5 py-2 text-xs text-slate-600">{item.category}</td>
                   <td className="px-3.5 py-2 text-right num text-slate-600">{formatQty(sum.opening)}</td>
@@ -827,7 +870,12 @@ export function CurrentStockView({
                         </span>
                       </td>
                       <td className="px-3 py-2 num text-slate-700">{r.ref}</td>
-                      <td className="px-3 py-2 text-slate-700">{r.partyOrDept}</td>
+                      <td className="px-3 py-2 text-slate-700">
+                        <div>{r.partyOrDept}</div>
+                        {r.brand ? (
+                          <div className="text-[10px] font-medium text-slate-500">{r.brand}</div>
+                        ) : null}
+                      </td>
                       <td className="px-3 py-2 text-right num text-slate-600">
                         {formatQty(r.rawQty)} {r.rawUom}
                       </td>

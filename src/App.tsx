@@ -50,6 +50,8 @@ import type {
 import {
   ALL_TAB_LABELS,
   DEPARTMENT_LANDING_ROLES,
+  getStaffDisplayName,
+  resolveStaffDepartments,
   ROLE_DEFAULT_TABS,
 } from './types/inventory';
 import {
@@ -71,6 +73,11 @@ import {
   nowDateTimeStr,
   todayStr,
 } from './utils/fifo';
+import {
+  canUserApproveDepartmentReq,
+  getDepartmentApproverMeta,
+  hasPendingMandatoryApprovals,
+} from './utils/itemClassification';
 import {
   buildNonMovingWhatsappText,
   buildWhatsappHref,
@@ -334,6 +341,7 @@ function InventoryAppInner() {
             : [];
         const cachedSess: StaffSession = {
           username: cachedAccess.username,
+          displayName: (cachedAccess.displayName || '').trim() || cachedAccess.username,
           role: cachedAccess.role,
           department: cachedAccess.department || cachedDepts[0] || '',
           assignedDepartments: cachedDepts,
@@ -365,6 +373,7 @@ function InventoryAppInner() {
             : [];
         const directSess: StaffSession = {
           username: access.username,
+          displayName: (access.displayName || '').trim() || access.username,
           role: access.role,
           department: access.department || directDepts[0] || '',
           assignedDepartments: directDepts,
@@ -451,11 +460,18 @@ function InventoryAppInner() {
           localStorage.getItem(`sp_operator_persist_${wsId}`);
         if (!rawSess) return false;
         const parsed = JSON.parse(rawSess) as StaffSession;
-        const stillActive =
-          staffUsers.length === 0 ||
-          staffUsers.some((u) => u.active && normKey(u.username) === normKey(parsed.username));
+        const matchedStaff = staffUsers.find(
+          (u) => u.active && normKey(u.username) === normKey(parsed.username)
+        );
+        const stillActive = staffUsers.length === 0 || Boolean(matchedStaff);
         if (stillActive) {
-          setOperatorSession((prev) => prev || parsed);
+          const merged: StaffSession = matchedStaff
+            ? {
+                ...parsed,
+                displayName: (matchedStaff.displayName || '').trim() || parsed.displayName || matchedStaff.username,
+              }
+            : parsed;
+          setOperatorSession((prev) => prev || merged);
           return true;
         }
       } catch {
@@ -563,6 +579,7 @@ function InventoryAppInner() {
             : [];
         const forcedSess: StaffSession = {
           username: access.username,
+          displayName: (access.displayName || '').trim() || access.username,
           role: access.role,
           department: access.department || forcedDepts[0] || '',
           assignedDepartments: forcedDepts,
@@ -587,15 +604,24 @@ function InventoryAppInner() {
           localStorage.getItem(`sp_operator_persist_${targetWsId}`);
         if (rawSess) {
           const parsed = JSON.parse(rawSess) as StaffSession;
-          const stillActive =
-            loaded.staffUsers.length === 0 ||
-            loaded.staffUsers.some(
-              (u) => u.active && normKey(u.username) === normKey(parsed.username)
-            );
+          const matchedStaff = loaded.staffUsers.find(
+            (u) => u.active && normKey(u.username) === normKey(parsed.username)
+          );
+          const stillActive = loaded.staffUsers.length === 0 || Boolean(matchedStaff);
           if (stillActive) {
-            setOperatorSession(parsed);
-            sessionStorage.setItem(`sp_operator_${targetWsId}`, rawSess);
-            localStorage.setItem(`sp_operator_persist_${targetWsId}`, rawSess);
+            const mergedSess: StaffSession = matchedStaff
+              ? {
+                  ...parsed,
+                  displayName:
+                    (matchedStaff.displayName || '').trim() ||
+                    parsed.displayName ||
+                    matchedStaff.username,
+                }
+              : parsed;
+            const mergedStr = JSON.stringify(mergedSess);
+            setOperatorSession(mergedSess);
+            sessionStorage.setItem(`sp_operator_${targetWsId}`, mergedStr);
+            localStorage.setItem(`sp_operator_persist_${targetWsId}`, mergedStr);
           } else {
             sessionStorage.removeItem(`sp_operator_${targetWsId}`);
             localStorage.removeItem(`sp_operator_persist_${targetWsId}`);
@@ -816,10 +842,14 @@ function InventoryAppInner() {
 
         const newlyAlertable: StockRequisitionDoc[] = [];
         const sess = staffSessionRef.current;
+        const sessDepts = resolveStaffDepartments(sess);
         const isStoreReceiver =
-          sess.role === 'STORE' || sess.role === 'ADMIN' || sess.role === 'MANAGER';
-        const isChefReceiver =
-          sess.role === 'SOUS_CHEF' || sess.role === 'KITCHEN_HEAD' || sess.role === 'ADMIN';
+          sess.role === 'STORE' ||
+          sess.role === 'ADMIN' ||
+          (sess.role === 'MANAGER' && sessDepts.length === 0);
+        const selfNames = new Set(
+          [normKey(sess.username), normKey(getStaffDisplayName(sess))].filter(Boolean)
+        );
 
         for (const docItem of liveDocs) {
           const prevSig = seen.get(docItem.id);
@@ -832,26 +862,38 @@ function InventoryAppInner() {
           const prevStage = prevSig ? prevSig.split('|')[1] || '' : '';
           const currStage = docItem.workflowStage || '';
           const promotedToStore =
-            prevSig && prevStage !== 'STORE_QUEUE' && currStage === 'STORE_QUEUE';
+            Boolean(prevSig) && prevStage !== 'STORE_QUEUE' && currStage === 'STORE_QUEUE';
 
-          const isChefReviewIndent =
-            currStage === 'CHEF_REVIEW' ||
-            (docItem.requisitionKind === 'PERISHABLE_DEPT_INDENT' && !docItem.consolidatedIntoReqNo);
+          const isPendingDeptApproval =
+            docItem.status === 'PENDING' &&
+            (currStage === 'CHEF_REVIEW' ||
+              currStage === 'DEPT_REVIEW' ||
+              hasPendingMandatoryApprovals(docItem));
 
           const isStoreQueueReq =
-            currStage === 'STORE_QUEUE' ||
-            docItem.requisitionKind === 'PERISHABLE_MAIN_KITCHEN' ||
-            (!isChefReviewIndent && (docItem.status === 'APPROVED' || docItem.status === 'PENDING'));
+            !isPendingDeptApproval &&
+            (currStage === 'STORE_QUEUE' ||
+              docItem.requisitionKind === 'PERISHABLE_MAIN_KITCHEN' ||
+              docItem.status === 'APPROVED' ||
+              docItem.status === 'PENDING');
 
-          if (isChefReceiver && isNew && isChefReviewIndent) {
-            if (normKey(docItem.requestedBy) !== normKey(sess.username) || sess.role === 'ADMIN') {
+          if (
+            isNew &&
+            isPendingDeptApproval &&
+            canUserApproveDepartmentReq(sess, docItem.department)
+          ) {
+            if (!selfNames.has(normKey(docItem.requestedBy)) || sess.role === 'ADMIN') {
               newlyAlertable.push(docItem);
               continue;
             }
           }
 
           if (isStoreReceiver && ((isNew && isStoreQueueReq) || promotedToStore)) {
-            if (normKey(docItem.requestedBy) !== normKey(sess.username) || sess.role === 'STORE' || sess.role === 'ADMIN') {
+            if (
+              !selfNames.has(normKey(docItem.requestedBy)) ||
+              sess.role === 'STORE' ||
+              sess.role === 'ADMIN'
+            ) {
               newlyAlertable.push(docItem);
             }
           }
@@ -861,19 +903,26 @@ function InventoryAppInner() {
           const hasConsolidated = newlyAlertable.some(
             (r) => r.requisitionKind === 'PERISHABLE_MAIN_KITCHEN' && (r.sourceReqNos?.length || 0) > 0
           );
-          const hasChefReview = newlyAlertable.some(
-            (r) => r.workflowStage === 'CHEF_REVIEW' || r.requisitionKind === 'PERISHABLE_DEPT_INDENT'
+          const firstPendingApproval = newlyAlertable.find(
+            (r) =>
+              r.status === 'PENDING' &&
+              (r.workflowStage === 'CHEF_REVIEW' ||
+                r.workflowStage === 'DEPT_REVIEW' ||
+                hasPendingMandatoryApprovals(r))
           );
+          const approverMeta = firstPendingApproval
+            ? getDepartmentApproverMeta(firstPendingApproval.department)
+            : null;
           const title = hasConsolidated
             ? 'Consolidated Main Kitchen Requisition Received'
-            : hasChefReview && !isStoreReceiver
-            ? 'New Kitchen Indent Needs Chef Approval'
+            : firstPendingApproval && (!isStoreReceiver || sess.role !== 'STORE')
+            ? `New ${firstPendingApproval.department} Requisition Needs ${approverMeta?.approverRoleTitle || 'Department Manager'} Approval`
             : 'New Stock Requisition Received';
           const subtitle = hasConsolidated
             ? 'Main Kitchen Chef consolidated department perishables into a single total Store requisition.'
-            : isStoreReceiver
+            : isStoreReceiver && !firstPendingApproval
             ? 'Department requisition is ready for Store issue / Purchase Order.'
-            : 'Review quantities, adjust if needed, and approve or consolidate for Store.';
+            : 'Review requested items and approve for your department before Store issue.';
 
           setReqAlert((prev) => {
             const merged = prev
@@ -1052,7 +1101,7 @@ function InventoryAppInner() {
         await saveSubdoc(siteId, 'auditLogs', generateId('login'), {
           kind: 'LOGIN',
           dt: nowDateTimeStr(),
-          user: access.username,
+          user: getStaffDisplayName(access) || access.username,
           location: access.location || siteId,
           device: 'Direct Outlet Link (No Gmail)',
           result: 'OK',
@@ -1150,7 +1199,7 @@ function InventoryAppInner() {
     void saveSubdoc(targetWsId, 'auditLogs', generateId('login'), {
       kind: 'LOGIN',
       dt: nowDateTimeStr(),
-      user: sess.username,
+      user: getStaffDisplayName(sess) || sess.username,
       location: sess.location,
       device: 'Web Browser (Online)',
       result: 'OK',

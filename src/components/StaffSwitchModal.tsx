@@ -26,7 +26,9 @@ export function StaffSwitchModal({
     e.preventDefault();
     setError('');
     const u = username.trim().toLowerCase();
-    const match = staffUsers.find((s) => s.username.trim().toLowerCase() === u);
+    const match =
+      staffUsers.find((s) => s.username.trim().toLowerCase() === u) ||
+      staffUsers.find((s) => (s.displayName || '').trim().toLowerCase() === u);
     if (!match) {
       setError('Operator username not found.');
       return;
@@ -50,6 +52,7 @@ export function StaffSwitchModal({
           : [];
       onSwitch({
         username: match.username,
+        displayName: (match.displayName || '').trim() || match.username,
         role: match.role,
         department: match.department || deptList[0] || '',
         assignedDepartments: deptList,
@@ -85,7 +88,7 @@ export function StaffSwitchModal({
               className={inputCls}
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="e.g. ADMIN or STORE"
+              placeholder="e.g. KISHORE, BAR_MANAGER, STORE"
               autoFocus
             />
           </div>

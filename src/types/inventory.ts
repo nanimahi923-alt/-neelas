@@ -33,10 +33,10 @@ export const STAFF_ROLES: StaffRole[] = [
 export const ROLE_LABELS: Record<StaffRole, string> = {
   ADMIN: 'Admin (Full Access)',
   MANAGER: 'Manager (Operations / Assigned Depts)',
-  KITCHEN_HEAD: 'Kitchen / Department Head (Auto-Approved Requisitions)',
-  SOUS_CHEF: 'Sous Chef (Approve Dept Requisitions + Main Kitchen)',
-  BAR_MANAGER: 'Bar Manager / Head (Bar Dept + Auto-Approved Requisitions)',
-  SERVICE_MANAGER: 'Service Manager / Head (Service Depts + Auto-Approved Requisitions)',
+  KITCHEN_HEAD: 'Executive Chef / Kitchen Head (Approves Kitchen Requisitions)',
+  SOUS_CHEF: 'Sous Chef (Approves Kitchen Requisitions + Main Kitchen)',
+  BAR_MANAGER: 'Bar Manager / Head (Approves Bar Requisitions)',
+  SERVICE_MANAGER: 'Service Manager / Head (Approves Service / HK Requisitions)',
   STORE: 'Store Keeper (GRN + Dispatch + Requisition)',
   CASHIER: 'Cashier (POS Billing)',
   ACCOUNTS: 'Accounts & Finance',
@@ -228,6 +228,7 @@ export interface ItemDoc {
   name: string;
   department?: string;
   brand?: string;
+  brands?: string[];
   hsnCode?: string;
   category: string;
   subCategory?: string;
@@ -293,6 +294,7 @@ export interface RecipeDoc {
 export interface PurchaseOrderLine {
   item: string;
   vendor?: string;
+  brand?: string;
   category?: string;
   packSize?: string;
   packQty?: number;
@@ -490,6 +492,7 @@ export interface StaffUserDoc {
   workspaceId: string;
   legacyId?: number;
   username: string;
+  displayName?: string;
   email?: string;
   pwHash: string;
   authUid?: string;
@@ -510,6 +513,7 @@ export interface StaffAccessDoc {
   workspaceId: string;
   staffDocId: string;
   username: string;
+  displayName?: string;
   role: StaffRole;
   department?: string;
   assignedDepartments?: string[];
@@ -645,6 +649,7 @@ export interface ConsolidatedRequisitionBreakdown {
 
 export type RequisitionWorkflowStage =
   | 'CHEF_REVIEW'
+  | 'DEPT_REVIEW'
   | 'STORE_QUEUE'
   | 'MAIN_KITCHEN_DIST'
   | 'COMPLETED'
@@ -786,11 +791,19 @@ export interface WorkspaceData {
 
 export interface StaffSession {
   username: string;
+  displayName?: string;
   role: StaffRole;
   department?: string;
   assignedDepartments?: string[];
   location: string;
   allowedTabs: string[];
+}
+
+export function getStaffDisplayName(
+  staff?: { displayName?: string | null; username?: string | null } | null
+): string {
+  if (!staff) return '';
+  return (staff.displayName || '').trim() || (staff.username || '').trim();
 }
 
 export function resolveStaffDepartments(

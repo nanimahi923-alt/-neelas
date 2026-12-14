@@ -29,6 +29,7 @@ import type {
 import { PACK_TYPES, UOM_OPTIONS } from '../types/inventory';
 import { batchWriteSubdocs, clampStr, removeSubdoc, saveSubdoc } from '../services/firestoreService';
 import {
+  collectItemBrands,
   computeItemStockSummary,
   formatINR,
   formatQty,
@@ -40,6 +41,7 @@ import {
   nowDateTimeStr,
   nowTimeHm,
   packToBaseQty,
+  parseBrandTokens,
   sanitizeDocId,
   todayStr,
   vendorInvoiceGroups,
@@ -160,6 +162,7 @@ export function PurchaseView({
   const [poExpected, setPoExpected] = useState('');
   const [poNotes, setPoNotes] = useState('');
   const [poItem, setPoItem] = useState('');
+  const [poBrand, setPoBrand] = useState('');
   const [poLineVendor, setPoLineVendor] = useState('');
   const [poQty, setPoQty] = useState('');
   const [poRate, setPoRate] = useState('');
@@ -904,12 +907,15 @@ export function PurchaseView({
         });
       }
 
+      const parsedQuickBrands = parseBrandTokens(niBrand).slice(0, 40);
+      const primaryQuickBrand = clampStr(parsedQuickBrands[0] || '', 120);
       const itemDocId = sanitizeDocId(`item_${normKey(cleanName)}`);
       const itemPayload: Record<string, unknown> = {
         legacyId: nextLegacyId(data.items),
         name: cleanName,
         department: clampStr(niDepartment, 120),
-        brand: clampStr(niBrand, 120),
+        brand: primaryQuickBrand,
+        brands: parsedQuickBrands,
         hsnCode: clampStr(niHsn, 30),
         category: cleanCat,
         subCategory: cleanSubCat,
@@ -957,7 +963,7 @@ export function PurchaseView({
             legacyId: ivLeg++,
             item: cleanName,
             vendor: clampStr(vendorName, 160),
-            brand: clampStr(niBrand, 120),
+            brand: primaryQuickBrand,
             variation,
             vendorItemCode: vendorCode,
           },
@@ -967,7 +973,7 @@ export function PurchaseView({
           workspaceId: wsId,
           item: cleanName,
           vendor: clampStr(vendorName, 160),
-          brand: clampStr(niBrand, 120),
+          brand: primaryQuickBrand,
           variation,
           vendorItemCode: vendorCode,
         });
@@ -1027,7 +1033,8 @@ export function PurchaseView({
         workspaceId: wsId,
         name: cleanName,
         department: clampStr(niDepartment, 120),
-        brand: clampStr(niBrand, 120),
+        brand: primaryQuickBrand,
+        brands: parsedQuickBrands,
         hsnCode: clampStr(niHsn, 30),
         category: cleanCat,
         subCategory: cleanSubCat,
@@ -1055,7 +1062,7 @@ export function PurchaseView({
         }
         setLineItem(cleanName);
         setLineCategory(cleanCat);
-        setLineBrand(clampStr(niBrand, 120));
+        setLineBrand(primaryQuickBrand);
         setLineHsn(clampStr(niHsn, 30));
         const defaultUom = cleanPack !== 'LOOSE' ? cleanPack : cleanUom;
         setLineUom(defaultUom);
@@ -1278,7 +1285,7 @@ export function PurchaseView({
     const linesText = po.lines
       .map(
         (l, idx) =>
-          `${idx + 1}. ${l.item} - ${formatQty(l.qty)} ${l.uom} @ ${formatINR(l.rate)}${
+          `${idx + 1}. ${l.item}${l.brand ? ` [${l.brand}]` : ''} - ${formatQty(l.qty)} ${l.uom} @ ${formatINR(l.rate)}${
             l.gst ? ` (+${l.gst}% GST)` : ''
           } = ${formatINR(l.amount)}`
       )
@@ -1467,12 +1474,23 @@ export function PurchaseView({
     notify('info', `Loaded ${req.reqNo} (${req.department}) — review/assign vendor per material below.`);
   };
 
+  const poItemBrandChoices = useMemo(
+    () => (poItem ? collectItemBrands(poItem, { ...data, items: sortedItems, itemVendors: effectiveItemVendors }) : []),
+    [poItem, data, sortedItems, effectiveItemVendors]
+  );
+
   const handlePoItemSelect = (name: string) => {
     setPoItem(name);
     const it = sortedItems.find((i) => normKey(i.name) === normKey(name));
     if (it) setPoGst(String(it.gst || 0));
     const autoVendor = poSupplier || resolvePreferredVendorForItem(name);
     if (autoVendor) setPoLineVendor(autoVendor);
+    const mappedBrand = autoVendor
+      ? effectiveItemVendors.find(
+          (iv) => normKey(iv.item) === normKey(name) && normKey(iv.vendor) === normKey(autoVendor)
+        )?.brand || ''
+      : '';
+    setPoBrand(mappedBrand || it?.brand || '');
     const contract = autoVendor ? findContractRate(autoVendor, name, poDt) : null;
     if (contract) {
       setPoRate(String(contract.rate));
@@ -1504,6 +1522,7 @@ export function PurchaseView({
       {
         item: poItem,
         vendor: targetVendor,
+        brand: clampStr(poBrand, 120),
         category: it?.category || '',
         packSize: it?.packSize || 'LOOSE',
         packQty: it?.packQty || 1,
@@ -1516,6 +1535,7 @@ export function PurchaseView({
       },
     ]);
     setPoItem('');
+    setPoBrand('');
     setPoQty('');
     setPoRate('');
     setPoRateSource('');
@@ -1581,6 +1601,7 @@ export function PurchaseView({
       }
       bucket.lines.push({
         item: ln.item,
+        brand: clampStr(ln.brand || '', 120),
         category: ln.category || '',
         packSize: ln.packSize || 'LOOSE',
         packQty: ln.packQty || 1,
@@ -1675,7 +1696,7 @@ export function PurchaseView({
       const it = sortedItems.find((x) => normKey(x.name) === normKey(l.item));
       return {
         item: l.item,
-        brand: it?.brand || '',
+        brand: l.brand || it?.brand || '',
         hsnCode: it?.hsnCode || '',
         category: l.category || it?.category || 'GENERAL',
         packSize: it?.packSize || l.packSize || 'LOOSE',
@@ -1700,18 +1721,37 @@ export function PurchaseView({
     [sortedItems, lineItem]
   );
 
+  const grnItemBrandChoices = useMemo(
+    () =>
+      lineItem
+        ? collectItemBrands(lineItem, {
+            ...data,
+            items: sortedItems,
+            itemVendors: effectiveItemVendors,
+          })
+        : [],
+    [lineItem, data, sortedItems, effectiveItemVendors]
+  );
+
   const handleSelectPurchaseItem = (name: string) => {
     setLineItem(name);
     const it = sortedItems.find((i) => normKey(i.name) === normKey(name));
+    const vendorMappedBrand = supplier
+      ? effectiveItemVendors.find(
+          (iv) => normKey(iv.item) === normKey(name) && normKey(iv.vendor) === normKey(supplier)
+        )?.brand || ''
+      : '';
     if (it) {
       setLineCategory(it.category);
-      setLineBrand(it.brand || '');
+      setLineBrand(vendorMappedBrand || it.brand || '');
       setLineHsn(it.hsnCode || '');
       const defaultUom = it.packSize && it.packSize !== 'LOOSE' ? it.packSize : it.uom;
       setLineUom(defaultUom);
       setLinePackQty(String(Number(it.packQty || 1) > 0 ? it.packQty : 1));
       setLinePackCapacityUom(it.packCapacityUom || it.uom || defaultUom);
       setLineGst(String(it.gst || 0));
+    } else if (vendorMappedBrand) {
+      setLineBrand(vendorMappedBrand);
     }
     const contract = supplier ? findContractRate(supplier, name, dt) : null;
     if (contract) {
@@ -2320,9 +2360,73 @@ export function PurchaseView({
     try {
       const grnNo =
         editingGrn?.grnNo || nextSequenceNo('GRN', data.purchases.map((p) => p.grnNo));
-      const ops: { sub: 'purchases' | 'purchaseCharges' | 'issues'; docId: string; data: Record<string, unknown> }[] = [];
+      const ops: { sub: 'purchases' | 'purchaseCharges' | 'issues' | 'items'; docId: string; data: Record<string, unknown> }[] = [];
       let pLeg = nextLegacyId(data.purchases);
       let iLeg = nextLegacyId(data.issues);
+
+      // Auto-remember any newly entered brand(s) onto each master item without creating duplicate items
+      const newBrandsByItemKey = new Map<string, string[]>();
+      for (const ln of cart) {
+        const cleanBrand = clampStr(ln.brand || '', 120).trim();
+        if (!cleanBrand) continue;
+        const ik = normKey(ln.item);
+        const list = newBrandsByItemKey.get(ik) || [];
+        if (!list.some((b) => normKey(b) === normKey(cleanBrand))) {
+          list.push(cleanBrand);
+          newBrandsByItemKey.set(ik, list);
+        }
+      }
+      for (const [ik, cartBrands] of newBrandsByItemKey.entries()) {
+        const itMaster = sortedItems.find((x) => normKey(x.name) === ik);
+        if (!itMaster || !itMaster.id) continue;
+        const existingMasterBrands = [
+          ...(itMaster.brand ? [itMaster.brand] : []),
+          ...(itMaster.brands || []),
+        ]
+          .map((b) => b.trim())
+          .filter(Boolean);
+        const mergedMap = new Map<string, string>();
+        for (const b of existingMasterBrands) {
+          if (!mergedMap.has(normKey(b))) mergedMap.set(normKey(b), b);
+        }
+        let addedBrand = false;
+        for (const b of cartBrands) {
+          if (!mergedMap.has(normKey(b))) {
+            mergedMap.set(normKey(b), b);
+            addedBrand = true;
+          }
+        }
+        const mergedList = Array.from(mergedMap.values()).slice(0, 40);
+        const needsArraySync =
+          mergedList.length > 0 &&
+          ((itMaster.brands || []).length !== mergedList.length || !itMaster.brand);
+        if (addedBrand || needsArraySync) {
+          const primaryBrand = clampStr(itMaster.brand || mergedList[0] || '', 120);
+          ops.push({
+            sub: 'items',
+            docId: itMaster.id,
+            data: {
+              legacyId: itMaster.legacyId || nextLegacyId(data.items),
+              name: itMaster.name,
+              department: clampStr(itMaster.department || '', 120),
+              brand: primaryBrand,
+              brands: mergedList,
+              hsnCode: clampStr(itMaster.hsnCode || '', 30),
+              category: itMaster.category || 'GENERAL',
+              subCategory: clampStr(itMaster.subCategory || '', 120),
+              packSize: itMaster.packSize || 'LOOSE',
+              packQty: Number(itMaster.packQty || 1) > 0 ? Number(itMaster.packQty) : 1,
+              packCapacityUom: itMaster.packCapacityUom || itMaster.uom || 'NOS',
+              uom: itMaster.uom || 'NOS',
+              unit: itMaster.unit || itMaster.uom || 'NOS',
+              gst: Number(itMaster.gst || 0),
+              minStock: Math.max(0, Number(itMaster.minStock || 0)),
+              minStockUnit: itMaster.minStockUnit || itMaster.uom || 'NOS',
+              itemNature: itMaster.itemNature || '',
+            },
+          });
+        }
+      }
 
       for (const ln of cart) {
         const pDocId = generateId('pur');
@@ -2878,6 +2982,41 @@ export function PurchaseView({
               ) : null}
             </div>
             <div>
+              <label className={labelCls}>Brand (Optional)</label>
+              <input
+                type="text"
+                list="po-brand-list"
+                className={inputCls}
+                value={poBrand}
+                onChange={(e) => setPoBrand(e.target.value)}
+                placeholder="e.g. AMUL, MILKY MIST"
+                maxLength={120}
+              />
+              <datalist id="po-brand-list">
+                {poItemBrandChoices.map((b) => (
+                  <option key={b} value={b} />
+                ))}
+              </datalist>
+              {poItemBrandChoices.length > 0 ? (
+                <div className="flex flex-wrap gap-1 mt-1">
+                  {poItemBrandChoices.map((b) => (
+                    <button
+                      key={b}
+                      type="button"
+                      onClick={() => setPoBrand(b)}
+                      className={`px-1.5 py-0.5 text-[10px] font-medium rounded border cursor-pointer ${
+                        normKey(poBrand) === normKey(b)
+                          ? 'bg-teal-700 text-white border-teal-700'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {b}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            <div>
               <label className={labelCls}>Send This Material To Vendor *</label>
               <select
                 className={selectCls}
@@ -2943,7 +3082,7 @@ export function PurchaseView({
                     <div key={idx} className="px-2.5 py-2 space-y-1.5 text-xs bg-white">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-slate-900 truncate">
-                          {l.item} · {formatQty(l.qty)} {l.uom} @ {formatINR(l.rate)}
+                          {l.item}{l.brand ? ` (${l.brand})` : ''} · {formatQty(l.qty)} {l.uom} @ {formatINR(l.rate)}
                         </span>
                         <button
                           type="button"
@@ -3496,10 +3635,36 @@ export function PurchaseView({
               <label className={labelCls}>Brand</label>
               <input
                 type="text"
+                list="grn-line-brand-list"
                 className={inputCls}
                 value={lineBrand}
                 onChange={(e) => setLineBrand(e.target.value)}
+                placeholder="Pick or type brand"
+                maxLength={120}
               />
+              <datalist id="grn-line-brand-list">
+                {grnItemBrandChoices.map((b) => (
+                  <option key={b} value={b} />
+                ))}
+              </datalist>
+              {grnItemBrandChoices.length > 0 ? (
+                <div className="flex flex-wrap gap-1 mt-1">
+                  {grnItemBrandChoices.map((b) => (
+                    <button
+                      key={b}
+                      type="button"
+                      onClick={() => setLineBrand(b)}
+                      className={`px-1.5 py-0.5 text-[10px] font-medium rounded border cursor-pointer ${
+                        normKey(lineBrand) === normKey(b)
+                          ? 'bg-teal-700 text-white border-teal-700'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {b}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
             <div>
               <label className={labelCls}>Expiry Date</label>
@@ -3834,9 +3999,16 @@ export function PurchaseView({
                       <tr key={idx}>
                         <td className="px-3 py-2 font-medium text-slate-900">
                           <div>{l.item}</div>
-                          {l.brand ? (
-                            <div className="text-[11px] font-normal text-slate-500">{l.brand}</div>
-                          ) : null}
+                          <div className="mt-0.5 flex items-center gap-1">
+                            <input
+                              type="text"
+                              className="w-32 px-1.5 py-0.5 text-[11px] font-normal border border-slate-200 rounded bg-slate-50 text-slate-700 focus:bg-white focus:border-teal-500"
+                              value={l.brand}
+                              onChange={(e) => updateCartLine({ brand: e.target.value })}
+                              placeholder="Brand (optional)"
+                              maxLength={120}
+                            />
+                          </div>
                         </td>
                         <td className="px-3 py-2 text-xs num text-slate-600">
                           {editingGrn ? (
@@ -4390,14 +4562,14 @@ export function PurchaseView({
                   </select>
                 </div>
                 <div>
-                  <label className={labelCls}>Brand</label>
+                  <label className={labelCls}>Brand(s) (comma separated)</label>
                   <input
                     type="text"
                     className={inputCls}
                     value={niBrand}
                     onChange={(e) => setNiBrand(e.target.value)}
-                    placeholder="Optional"
-                    maxLength={120}
+                    placeholder="e.g. AMUL, MILKY MIST"
+                    maxLength={240}
                   />
                 </div>
                 <div>

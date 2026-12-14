@@ -14,6 +14,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  getStaffDisplayName,
   ROLE_LABELS,
   resolveStaffDepartments,
   type ConsolidatedRequisitionBreakdown,
@@ -43,11 +44,13 @@ import {
 } from '../utils/fifo';
 import {
   canChefApproveRequisition,
-  canGiveDeptHeadApproval,
+  canUserApproveDepartmentReq,
   classifyItemNature,
+  getDepartmentApproverMeta,
+  getDepartmentGroup,
   hasPendingMandatoryApprovals,
+  isKitchenPerishableIndent,
   isMainKitchenDepartment,
-  isNonKitchenDepartment,
   itemNatureLabel,
   type ItemNature,
 } from '../utils/itemClassification';
@@ -106,6 +109,10 @@ export function StockRequisitionView({
   onIssueRequisition: (req: StockRequisitionDoc) => void;
 }) {
   const wsId = data.workspace.workspaceId;
+  const staffDisplayName = useMemo(
+    () => getStaffDisplayName(staffSession) || 'STAFF',
+    [staffSession]
+  );
   const assignedDepts = useMemo(
     () => resolveStaffDepartments(staffSession),
     [staffSession]
@@ -125,7 +132,12 @@ export function StockRequisitionView({
     staffSession.role === 'ADMIN' ||
     staffSession.role === 'STORE' ||
     (staffSession.role === 'MANAGER' && !isDeptScoped);
-  const isChefHead = canChefAct;
+  const canSeeKitchenConsolidation =
+    canChefAct &&
+    (!isDeptScoped ||
+      assignedDepts.some(
+        (d) => isMainKitchenDepartment(d) || getDepartmentGroup(d) === 'KITCHEN'
+      ));
 
   const sortedDepts = useMemo(() => {
     const map = new Map<string, string>();
@@ -221,6 +233,12 @@ export function StockRequisitionView({
     : deptFilter;
 
   const isCurrentMainKitchen = isMainKitchenDepartment(effectiveDepartment);
+  const effectiveDeptGroup = getDepartmentGroup(effectiveDepartment);
+  const effectiveApproverMeta = getDepartmentApproverMeta(effectiveDepartment);
+  const isKitchenSubDept = effectiveDeptGroup === 'KITCHEN' && !isCurrentMainKitchen;
+  const canSelfApproveCurrentDept = Boolean(
+    effectiveDepartment && canUserApproveDepartmentReq(staffSession, effectiveDepartment)
+  );
 
   const filteredSelectItems = useMemo(() => {
     const natureFiltered =
@@ -287,7 +305,7 @@ export function StockRequisitionView({
     }
     const itMaster = sortedItems.find((i) => normKey(i.name) === normKey(item));
     const nature = classifyItemNature(itMaster, undefined, data.categories);
-    if (!isCurrentMainKitchen && cart.length > 0) {
+    if (isKitchenSubDept && cart.length > 0) {
       if (
         (nature === 'PERISHABLE' && (cartNatureSummary.hasDry || cartNatureSummary.hasGeneral)) ||
         (nature !== 'PERISHABLE' && cartNatureSummary.hasPerishable)
@@ -342,10 +360,14 @@ export function StockRequisitionView({
       return;
     }
     const isMainK = isMainKitchenDepartment(effectiveDepartment);
+    const deptGroup = getDepartmentGroup(effectiveDepartment);
+    const approverMeta = getDepartmentApproverMeta(effectiveDepartment);
+    const isKitchenDept = deptGroup === 'KITCHEN';
+    const isKitchenSub = isKitchenDept && !isMainK;
     const hasPerishable = cartNatureSummary.hasPerishable;
     const hasDry = cartNatureSummary.hasDry;
 
-    if (!isMainK && cartNatureSummary.isMixedPerishable) {
+    if (isKitchenSub && cartNatureSummary.isMixedPerishable) {
       notify(
         'error',
         'Please submit Perishable items and Dry Grocery / Provisions in separate requisitions.'
@@ -359,57 +381,36 @@ export function StockRequisitionView({
         : hasDry
         ? 'DRY_GROCERY'
         : 'GENERAL'
-      : hasPerishable
+      : isKitchenSub && hasPerishable
       ? 'PERISHABLE_DEPT_INDENT'
       : hasDry
       ? 'DRY_GROCERY'
       : 'GENERAL';
 
     const nowStamp = nowDateTimeStr();
-    const nonKitchenDept = isNonKitchenDepartment(effectiveDepartment);
-    const autoApprovedByChef =
-      isChefHead || (nonKitchenDept && canGiveDeptHeadApproval(staffSession.role));
+    const canSelfApprove = canUserApproveDepartmentReq(staffSession, effectiveDepartment);
 
     let initialStatus: StockRequisitionStatus = 'PENDING';
-    let workflowStage: StockRequisitionDoc['workflowStage'] = 'CHEF_REVIEW';
+    let workflowStage: StockRequisitionDoc['workflowStage'] = isKitchenDept
+      ? 'CHEF_REVIEW'
+      : 'DEPT_REVIEW';
     let requiresApproval = true;
 
     if (reqKind === 'PERISHABLE_DEPT_INDENT') {
-      // Individual kitchen perishable indents always route to Main Kitchen Chef review & consolidation
+      // Individual kitchen perishable indents route to Main Kitchen Chef review & consolidation
       initialStatus = 'PENDING';
       workflowStage = 'CHEF_REVIEW';
       requiresApproval = true;
-    } else if (reqKind === 'PERISHABLE_MAIN_KITCHEN') {
-      if (autoApprovedByChef) {
-        initialStatus = 'APPROVED';
-        workflowStage = 'STORE_QUEUE';
-        requiresApproval = false;
-      } else {
-        initialStatus = 'PENDING';
-        workflowStage = 'CHEF_REVIEW';
-        requiresApproval = true;
-      }
-    } else if (reqKind === 'DRY_GROCERY') {
-      if (autoApprovedByChef) {
-        initialStatus = 'APPROVED';
-        workflowStage = 'STORE_QUEUE';
-        requiresApproval = false;
-      } else {
-        initialStatus = 'PENDING';
-        workflowStage = 'CHEF_REVIEW';
-        requiresApproval = true;
-      }
+    } else if (canSelfApprove) {
+      // Requisition raised directly by that Department's Head / Manager (e.g. Bar Manager for Bar)
+      initialStatus = 'APPROVED';
+      workflowStage = 'STORE_QUEUE';
+      requiresApproval = false;
     } else {
-      // GENERAL (HK, Packing, Bar)
-      if (autoApprovedByChef) {
-        initialStatus = 'APPROVED';
-        workflowStage = 'STORE_QUEUE';
-        requiresApproval = false;
-      } else {
-        initialStatus = 'PENDING';
-        workflowStage = nonKitchenDept ? 'STORE_QUEUE' : 'CHEF_REVIEW';
-        requiresApproval = !nonKitchenDept;
-      }
+      // Staff login (e.g. Kishore in Bar) -> must be approved by their own Dept Manager
+      initialStatus = 'PENDING';
+      workflowStage = isKitchenDept ? 'CHEF_REVIEW' : 'DEPT_REVIEW';
+      requiresApproval = true;
     }
 
     setSaving(true);
@@ -424,7 +425,7 @@ export function StockRequisitionView({
         dt: clampStr(dt || todayStr(), 25),
         neededBy: clampStr(neededBy, 25),
         department: clampStr(effectiveDepartment, 120),
-        requestedBy: clampStr(staffSession.username || 'STAFF', 120),
+        requestedBy: clampStr(staffDisplayName, 120),
         priority,
         status: initialStatus,
         notes: clampStr(notes, 400),
@@ -435,28 +436,28 @@ export function StockRequisitionView({
         requiresChefHeadApproval: requiresApproval,
         lines: cart.slice(0, 120),
       };
-      if (autoApprovedByChef) {
+      if (canSelfApprove && reqKind !== 'PERISHABLE_DEPT_INDENT') {
         payload.autoApprovedReason = clampStr(
-          `Submitted by ${ROLE_LABELS[staffSession.role] || staffSession.role}`,
+          `Submitted by ${approverMeta.approverRoleTitle} (${staffDisplayName})`,
           160
         );
-        payload.chefApprovedBy = clampStr(staffSession.username || 'CHEF', 120);
-        payload.chefApprovedAt = nowStamp;
-        payload.sousChefApprovedBy = clampStr(staffSession.username || 'CHEF', 120);
-        payload.sousChefApprovedAt = nowStamp;
-        payload.deptHeadApprovedBy = clampStr(staffSession.username || 'HEAD', 120);
+        payload.deptHeadApprovedBy = clampStr(staffDisplayName, 120);
         payload.deptHeadApprovedAt = nowStamp;
+        if (isKitchenDept) {
+          payload.chefApprovedBy = clampStr(staffDisplayName, 120);
+          payload.chefApprovedAt = nowStamp;
+          payload.sousChefApprovedBy = clampStr(staffDisplayName, 120);
+          payload.sousChefApprovedAt = nowStamp;
+        }
       }
       await saveSubdoc(wsId, 'stockRequisitions', generateId('req'), payload);
       notify(
         'success',
         reqKind === 'PERISHABLE_DEPT_INDENT'
           ? `Perishable Indent ${reqNo} sent to Main Kitchen Chef for review & total consolidation.`
-          : autoApprovedByChef
-          ? `Requisition ${reqNo} approved & sent straight to Store Manager.`
-          : requiresApproval
-          ? `Requisition ${reqNo} sent to Sous Chef / Executive Chef for approval.`
-          : `Requisition ${reqNo} sent to Store.`
+          : canSelfApprove
+          ? `Requisition ${reqNo} approved by ${approverMeta.approverRoleTitle} & sent straight to Store.`
+          : `Requisition ${reqNo} sent to ${approverMeta.approverRoleTitle} for approval.`
       );
       setCart([]);
       setNotes('');
@@ -468,47 +469,47 @@ export function StockRequisitionView({
     }
   };
 
-  // Single-click Chef Approval (Sous Chef / Executive Chef / Admin) for Dry Grocery / Non-Perishable / Main Kitchen requests
+  // Single-click Department Head / Manager Approval (Bar -> Bar Manager, Service -> Service Manager, Kitchen -> Chef)
   const handleChefApproveSingle = async (req: StockRequisitionDoc) => {
-    const canApproveNonKitchen =
-      isNonKitchenDepartment(req.department) && canGiveDeptHeadApproval(staffSession.role);
-    if (!canChefAct && !canApproveNonKitchen) {
-      notify('error', 'Only Sous Chef or Kitchen Executive Chef can approve kitchen requisitions.');
+    const reqApproverMeta = getDepartmentApproverMeta(req.department);
+    if (!canUserApproveDepartmentReq(staffSession, req.department)) {
+      notify(
+        'error',
+        `Only ${reqApproverMeta.approverRoleTitle} (${req.department}) or Admin can approve ${req.department} requisitions.`
+      );
       return;
     }
     setUpdatingId(req.id);
     try {
       const nowStamp = nowDateTimeStr();
-      const approver = clampStr(staffSession.username || 'CHEF', 120);
-      await saveSubdoc(
-        wsId,
-        'stockRequisitions',
-        req.id,
-        {
-          status: 'APPROVED',
-          workflowStage: 'STORE_QUEUE',
-          chefApprovedBy: approver,
-          chefApprovedAt: nowStamp,
-          sousChefApprovedBy: approver,
-          sousChefApprovedAt: nowStamp,
-          deptHeadApprovedBy: approver,
-          deptHeadApprovedAt: nowStamp,
-        },
-        true
-      );
-      notify('success', `${req.reqNo} approved by ${approver} & sent to Store.`);
+      const approver = clampStr(staffDisplayName, 120);
+      const isKitchenDept = getDepartmentGroup(req.department) === 'KITCHEN';
+      const updateFields: Record<string, unknown> = {
+        status: 'APPROVED',
+        workflowStage: 'STORE_QUEUE',
+        deptHeadApprovedBy: approver,
+        deptHeadApprovedAt: nowStamp,
+      };
+      if (isKitchenDept) {
+        updateFields.chefApprovedBy = approver;
+        updateFields.chefApprovedAt = nowStamp;
+        updateFields.sousChefApprovedBy = approver;
+        updateFields.sousChefApprovedAt = nowStamp;
+      }
+      await saveSubdoc(wsId, 'stockRequisitions', req.id, updateFields, true);
+      notify('success', `${req.reqNo} approved by ${approver} (${reqApproverMeta.approverRoleTitle}) & sent to Store.`);
       await onReload();
     } finally {
       setUpdatingId(null);
     }
   };
 
-  // Pending Perishable Indents waiting in Main Kitchen Chef Review Queue
+  // Pending Perishable Indents waiting in Main Kitchen Chef Review Queue (strictly Kitchen depts)
   const pendingPerishableIndents = useMemo(() => {
     return data.stockRequisitions
       .filter(
         (r) =>
-          r.requisitionKind === 'PERISHABLE_DEPT_INDENT' &&
+          isKitchenPerishableIndent(r) &&
           r.status === 'PENDING' &&
           !r.consolidatedIntoReqNo
       )
@@ -600,7 +601,7 @@ export function StockRequisitionView({
     setConsolidating(true);
     try {
       const nowStamp = nowDateTimeStr();
-      const approver = clampStr(staffSession.username || 'CHEF', 120);
+      const approver = clampStr(staffDisplayName, 120);
       const consolidatedReqNo = nextSequenceNo(
         'REQ',
         data.stockRequisitions.map((r) => r.reqNo)
@@ -717,7 +718,7 @@ export function StockRequisitionView({
     return data.stockRequisitions
       .filter(
         (r) =>
-          r.requisitionKind === 'PERISHABLE_DEPT_INDENT' &&
+          isKitchenPerishableIndent(r) &&
           r.workflowStage === 'MAIN_KITCHEN_DIST' &&
           r.status !== 'REJECTED'
       )
@@ -747,7 +748,7 @@ export function StockRequisitionView({
         {
           status: 'ISSUED',
           workflowStage: 'COMPLETED',
-          kitchenHandedOverBy: clampStr(staffSession.username || 'CHEF', 120),
+          kitchenHandedOverBy: clampStr(staffDisplayName, 120),
           kitchenHandedOverAt: nowDateTimeStr(),
           lines: doneLines,
         },
@@ -761,14 +762,18 @@ export function StockRequisitionView({
   };
 
   const handleApprove = async (req: StockRequisitionDoc) => {
-    if (!canChefAct && !isNonKitchenDepartment(req.department)) {
-      notify('error', 'Only Sous Chef or Kitchen Executive Chef can approve kitchen requisitions.');
-      return;
-    }
+    const reqMeta = getDepartmentApproverMeta(req.department);
     if (hasPendingMandatoryApprovals(req)) {
       notify(
         'error',
-        `${req.reqNo} requires Sous Chef / Executive Chef approval first.`
+        `${req.reqNo} requires ${reqMeta.approverRoleTitle} approval first.`
+      );
+      return;
+    }
+    if (!canFulfillStore && !canUserApproveDepartmentReq(staffSession, req.department)) {
+      notify(
+        'error',
+        `Only ${reqMeta.approverRoleTitle} or Store Manager can approve this requisition.`
       );
       return;
     }
@@ -815,10 +820,34 @@ export function StockRequisitionView({
   const scopedRequisitions = useMemo(() => {
     return data.stockRequisitions.filter((r) => {
       if (
-        isDeptScoped &&
-        !canChefAct &&
-        !assignedDeptKeys.has(normKey(r.department))
+        staffSession.role === 'ADMIN' ||
+        staffSession.role === 'STORE' ||
+        (staffSession.role === 'MANAGER' && !isDeptScoped)
       ) {
+        // Full visibility across departments
+      } else if (canChefAct) {
+        const allowAllKitchen =
+          assignedDepts.length === 0 ||
+          assignedDepts.some((d) => isMainKitchenDepartment(d));
+        const inAssigned = assignedDeptKeys.has(normKey(r.department));
+        const isKitchenReq = getDepartmentGroup(r.department) === 'KITCHEN';
+        if (!inAssigned && !(allowAllKitchen && isKitchenReq)) {
+          return false;
+        }
+      } else if (staffSession.role === 'BAR_MANAGER') {
+        const match =
+          assignedDepts.length > 0
+            ? assignedDeptKeys.has(normKey(r.department))
+            : getDepartmentGroup(r.department) === 'BAR';
+        if (!match) return false;
+      } else if (staffSession.role === 'SERVICE_MANAGER') {
+        const g = getDepartmentGroup(r.department);
+        const match =
+          assignedDepts.length > 0
+            ? assignedDeptKeys.has(normKey(r.department))
+            : g === 'SERVICE' || g === 'HOUSEKEEPING';
+        if (!match) return false;
+      } else if (isDeptScoped && !assignedDeptKeys.has(normKey(r.department))) {
         return false;
       }
       if (effectiveDeptFilter !== 'ALL' && normKey(r.department) !== normKey(effectiveDeptFilter)) {
@@ -826,7 +855,15 @@ export function StockRequisitionView({
       }
       return true;
     });
-  }, [data.stockRequisitions, effectiveDeptFilter, isDeptScoped, assignedDeptKeys, canChefAct]);
+  }, [
+    data.stockRequisitions,
+    staffSession.role,
+    effectiveDeptFilter,
+    isDeptScoped,
+    assignedDepts,
+    assignedDeptKeys,
+    canChefAct,
+  ]);
 
   const statusCounts = useMemo(() => {
     const counts: Record<'ALL' | StockRequisitionStatus, number> = {
@@ -962,11 +999,18 @@ export function StockRequisitionView({
                   Approval: {printReq.autoApprovedReason}
                 </p>
               ) : printReq.requiresChefHeadApproval ? (
-                <p className="text-xs text-slate-700 mt-1">
-                  Sous Chef Approval:{' '}
-                  <strong>{printReq.sousChefApprovedBy || 'Pending'}</strong> · Dept Head Approval:{' '}
-                  <strong>{printReq.deptHeadApprovedBy || 'Pending'}</strong>
-                </p>
+                getDepartmentGroup(printReq.department) === 'KITCHEN' ? (
+                  <p className="text-xs text-slate-700 mt-1">
+                    Sous Chef Approval:{' '}
+                    <strong>{printReq.sousChefApprovedBy || 'Pending'}</strong> · Dept Head Approval:{' '}
+                    <strong>{printReq.deptHeadApprovedBy || 'Pending'}</strong>
+                  </p>
+                ) : (
+                  <p className="text-xs text-slate-700 mt-1">
+                    {getDepartmentApproverMeta(printReq.department).approverRoleTitle} Approval:{' '}
+                    <strong>{printReq.deptHeadApprovedBy || 'Pending'}</strong>
+                  </p>
+                )
               ) : null}
               {printReq.notes ? (
                 <p className="text-xs text-slate-600 mt-1">Notes: {printReq.notes}</p>
@@ -1038,7 +1082,7 @@ export function StockRequisitionView({
               New Stock Requisition
             </h2>
             <div className="text-xs text-slate-500">
-              Requested By: <strong className="text-slate-700">{staffSession.username}</strong>
+              Requested By: <strong className="text-slate-700">{staffDisplayName}</strong>
               {assignedDepts.length > 0 ? ` · ${assignedDepts.join(', ')}` : ''}
             </div>
           </div>
@@ -1110,17 +1154,31 @@ export function StockRequisitionView({
                   Consolidated Perishables &amp; Urgent Top-up requests from{' '}
                   <strong>MAIN KITCHEN</strong> go directly to <strong>Store Manager</strong>.
                 </span>
-              ) : effectiveDepartment ? (
+              ) : effectiveDepartment && isKitchenSubDept ? (
                 <span>
                   <strong className="text-teal-800">Kitchen Department Mode ({effectiveDepartment}):</strong>{' '}
-                  <strong>Perishable items</strong> (Veg, Seafood, Mutton, Poultry, Lemon/Ginger/Garlic, Frozen/Cheese) route to{' '}
+                  <strong>Perishable items</strong> route to{' '}
                   <strong>Main Kitchen Chef</strong> for consolidation; <strong>Provisions / Dry Grocery</strong> require{' '}
                   <strong>Sous Chef / Executive Chef approval</strong> before reaching Store.
                 </span>
+              ) : effectiveDepartment ? (
+                <span>
+                  <strong className="text-teal-800">{effectiveDepartment} Department Mode:</strong>{' '}
+                  {canSelfApproveCurrentDept ? (
+                    <>
+                      Submitted by <strong>{effectiveApproverMeta.approverRoleTitle}</strong> — auto-approved and goes straight to <strong>Store Manager</strong>.
+                    </>
+                  ) : (
+                    <>
+                      Requisitions from <strong>{effectiveDepartment}</strong> strictly require{' '}
+                      <strong>{effectiveApproverMeta.approverRoleTitle} approval</strong> before reaching Store.
+                    </>
+                  )}
+                </span>
               ) : (
                 <span>
-                  <strong>Workflow:</strong> Individual kitchens send Perishables to{' '}
-                  <strong>Main Kitchen Chef</strong> -&gt; consolidated <strong>Total Qty</strong> goes to Store; Store issues bulk stock to Main Kitchen for dept distribution.
+                  <strong>Workflow:</strong> Each department&apos;s requisition is approved by its own{' '}
+                  <strong>Department Manager / Head</strong> (Bar -&gt; Bar Manager, Service -&gt; Service Manager, Kitchen -&gt; Chef).
                 </span>
               )}
             </div>
@@ -1252,7 +1310,7 @@ export function StockRequisitionView({
                     ) : null}
                   </>
                 ) : null}
-                {selectedNature === 'PERISHABLE' && effectiveDepartment && !isCurrentMainKitchen ? (
+                {selectedNature === 'PERISHABLE' && isKitchenSubDept ? (
                   <span className="font-semibold text-emerald-800">
                     Routes to Main Kitchen Chef for qty check &amp; Store consolidation.
                   </span>
@@ -1316,27 +1374,27 @@ export function StockRequisitionView({
                   <span className="num">
                     {cart.length} item(s) ready for {effectiveDepartment || 'Department'}
                   </span>
-                  {!isCurrentMainKitchen && cartNatureSummary.isMixedPerishable ? (
+                  {isKitchenSubDept && cartNatureSummary.isMixedPerishable ? (
                     <span className="ml-2 text-red-700 font-semibold">
                       · Separate Perishables from Dry Grocery / Provisions before submitting!
                     </span>
-                  ) : !isCurrentMainKitchen && cartNatureSummary.hasPerishable ? (
+                  ) : isKitchenSubDept && cartNatureSummary.hasPerishable ? (
                     <span className="ml-2 text-emerald-800 font-semibold">
                       · Sends to Main Kitchen (Sous Chef / Exec Chef) for consolidation
                     </span>
-                  ) : isChefHead ? (
+                  ) : canSelfApproveCurrentDept ? (
                     <span className="ml-2 text-emerald-700 font-semibold">
-                      · Chef Approved on submit — goes straight to Store
+                      · {effectiveApproverMeta.approvedLabel} on submit — goes straight to Store
                     </span>
                   ) : (
                     <span className="ml-2 text-amber-800 font-semibold">
-                      · Requires Sous Chef / Executive Chef approval
+                      · Requires {effectiveApproverMeta.approverRoleTitle} approval
                     </span>
                   )}
                 </div>
                 <button
                   type="button"
-                  disabled={saving || (!isCurrentMainKitchen && cartNatureSummary.isMixedPerishable)}
+                  disabled={saving || (isKitchenSubDept && cartNatureSummary.isMixedPerishable)}
                   onClick={() => void handleSubmitRequisition()}
                   className={btnPrimaryCls}
                 >
@@ -1349,7 +1407,7 @@ export function StockRequisitionView({
         </div>
 
         {/* Main Kitchen Chef Review & Consolidation Panel */}
-        {canChefAct ? (
+        {canSeeKitchenConsolidation ? (
           <div className="bg-white border border-emerald-200 rounded-lg p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-100 pb-3">
               <div>
@@ -1658,33 +1716,38 @@ export function StockRequisitionView({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredRequisitions.map((r) => {
-                    const isDeptPerishableIndent = r.requisitionKind === 'PERISHABLE_DEPT_INDENT';
+                    const isKitchenIndent = isKitchenPerishableIndent(r);
                     const isConsolidatedChild = Boolean(r.consolidatedIntoReqNo);
-                    const pendingChef =
-                      !isDeptPerishableIndent &&
+                    const reqGroup = getDepartmentGroup(r.department);
+                    const reqApproverMeta = getDepartmentApproverMeta(r.department);
+                    const pendingApproval =
+                      !isKitchenIndent &&
                       r.status === 'PENDING' &&
                       hasPendingMandatoryApprovals(r);
                     const canApproveThis =
-                      pendingChef &&
-                      (canChefAct ||
-                        (isNonKitchenDepartment(r.department) &&
-                          canGiveDeptHeadApproval(staffSession.role)));
+                      pendingApproval &&
+                      canUserApproveDepartmentReq(staffSession, r.department);
                     const canIssue =
                       canFulfillStore &&
-                      !isDeptPerishableIndent &&
+                      !isKitchenIndent &&
                       !isConsolidatedChild &&
                       !hasPendingMandatoryApprovals(r) &&
                       (r.status === 'APPROVED' || r.status === 'PARTIAL');
                     const canStoreApproveGeneral =
                       canFulfillStore &&
-                      !isDeptPerishableIndent &&
-                      isNonKitchenDepartment(r.department) &&
+                      !isKitchenIndent &&
+                      !hasPendingMandatoryApprovals(r) &&
                       r.status === 'PENDING';
                     const canReject =
-                      (canFulfillStore || canChefAct || canGiveDeptHeadApproval(staffSession.role)) &&
+                      (canFulfillStore ||
+                        canUserApproveDepartmentReq(staffSession, r.department)) &&
                       r.status === 'PENDING';
                     const canDelete =
                       r.status === 'PENDING' || staffSession.role === 'ADMIN';
+                    const approverPerson =
+                      reqGroup === 'KITCHEN'
+                        ? r.chefApprovedBy || r.deptHeadApprovedBy
+                        : r.deptHeadApprovedBy || r.chefApprovedBy;
                     return (
                       <tr key={r.id} className="hover:bg-slate-50/70 align-top">
                         <td className="px-3.5 py-2.5 whitespace-nowrap">
@@ -1710,7 +1773,7 @@ export function StockRequisitionView({
                                 ? `Consolidated Main Kitchen (${r.sourceReqNos.length} Depts)`
                                 : 'Main Kitchen Perishables'}
                             </span>
-                          ) : r.requisitionKind === 'PERISHABLE_DEPT_INDENT' ? (
+                          ) : isKitchenIndent ? (
                             <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded">
                               Dept Perishable Indent
                             </span>
@@ -1775,11 +1838,14 @@ export function StockRequisitionView({
                           >
                             {r.status}
                           </span>
-                          {r.workflowStage === 'CHEF_REVIEW' ? (
+                          {r.status === 'PENDING' &&
+                          (r.workflowStage === 'CHEF_REVIEW' ||
+                            r.workflowStage === 'DEPT_REVIEW' ||
+                            hasPendingMandatoryApprovals(r)) ? (
                             <div className="text-[10px] font-semibold text-amber-700 mt-1">
-                              {isDeptPerishableIndent
+                              {isKitchenIndent
                                 ? 'Awaiting Main Kitchen Consolidation'
-                                : 'Awaiting Chef Approval'}
+                                : reqApproverMeta.awaitingLabel}
                             </div>
                           ) : r.workflowStage === 'MAIN_KITCHEN_DIST' ? (
                             <div className="text-[10px] font-semibold text-sky-700 mt-1">
@@ -1790,9 +1856,9 @@ export function StockRequisitionView({
                               Handed Over ({r.kitchenHandedOverBy})
                             </div>
                           ) : null}
-                          {r.chefApprovedBy && !isDeptPerishableIndent ? (
+                          {approverPerson && !isKitchenIndent ? (
                             <div className="text-[10px] font-semibold text-emerald-700 mt-0.5">
-                              Chef Approved: {r.chefApprovedBy}
+                              {reqApproverMeta.approvedLabel}: {approverPerson}
                             </div>
                           ) : null}
                         </td>
@@ -1811,7 +1877,7 @@ export function StockRequisitionView({
                               onClick={() => void handleChefApproveSingle(r)}
                               className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-300 rounded hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
                             >
-                              <Check className="w-3 h-3" /> Chef Approve
+                              <Check className="w-3 h-3" /> {reqApproverMeta.approveBtnLabel}
                             </button>
                           ) : null}
                           {canStoreApproveGeneral && !canApproveThis ? (
@@ -1845,13 +1911,13 @@ export function StockRequisitionView({
                             >
                               Issue Stock <ArrowRight className="w-3.5 h-3.5" />
                             </button>
-                          ) : canFulfillStore && isDeptPerishableIndent && !r.consolidatedIntoReqNo ? (
+                          ) : canFulfillStore && isKitchenIndent && !r.consolidatedIntoReqNo ? (
                             <span className="inline-block text-[10px] font-semibold text-amber-700">
                               Awaiting Main Kitchen
                             </span>
                           ) : canFulfillStore && hasPendingMandatoryApprovals(r) && r.status === 'PENDING' ? (
                             <span className="inline-block text-[10px] font-semibold text-amber-700">
-                              Awaiting Chef Approval
+                              {reqApproverMeta.awaitingLabel}
                             </span>
                           ) : null}
                           {canDelete ? (
@@ -1864,9 +1930,11 @@ export function StockRequisitionView({
                                   message: `Delete requisition ${r.reqNo} from ${r.department}?`,
                                   onConfirm: async () => {
                                     setConfirmState((s) => ({ ...s, open: false }));
+                                    const isOwner =
+                                      normKey(r.requestedBy) === normKey(staffSession.username) ||
+                                      normKey(r.requestedBy) === normKey(staffDisplayName);
                                     const needApproval =
-                                      staffSession.role !== 'ADMIN' &&
-                                      normKey(r.requestedBy) !== normKey(staffSession.username);
+                                      staffSession.role !== 'ADMIN' && !isOwner;
                                     if (needApproval) {
                                       const ok = await requireAdminApproval(
                                         'Delete Stock Requisition',

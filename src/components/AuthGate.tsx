@@ -380,7 +380,7 @@ export function AuthGate({
                           className={inputCls}
                           value={directUser}
                           onChange={(e) => setDirectUser(e.target.value)}
-                          placeholder="e.g. ACCOUNTS MANAGER, STORE, ADMIN"
+                          placeholder="e.g. KISHORE, BAR_MANAGER, STORE"
                         />
                       </div>
                       <div>
@@ -512,6 +512,7 @@ export function AuthGate({
           if (normKey(uName) === 'ADMIN' && password === 'admin123') {
             await onOperatorLogin({
               username: 'ADMIN',
+              displayName: 'ADMIN',
               role: 'ADMIN',
               department: '',
               assignedDepartments: [],
@@ -524,7 +525,11 @@ export function AuthGate({
           return;
         }
 
-        const matched = staffUsers.find((u) => normKey(u.username) === normKey(uName));
+        const matched =
+          staffUsers.find((u) => normKey(u.username) === normKey(uName)) ||
+          staffUsers.find(
+            (u) => u.displayName && normKey(u.displayName) === normKey(uName)
+          );
         if (!matched) {
           setLoginErr(`Username "${uName}" not found in ${selectedWorkspace.restaurantName}.`);
           return;
@@ -547,6 +552,7 @@ export function AuthGate({
         await onOperatorLogin(
           {
             username: matched.username,
+            displayName: (matched.displayName || '').trim() || matched.username,
             role: matched.role,
             department: matched.department || deptList[0] || '',
             assignedDepartments: deptList,
@@ -636,7 +642,7 @@ export function AuthGate({
                 className={inputCls}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="e.g. ADMIN, STORE, MANAGER"
+                placeholder="e.g. KISHORE, STORE, MANAGER, ADMIN"
               />
             </div>
 
