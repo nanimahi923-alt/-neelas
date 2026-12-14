@@ -88,6 +88,19 @@ interface DraftPurchaseLine {
   directSplits: { department: string; qty: number }[];
 }
 
+function extractReadableError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Operation failed.');
+  try {
+    const parsed = JSON.parse(raw) as { error?: string; path?: string };
+    if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+      return parsed.path ? `${parsed.error} (${parsed.path})` : parsed.error;
+    }
+  } catch {
+    // not JSON
+  }
+  return raw;
+}
+
 export function PurchaseView({
   activeTab,
   data,
@@ -470,6 +483,8 @@ export function PurchaseView({
           uniqueItems.length ? ` & mapped ${uniqueItems.length} item(s)` : ''
         } — ready in your current GRN!`
       );
+    } catch (err) {
+      notify('error', `Failed to save vendor: ${extractReadableError(err)}`);
     } finally {
       setSavingQuickVendor(false);
     }
@@ -810,6 +825,8 @@ export function PurchaseView({
           contractCount ? `, ${contractCount} contract rate(s) updated` : ''
         }) — GRN draft kept intact!`
       );
+    } catch (err) {
+      notify('error', `Failed to save mapping: ${extractReadableError(err)}`);
     } finally {
       setSavingQuickMap(false);
     }
@@ -1091,6 +1108,8 @@ export function PurchaseView({
           assignParts.length ? ` (${assignParts.join(' · ')})` : ''
         } — ready in your current GRN!`
       );
+    } catch (err) {
+      notify('error', `Failed to save item: ${extractReadableError(err)}`);
     } finally {
       setSavingQuickItem(false);
     }
@@ -1723,6 +1742,8 @@ export function PurchaseView({
         }
         setPoDispatchResult({ pos: createdPos, channel: poDispatchChannel });
       }
+    } catch (err) {
+      notify('error', `Failed to save Purchase Order: ${extractReadableError(err)}`);
     } finally {
       setSavingPo(false);
     }
@@ -2400,11 +2421,12 @@ export function PurchaseView({
     try {
       const grnNo =
         editingGrn?.grnNo || nextSequenceNo('GRN', data.purchases.map((p) => p.grnNo));
-      const ops: { sub: 'purchases' | 'purchaseCharges' | 'issues' | 'items'; docId: string; data: Record<string, unknown> }[] = [];
+      const ops: { sub: 'purchases' | 'purchaseCharges' | 'issues'; docId: string; data: Record<string, unknown> }[] = [];
       let pLeg = nextLegacyId(data.purchases);
       let iLeg = nextLegacyId(data.issues);
 
-      // Auto-remember any newly entered brand(s) onto each master item without creating duplicate items
+      // Collect brand updates to sync non-blockingly AFTER saving the GRN
+      const brandSyncUpdates: { docId: string; brand: string; brands: string[] }[] = [];
       const newBrandsByItemKey = new Map<string, string[]>();
       for (const ln of cart) {
         const cleanBrand = clampStr(ln.brand || '', 120).trim();
@@ -2442,34 +2464,23 @@ export function PurchaseView({
           ((itMaster.brands || []).length !== mergedList.length || !itMaster.brand);
         if (addedBrand || needsArraySync) {
           const primaryBrand = clampStr(itMaster.brand || mergedList[0] || '', 120);
-          ops.push({
-            sub: 'items',
+          brandSyncUpdates.push({
             docId: itMaster.id,
-            data: {
-              legacyId: itMaster.legacyId || nextLegacyId(data.items),
-              name: itMaster.name,
-              department: clampStr(itMaster.department || '', 120),
-              brand: primaryBrand,
-              brands: mergedList,
-              hsnCode: clampStr(itMaster.hsnCode || '', 30),
-              category: itMaster.category || 'GENERAL',
-              subCategory: clampStr(itMaster.subCategory || '', 120),
-              packSize: itMaster.packSize || 'LOOSE',
-              packQty: Number(itMaster.packQty || 1) > 0 ? Number(itMaster.packQty) : 1,
-              packCapacityUom: itMaster.packCapacityUom || itMaster.uom || 'NOS',
-              uom: itMaster.uom || 'NOS',
-              unit: itMaster.unit || itMaster.uom || 'NOS',
-              gst: Number(itMaster.gst || 0),
-              minStock: Math.max(0, Number(itMaster.minStock || 0)),
-              minStockUnit: itMaster.minStockUnit || itMaster.uom || 'NOS',
-              itemNature: itMaster.itemNature || '',
-            },
+            brand: primaryBrand,
+            brands: mergedList,
           });
         }
       }
 
       for (const ln of cart) {
         const pDocId = generateId('pur');
+        const safePackQty = Number.isFinite(Number(ln.packQty)) && Number(ln.packQty) > 0 ? Number(ln.packQty) : 1;
+        const safeQty = Number.isFinite(Number(ln.qty)) && Number(ln.qty) > 0 ? Number(ln.qty) : 0;
+        const safeRate = Number.isFinite(Number(ln.rate)) && Number(ln.rate) >= 0 ? Number(ln.rate) : 0;
+        const safeGst = Number.isFinite(Number(ln.gst)) ? Math.min(100, Math.max(0, Number(ln.gst))) : 0;
+        const safePackSize = clampStr(ln.packSize || 'LOOSE', 40) || 'LOOSE';
+        const safeUom = clampStr(ln.uom || 'NOS', 40) || 'NOS';
+        const safeCapUom = clampStr(ln.packCapacityUom || safeUom, 40) || safeUom;
         ops.push({
           sub: 'purchases',
           docId: pDocId,
@@ -2478,60 +2489,66 @@ export function PurchaseView({
             dt,
             supplier: clampStr(supplier, 160),
             invoice: clampStr(invoice, 100),
-            grnNo,
-            item: ln.item,
+            grnNo: clampStr(grnNo, 60),
+            item: clampStr(ln.item, 180),
             brand: clampStr(ln.brand, 120),
             hsnCode: clampStr(ln.hsnCode, 30),
             category: clampStr(ln.category, 120),
-            packSize: ln.packSize,
-            packQty: ln.packQty,
-            packCapacityUom: ln.packCapacityUom,
-            uom: ln.uom,
-            qty: ln.qty,
-            rate: ln.rate,
-            gst: ln.gst,
+            packSize: safePackSize,
+            packQty: safePackQty,
+            packCapacityUom: safeCapUom,
+            uom: safeUom,
+            qty: safeQty,
+            rate: safeRate,
+            gst: safeGst,
             expiryDate: clampStr(ln.expiryDate, 25),
             purchaseType,
-            purchaseDepartment: ln.directSplits[0]?.department || '',
-            directIssue: ln.directIssue,
+            purchaseDepartment: clampStr(ln.directSplits[0]?.department || '', 120),
+            directIssue: ln.directIssue === 'YES' ? 'YES' : 'NO',
           },
         });
 
         for (const sp of ln.directSplits) {
-          if (sp.qty <= 0 || !sp.department) continue;
+          const spQty = Number(sp.qty || 0);
+          const spDept = clampStr(sp.department, 120);
+          if (spQty <= 0 || !spDept) continue;
           const itMaster = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
           const effectiveMaster = itMaster
             ? {
                 ...itMaster,
-                packSize: ln.packSize,
-                packQty: ln.packQty,
-                packCapacityUom: ln.packCapacityUom,
+                packSize: safePackSize,
+                packQty: safePackQty,
+                packCapacityUom: safeCapUom,
               }
             : undefined;
-          const baseQty = issueBaseQty(effectiveMaster, sp.qty, ln.uom);
-          const baseInLot = packToBaseQty(ln.qty, ln.packQty, ln.packCapacityUom, itMaster?.uom || ln.uom);
-          const lotCost = ln.qty * ln.rate;
-          const unitRate = baseInLot > 0 ? lotCost / baseInLot : ln.rate;
-          const issCost = baseQty * unitRate;
+          const rawBaseQty = issueBaseQty(effectiveMaster, spQty, safeUom);
+          const baseQty = Number.isFinite(rawBaseQty) && rawBaseQty >= 0 ? rawBaseQty : spQty;
+          const baseInLot = packToBaseQty(safeQty, safePackQty, safeCapUom, itMaster?.uom || safeUom);
+          const lotCost = safeQty * safeRate;
+          const rawUnitRate = baseInLot > 0 ? lotCost / baseInLot : safeRate;
+          const unitRate = Number.isFinite(rawUnitRate) && rawUnitRate >= 0 ? rawUnitRate : 0;
+          const rawIssCost = baseQty * unitRate;
+          const issCost = Number.isFinite(rawIssCost) && rawIssCost >= 0 ? rawIssCost : 0;
+          const baseUnit = clampStr(itMaster?.uom || safeUom, 40) || safeUom;
           ops.push({
             sub: 'issues',
             docId: generateId('iss'),
             data: {
               legacyId: iLeg++,
               dt,
-              issueNo: grnNo,
-              department: sp.department,
-              item: ln.item,
+              issueNo: clampStr(grnNo, 60),
+              department: spDept,
+              item: clampStr(ln.item, 180),
               brand: clampStr(ln.brand, 120),
-              qty: sp.qty,
-              unit: itMaster?.uom || ln.uom,
-              packSize: ln.packSize,
-              packQty: ln.packQty,
-              uom: itMaster?.uom || ln.uom,
-              issueUom: ln.uom,
+              qty: spQty,
+              unit: baseUnit,
+              packSize: safePackSize,
+              packQty: safePackQty,
+              uom: baseUnit,
+              issueUom: safeUom,
               issueQtyBase: baseQty,
-              note: `Direct Issue (${grnNo})`,
-              priceBreakup: `${formatQty(baseQty)} @ ₹${unitRate.toFixed(2)}`,
+              note: clampStr(`Direct Issue (${grnNo})`, 300),
+              priceBreakup: clampStr(`${formatQty(baseQty)} @ ₹${unitRate.toFixed(2)}`, 500),
               issueCost: issCost,
               avgRate: unitRate,
             },
@@ -2539,6 +2556,7 @@ export function PurchaseView({
         }
       }
 
+      const safeGrand = Number.isFinite(totals.grand) && totals.grand >= 0 ? totals.grand : 0;
       ops.push({
         sub: 'purchaseCharges',
         docId: generateId('pchg'),
@@ -2548,14 +2566,14 @@ export function PurchaseView({
           supplier: clampStr(supplier, 160),
           invoice: clampStr(invoice, 100),
           discountType,
-          discountValue: Number(discountVal || 0),
-          discountAmount: totals.discountAmount,
-          discountGst: Number(discountGst || 0),
-          transport: totals.transp,
-          transportGst: Number(transportGst || 0),
-          roundOff: totals.rOff,
-          total: totals.grand,
-          payMode: purchaseType === 'CASH' ? payMode : '',
+          discountValue: Number.isFinite(Number(discountVal || 0)) ? Number(discountVal || 0) : 0,
+          discountAmount: Number.isFinite(totals.discountAmount) ? totals.discountAmount : 0,
+          discountGst: Number.isFinite(Number(discountGst || 0)) ? Number(discountGst || 0) : 0,
+          transport: Number.isFinite(totals.transp) ? totals.transp : 0,
+          transportGst: Number.isFinite(Number(transportGst || 0)) ? Number(transportGst || 0) : 0,
+          roundOff: Number.isFinite(totals.rOff) ? totals.rOff : 0,
+          total: safeGrand,
+          payMode: purchaseType === 'CASH' ? clampStr(payMode, 40) : '',
           payDate: purchaseType === 'CASH' ? clampStr(payDate || dt || todayStr(), 25) : '',
           payTime: purchaseType === 'CASH' ? clampStr(payTime || nowTimeHm(), 20) : '',
           payRef: purchaseType === 'CASH' ? clampStr(payRef, 120) : '',
@@ -2564,6 +2582,23 @@ export function PurchaseView({
       });
 
       await batchWriteSubdocs(wsId, ops);
+
+      // Sync newly entered brand names onto master items without blocking or breaking GRN saves
+      if (brandSyncUpdates.length > 0) {
+        await Promise.all(
+          brandSyncUpdates.map((bu) =>
+            saveSubdoc(
+              wsId,
+              'items',
+              bu.docId,
+              { brand: bu.brand, brands: bu.brands },
+              true
+            ).catch(() => {
+              // non-critical brand auto-memory failure should not block GRN save
+            })
+          )
+        );
+      }
 
       // Update linked Stock Requisitions when items were directly issued in this GRN
       if (!editingGrn && grnLinkedReqs.length > 0) {
@@ -2683,6 +2718,8 @@ export function PurchaseView({
 
       resetGrnForm();
       await onReload();
+    } catch (err) {
+      notify('error', `Failed to save Purchase Invoice (GRN): ${extractReadableError(err)}`);
     } finally {
       setSavingGrn(false);
     }
