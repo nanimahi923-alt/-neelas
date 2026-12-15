@@ -1014,7 +1014,7 @@ export function suggestItemAudit(
       suggestedCategory: stdSub.primaryName,
       suggestedSubCategory: stdSub.name,
       suggestedNature: stdSub.nature,
-      reason: `${stdSub.name} belongs under ${stdSub.primaryName} (${itemNatureLabel(stdSub.nature)})`,
+      reason: `${stdSub.name} belongs under ${stdSub.primaryName} (${itemNatureLabel(stdSub.nature, { category: stdSub.primaryName, subCategory: stdSub.name, categoriesMaster })})`,
     };
   }
 
@@ -1049,10 +1049,25 @@ export function detectMisclassifiedItems(
   return out.sort((a, b) => a.item.name.localeCompare(b.item.name));
 }
 
-export function itemNatureLabel(nature: ItemNature): string {
+export function itemNatureLabel(
+  nature: ItemNature,
+  context?: {
+    category?: string | null;
+    subCategory?: string | null;
+    categoriesMaster?: CategoryDoc[];
+  }
+): string {
   if (nature === 'PERISHABLE') return 'Perishable';
-  if (nature === 'GENERAL') return 'Provision / Expenses';
-  return 'Provision (Non-Perishable)';
+  if (nature === 'GENERAL') {
+    if (context && (context.category || context.subCategory)) {
+      if (isExpenseCategoryName(context.category, context.categoriesMaster, context.subCategory)) {
+        return 'Expenses';
+      }
+      return 'Provision (General Store)';
+    }
+    return 'General Store & Expenses';
+  }
+  return 'Provision (Food & Bev)';
 }
 
 export function isMainKitchenDepartment(deptName?: string | null): boolean {

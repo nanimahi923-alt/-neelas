@@ -2243,11 +2243,14 @@ export function MastersView({
                 onChange={(e) => setCatNature(e.target.value as '' | ItemNature)}
               >
                 <option value="">
-                  Auto ({itemNatureLabel(classifyItemNature({ category: catParent || catName, subCategory: catParent ? catName : '' }, catParent, data.categories))})
+                  Auto ({itemNatureLabel(
+                    classifyItemNature({ category: catParent || catName, subCategory: catParent ? catName : '' }, catParent, data.categories),
+                    { category: catParent || catName, subCategory: catParent ? catName : '', categoriesMaster: data.categories }
+                  )})
                 </option>
-                <option value="PERISHABLE">Perishable (Meat, Sea Food, Cheese &amp; Frozen, Vegetables, Fruits)</option>
-                <option value="DRY_GROCERY">Provision - Food &amp; Bev (Grocery, Beverages)</option>
-                <option value="GENERAL">Provision / Expenses (HK, Stationery, Packaging, Gas, Ice, Charcoal, DJ, Transport)</option>
+                <option value="PERISHABLE">Perishable (Poultry, Meat, Sea Food, Cheese &amp; Frozen, Veg, Fruits)</option>
+                <option value="DRY_GROCERY">Provision — Food &amp; Bev (Grocery, Beverages)</option>
+                <option value="GENERAL">Provision General Store (HK, Stationery, Packaging) / Expenses (Gas, Ice, Charcoal, Charges)</option>
               </select>
             </div>
             <div className="flex gap-2">
@@ -2302,11 +2305,18 @@ export function MastersView({
                       c.parentCategory,
                       data.categories
                     );
+                    const isExpCat = isExpenseCategoryName(
+                      c.parentCategory || c.name,
+                      data.categories,
+                      c.parentCategory ? c.name : ''
+                    );
                     const natCls =
                       nat === 'PERISHABLE'
                         ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
                         : nat === 'GENERAL'
-                        ? 'text-slate-700 bg-slate-100 border-slate-200'
+                        ? isExpCat
+                          ? 'text-rose-800 bg-rose-50 border-rose-200'
+                          : 'text-indigo-800 bg-indigo-50 border-indigo-200'
                         : 'text-amber-800 bg-amber-50 border-amber-200';
                     return (
                       <tr key={c.id} className="hover:bg-slate-50/70">
@@ -2333,8 +2343,8 @@ export function MastersView({
                             className={`px-2 py-0.5 text-[11px] font-semibold border rounded cursor-pointer ${natCls}`}
                           >
                             <option value="PERISHABLE">Perishable</option>
-                            <option value="DRY_GROCERY">Non-Perishable</option>
-                            <option value="GENERAL">Provision / Expenses</option>
+                            <option value="DRY_GROCERY">Provision (Food &amp; Bev)</option>
+                            <option value="GENERAL">{isExpCat ? 'Expenses' : 'Provision (General Store)'}</option>
                           </select>
                         </td>
                         <td className="px-4 py-2.5 text-right num text-slate-600">{count}</td>
@@ -3021,11 +3031,14 @@ export function MastersView({
                 onChange={(e) => setINature(e.target.value as '' | ItemNature)}
               >
                 <option value="">
-                  Auto from Category ({itemNatureLabel(classifyItemNature({ category: iCategory, subCategory: iSubCategory }, undefined, data.categories))})
+                  Auto from Category ({itemNatureLabel(
+                    classifyItemNature({ category: iCategory, subCategory: iSubCategory }, undefined, data.categories),
+                    { category: iCategory, subCategory: iSubCategory, categoriesMaster: data.categories }
+                  )})
                 </option>
-                <option value="PERISHABLE">Perishable (Meat, Sea Food, Cheese &amp; Frozen, Vegetables, Fruits)</option>
-                <option value="DRY_GROCERY">Provision - Food &amp; Bev (Grocery, Beverages)</option>
-                <option value="GENERAL">Provision / Expenses (HK, Stationery, Packaging, Gas, Ice, Charcoal, DJ, Transport)</option>
+                <option value="PERISHABLE">Perishable (Poultry, Meat, Sea Food, Cheese &amp; Frozen, Veg, Fruits)</option>
+                <option value="DRY_GROCERY">Provision — Food &amp; Bev (Grocery, Beverages)</option>
+                <option value="GENERAL">Provision General Store (HK, Stationery, Packaging) / Expenses (Gas, Ice, Charcoal, Charges)</option>
               </select>
             </div>
             {sortedVendors.length > 0 ? (
@@ -3086,8 +3099,8 @@ export function MastersView({
                   >
                     <option value="ALL">All Types (Nature)</option>
                     <option value="PERISHABLE">Perishable Only</option>
-                    <option value="DRY_GROCERY">Non-Perishable Only</option>
-                    <option value="GENERAL">Provision &amp; Expenses</option>
+                    <option value="DRY_GROCERY">Provision (Food &amp; Bev)</option>
+                    <option value="GENERAL">General Store &amp; Expenses</option>
                   </select>
                   <select
                     className={`${selectCls} w-48`}
@@ -3165,9 +3178,9 @@ export function MastersView({
                     onChange={(e) => setBulkNature(e.target.value as '' | ItemNature)}
                   >
                     <option value="">Auto Nature</option>
-                    <option value="DRY_GROCERY">Non-Perishable</option>
+                    <option value="DRY_GROCERY">Provision (Food &amp; Bev)</option>
                     <option value="PERISHABLE">Perishable</option>
-                    <option value="GENERAL">Provision / Expenses</option>
+                    <option value="GENERAL">General Store / Expenses</option>
                   </select>
                   <button
                     type="button"
@@ -3258,17 +3271,26 @@ export function MastersView({
                         ) : null}
                         {(() => {
                           const nat = classifyItemNature(it, undefined, data.categories);
+                          const isExpIt =
+                            nat === 'GENERAL' &&
+                            isExpenseCategoryName(it.category, data.categories, it.subCategory);
                           const badgeCls =
                             nat === 'PERISHABLE'
                               ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
                               : nat === 'GENERAL'
-                              ? 'text-slate-700 bg-slate-100 border-slate-200'
+                              ? isExpIt
+                                ? 'text-rose-800 bg-rose-50 border-rose-200'
+                                : 'text-indigo-800 bg-indigo-50 border-indigo-200'
                               : 'text-amber-800 bg-amber-50 border-amber-200';
                           return (
                             <span
                               className={`inline-block mt-0.5 px-1.5 py-0.5 text-[10px] font-semibold border rounded ${badgeCls}`}
                             >
-                              {itemNatureLabel(nat)}
+                              {itemNatureLabel(nat, {
+                                category: it.category,
+                                subCategory: it.subCategory,
+                                categoriesMaster: data.categories,
+                              })}
                             </span>
                           );
                         })()}
@@ -3388,7 +3410,7 @@ export function MastersView({
                               <div className="font-semibold text-slate-900">{s.item.name}</div>
                               <div className="text-[11px] text-slate-500">
                                 Was: {s.item.category}
-                                {s.item.subCategory ? ` / ${s.item.subCategory}` : ''} ({itemNatureLabel(s.currentNature)})
+                                {s.item.subCategory ? ` / ${s.item.subCategory}` : ''} ({itemNatureLabel(s.currentNature, { category: s.item.category, subCategory: s.item.subCategory, categoriesMaster: data.categories })})
                               </div>
                             </td>
                             <td className="px-3 py-2 text-[11px] text-amber-800 max-w-[220px]">
@@ -3434,9 +3456,13 @@ export function MastersView({
                                   }))
                                 }
                               >
-                                <option value="DRY_GROCERY">Non-Perishable</option>
+                                <option value="DRY_GROCERY">Provision (Food &amp; Bev)</option>
                                 <option value="PERISHABLE">Perishable</option>
-                                <option value="GENERAL">Provision / Expenses</option>
+                                <option value="GENERAL">
+                                  {isExpenseCategoryName(ed.category, data.categories, ed.subCategory)
+                                    ? 'Expenses'
+                                    : 'Provision (General Store)'}
+                                </option>
                               </select>
                             </td>
                           </tr>

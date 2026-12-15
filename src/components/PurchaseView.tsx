@@ -3358,7 +3358,13 @@ export function PurchaseView({
                 onSelect={handlePoItemSelect}
                 addedSet={poCartItemSet}
                 placeholder="Type any words to search item..."
-                getRightMeta={(it) => itemNatureLabel(classifyItemNature(it, undefined, data.categories))}
+                getRightMeta={(it) =>
+                  itemNatureLabel(classifyItemNature(it, undefined, data.categories), {
+                    category: it.category,
+                    subCategory: it.subCategory,
+                    categoriesMaster: data.categories,
+                  })
+                }
               />
               {selectedPoItemMissingMainReq ? (
                 <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1">
@@ -4941,13 +4947,18 @@ export function PurchaseView({
                           { category: quickEffectiveCategory, subCategory: niSubCategory },
                           undefined,
                           data.categories
-                        )
+                        ),
+                        {
+                          category: quickEffectiveCategory,
+                          subCategory: niSubCategory,
+                          categoriesMaster: data.categories,
+                        }
                       )}
                       )
                     </option>
-                    <option value="PERISHABLE">Perishable (Meat, Sea Food, Cheese & Frozen, Veg, Fruits)</option>
-                    <option value="DRY_GROCERY">Provision - Food & Beverages (Grocery, Beverages)</option>
-                    <option value="GENERAL">Provision / Expenses (HK, Stationery, Packaging, Gas, Ice, Charcoal, Charges)</option>
+                    <option value="PERISHABLE">Perishable (Poultry, Meat, Sea Food, Cheese & Frozen, Veg, Fruits)</option>
+                    <option value="DRY_GROCERY">Provision — Food & Beverages (Grocery, Beverages)</option>
+                    <option value="GENERAL">Provision General Store (HK, Stationery, Packaging) / Expenses (Gas, Ice, Charcoal, Charges)</option>
                   </select>
                 </div>
               </div>

@@ -51,6 +51,7 @@ import {
   getDepartmentApproverMeta,
   getDepartmentGroup,
   hasPendingMandatoryApprovals,
+  isExpenseCategoryName,
   isKitchenPerishableIndent,
   isMainKitchenDepartment,
   itemNatureLabel,
@@ -1401,7 +1402,14 @@ export function StockRequisitionView({
                   addedSet={cartItemSet}
                   placeholder="Type any words to search item..."
                   getRightMeta={(it) => {
-                    const natTag = itemNatureLabel(classifyItemNature(it, undefined, data.categories));
+                    const natTag = itemNatureLabel(
+                      classifyItemNature(it, undefined, data.categories),
+                      {
+                        category: it.category,
+                        subCategory: it.subCategory,
+                        categoriesMaster: data.categories,
+                      }
+                    );
                     const packInfo =
                       it.packSize && normKey(it.packSize) !== 'LOOSE' && Number(it.packQty || 0) > 0
                         ? `1 ${it.packSize}=${formatQty(it.packQty)} ${it.packCapacityUom || it.uom}`
@@ -1528,11 +1536,23 @@ export function StockRequisitionView({
                               selectedNature === 'PERISHABLE'
                                 ? 'text-emerald-800'
                                 : selectedNature === 'GENERAL'
-                                ? 'text-slate-800'
+                                ? isExpenseCategoryName(
+                                    selectedMaster.category,
+                                    data.categories,
+                                    selectedMaster.subCategory
+                                  )
+                                  ? 'text-rose-800'
+                                  : 'text-indigo-800'
                                 : 'text-amber-800'
                             }
                           >
-                            {selectedNature ? itemNatureLabel(selectedNature) : 'Non-Perishable'}
+                            {selectedNature
+                              ? itemNatureLabel(selectedNature, {
+                                  category: selectedMaster.category,
+                                  subCategory: selectedMaster.subCategory,
+                                  categoriesMaster: data.categories,
+                                })
+                              : 'Provision (Food & Bev)'}
                           </strong>
                         </span>
                         <span>
