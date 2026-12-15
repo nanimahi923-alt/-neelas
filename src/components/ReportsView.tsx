@@ -491,67 +491,45 @@ export function ReportsView({
         fromDt || undefined,
         toDt || undefined
       );
-      const overallMap = hasRange ? computeAllVendorPeriodSummaries(data) : periodMap;
       const supplierByKey = new Map(data.suppliers.map((s) => [normKey(s.name), s]));
-      const cols = hasRange
-        ? [
-            'Vendor',
-            'Phone',
-            'Overall Balance (₹)',
-            'Cash GRNs (₹)',
-            'Credit GRNs (₹)',
-            'Settled / Paid (₹)',
-            'Period Outstanding (₹)',
-          ]
-        : [
-            'Vendor',
-            'Phone',
-            'Opening Balance (₹)',
-            'Cash GRNs (₹)',
-            'Credit GRNs (₹)',
-            'Settled / Paid (₹)',
-            'Overall Outstanding (₹)',
-          ];
+      const cols = [
+        'Vendor',
+        'Phone',
+        'Opening Balance (₹)',
+        'Cash GRNs (₹)',
+        'Credit GRNs (₹)',
+        'Settled / Paid (₹)',
+        'Closing Balance (₹)',
+      ];
 
       const entries = Array.from(periodMap.entries())
         .map(([vk, summary]) => ({
           vk,
           sup: supplierByKey.get(vk),
           summary,
-          overall: overallMap.get(vk)?.netOutstanding ?? summary.netOutstanding,
         }))
         .filter(
           ({ vk, summary }) =>
             (vendorFilter === 'ALL' || vk === normKey(vendorFilter)) &&
             (!hasRange ||
+              Math.abs(summary.opening) > 0.005 ||
               Math.abs(summary.cashGrns) > 0.005 ||
               Math.abs(summary.creditGrns) > 0.005 ||
               Math.abs(summary.settlements) > 0.005 ||
+              Math.abs(summary.netOutstanding) > 0.005 ||
               vendorFilter !== 'ALL')
         )
         .sort((a, b) => a.summary.vendorName.localeCompare(b.summary.vendorName));
 
-      const rows = entries.map(({ sup, summary, overall }) =>
-        hasRange
-          ? [
-              summary.vendorName,
-              sup?.phone || '',
-              Number(overall.toFixed(2)),
-              Number(summary.cashGrns.toFixed(2)),
-              Number(summary.creditGrns.toFixed(2)),
-              Number(summary.settlements.toFixed(2)),
-              Number(summary.netOutstanding.toFixed(2)),
-            ]
-          : [
-              summary.vendorName,
-              sup?.phone || '',
-              Number(summary.opening.toFixed(2)),
-              Number(summary.cashGrns.toFixed(2)),
-              Number(summary.creditGrns.toFixed(2)),
-              Number(summary.settlements.toFixed(2)),
-              Number(summary.netOutstanding.toFixed(2)),
-            ]
-      );
+      const rows = entries.map(({ sup, summary }) => [
+        summary.vendorName,
+        sup?.phone || '',
+        Number(summary.opening.toFixed(2)),
+        Number(summary.cashGrns.toFixed(2)),
+        Number(summary.creditGrns.toFixed(2)),
+        Number(summary.settlements.toFixed(2)),
+        Number(summary.netOutstanding.toFixed(2)),
+      ]);
       return { columns: cols, rows };
     }
 
@@ -1054,9 +1032,9 @@ export function ReportsView({
                 </span>
               </>
             ) : null}
-            {reportType === 'VENDOR_OUTSTANDING' && Boolean(fromDt || toDt) ? (
+            {reportType === 'VENDOR_OUTSTANDING' ? (
               <span>
-                Overall:{' '}
+                Opening:{' '}
                 <strong className="num text-slate-700">
                   {formatINR(filteredRows.reduce((s, r) => s + Number(r[2] || 0), 0))}
                 </strong>
@@ -1064,9 +1042,7 @@ export function ReportsView({
             ) : null}
             {numericTotal !== null ? (
               <span>
-                {reportType === 'VENDOR_OUTSTANDING' && Boolean(fromDt || toDt)
-                  ? 'Period Total:'
-                  : 'Total:'}{' '}
+                {reportType === 'VENDOR_OUTSTANDING' ? 'Closing Balance:' : 'Total:'}{' '}
                 <strong className="num text-slate-900">{formatINR(numericTotal)}</strong>
               </span>
             ) : null}
@@ -1095,17 +1071,13 @@ export function ReportsView({
                   </div>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-md px-3 py-2">
-                  <div className="text-[11px] font-medium text-slate-600">
-                    {Boolean(fromDt || toDt) ? 'Overall Vendor Balance' : 'Opening Balance'}
-                  </div>
+                  <div className="text-[11px] font-medium text-slate-600">Opening Balance</div>
                   <div className="text-sm font-bold text-slate-900 num mt-0.5">
                     {formatINR(cashCreditSummary.col2)}
                   </div>
                 </div>
                 <div className="bg-white border border-amber-300 rounded-md px-3 py-2">
-                  <div className="text-[11px] font-medium text-amber-700">
-                    {Boolean(fromDt || toDt) ? 'Period Net Outstanding' : 'Overall Net Outstanding'}
-                  </div>
+                  <div className="text-[11px] font-medium text-amber-700">Closing Balance</div>
                   <div className="text-sm font-bold text-amber-900 num mt-0.5">
                     {formatINR(cashCreditSummary.outstanding)}
                   </div>

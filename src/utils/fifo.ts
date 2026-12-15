@@ -842,12 +842,18 @@ export function computeAllVendorPeriodSummaries(
   from?: string,
   to?: string
 ): Map<string, VendorPeriodSummary> {
-  const hasDateFilter = Boolean(from || to);
   const inDateRange = (dt?: string) => {
     const d = String(dt || '').slice(0, 10);
     return (!from || d >= from) && (!to || d <= to);
   };
+  const isBeforeFrom = (dt?: string) => {
+    if (!from) return false;
+    const d = String(dt || '').slice(0, 10);
+    return Boolean(d) && d < from;
+  };
 
+  const preCreditByVendor = new Map<string, number>();
+  const prePaidByVendor = new Map<string, number>();
   const cashByVendor = new Map<string, number>();
   const creditByVendor = new Map<string, number>();
   const vendorDisplayNames = new Map<string, string>();
@@ -856,7 +862,7 @@ export function computeAllVendorPeriodSummaries(
   for (const g of cashGroups) {
     const vk = normKey(g.supplier);
     if (vk && !vendorDisplayNames.has(vk)) vendorDisplayNames.set(vk, g.supplier);
-    if (hasDateFilter && !inDateRange(g.dt)) continue;
+    if (!inDateRange(g.dt)) continue;
     cashByVendor.set(vk, (cashByVendor.get(vk) || 0) + g.total);
   }
 
@@ -864,8 +870,11 @@ export function computeAllVendorPeriodSummaries(
   for (const g of creditGroups) {
     const vk = normKey(g.supplier);
     if (vk && !vendorDisplayNames.has(vk)) vendorDisplayNames.set(vk, g.supplier);
-    if (hasDateFilter && !inDateRange(g.dt)) continue;
-    creditByVendor.set(vk, (creditByVendor.get(vk) || 0) + g.total);
+    if (isBeforeFrom(g.dt)) {
+      preCreditByVendor.set(vk, (preCreditByVendor.get(vk) || 0) + g.total);
+    } else if (inDateRange(g.dt)) {
+      creditByVendor.set(vk, (creditByVendor.get(vk) || 0) + g.total);
+    }
   }
 
   const paidByVendor = new Map<string, number>();
@@ -873,8 +882,12 @@ export function computeAllVendorPeriodSummaries(
     if (normKey(t.type) !== 'PAYMENT') continue;
     const vk = normKey(t.vendor);
     if (vk && !vendorDisplayNames.has(vk)) vendorDisplayNames.set(vk, t.vendor);
-    if (hasDateFilter && !inDateRange(t.dt)) continue;
-    paidByVendor.set(vk, (paidByVendor.get(vk) || 0) + Number(t.amount || 0));
+    const amt = Number(t.amount || 0);
+    if (isBeforeFrom(t.dt)) {
+      prePaidByVendor.set(vk, (prePaidByVendor.get(vk) || 0) + amt);
+    } else if (inDateRange(t.dt)) {
+      paidByVendor.set(vk, (paidByVendor.get(vk) || 0) + amt);
+    }
   }
 
   const allKeys = new Set<string>();
@@ -885,6 +898,8 @@ export function computeAllVendorPeriodSummaries(
     supplierMap.set(vk, sup);
     vendorDisplayNames.set(vk, sup.name);
   }
+  for (const vk of preCreditByVendor.keys()) allKeys.add(vk);
+  for (const vk of prePaidByVendor.keys()) allKeys.add(vk);
   for (const vk of cashByVendor.keys()) allKeys.add(vk);
   for (const vk of creditByVendor.keys()) allKeys.add(vk);
   for (const vk of paidByVendor.keys()) allKeys.add(vk);
@@ -892,7 +907,13 @@ export function computeAllVendorPeriodSummaries(
   const out = new Map<string, VendorPeriodSummary>();
   for (const vk of allKeys) {
     const sup = supplierMap.get(vk);
-    const opening = hasDateFilter ? 0 : Number(sup?.openingBalance || 0);
+    const opDate = String(sup?.openingDate || '').slice(0, 10);
+    const masterOpening =
+      !to || !opDate || opDate <= to ? Number(sup?.openingBalance || 0) : 0;
+    const opening =
+      masterOpening +
+      (preCreditByVendor.get(vk) || 0) -
+      (prePaidByVendor.get(vk) || 0);
     const cashGrns = cashByVendor.get(vk) || 0;
     const creditGrns = creditByVendor.get(vk) || 0;
     const settlements = paidByVendor.get(vk) || 0;
