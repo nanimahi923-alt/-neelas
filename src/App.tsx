@@ -49,6 +49,7 @@ import type {
 } from './types/inventory';
 import {
   ALL_TAB_LABELS,
+  canSessionEditGrnPaymentMode,
   DEPARTMENT_LANDING_ROLES,
   getStaffDisplayName,
   resolveStaffDepartments,
@@ -358,6 +359,7 @@ function InventoryAppInner() {
           assignedDepartments: cachedDepts,
           location: cachedAccess.location || targetWsId,
           allowedTabs: cachedAccess.allowedTabs || [],
+          canEditGrnPaymentMode: cachedAccess.canEditGrnPaymentMode,
         };
         setOperatorSession((prev) => prev || cachedSess);
         setLockedSiteDenied(false);
@@ -390,6 +392,7 @@ function InventoryAppInner() {
           assignedDepartments: directDepts,
           location: access.location || targetWsId,
           allowedTabs: access.allowedTabs || [],
+          canEditGrnPaymentMode: access.canEditGrnPaymentMode,
         };
         setOperatorSession(directSess);
         try {
@@ -480,6 +483,9 @@ function InventoryAppInner() {
             ? {
                 ...parsed,
                 displayName: (matchedStaff.displayName || '').trim() || parsed.displayName || matchedStaff.username,
+                role: matchedStaff.role,
+                allowedTabs: matchedStaff.allowedTabs || [],
+                canEditGrnPaymentMode: matchedStaff.canEditGrnPaymentMode,
               }
             : parsed;
           setOperatorSession((prev) => prev || merged);
@@ -596,6 +602,7 @@ function InventoryAppInner() {
           assignedDepartments: forcedDepts,
           location: access.location || loaded.workspace.restaurantName,
           allowedTabs: access.allowedTabs || [],
+          canEditGrnPaymentMode: access.canEditGrnPaymentMode,
         };
         setOperatorSession(forcedSess);
         try {
@@ -627,6 +634,9 @@ function InventoryAppInner() {
                     (matchedStaff.displayName || '').trim() ||
                     parsed.displayName ||
                     matchedStaff.username,
+                  role: matchedStaff.role,
+                  allowedTabs: matchedStaff.allowedTabs || [],
+                  canEditGrnPaymentMode: matchedStaff.canEditGrnPaymentMode,
                 }
               : parsed;
             const mergedStr = JSON.stringify(mergedSess);
@@ -703,6 +713,7 @@ function InventoryAppInner() {
         role: 'ADMIN',
         location: 'Main Store',
         allowedTabs: [],
+        canEditGrnPaymentMode: true,
       },
     [operatorSession]
   );
@@ -1977,6 +1988,7 @@ function InventoryAppInner() {
                 activeTab={activeTab}
                 data={wsData}
                 isAdmin={staffSession.role === 'ADMIN'}
+                canEditGrnPaymentMode={canSessionEditGrnPaymentMode(staffSession)}
                 canRaisePo={
                   staffSession.role === 'ADMIN' ||
                   staffSession.role === 'STORE' ||

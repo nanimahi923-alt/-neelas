@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Copy,
+  CreditCard,
   Edit3,
   Link2,
   Mail,
@@ -108,6 +109,7 @@ export function PurchaseView({
   activeTab,
   data,
   isAdmin = false,
+  canEditGrnPaymentMode = false,
   canRaisePo = true,
   currentUser = 'ADMIN',
   pendingReqForPo = null,
@@ -119,6 +121,7 @@ export function PurchaseView({
   activeTab: TabKey;
   data: WorkspaceData;
   isAdmin?: boolean;
+  canEditGrnPaymentMode?: boolean;
   canRaisePo?: boolean;
   currentUser?: string;
   pendingReqForPo?: StockRequisitionDoc | null;
@@ -129,6 +132,7 @@ export function PurchaseView({
 }) {
   const wsId = data.workspace.workspaceId;
   const today = todayStr();
+  const hasGrnPaymentEditAccess = isAdmin || canEditGrnPaymentMode;
 
   const [localCreatedItems, setLocalCreatedItems] = useState<ItemDoc[]>([]);
   const [localCreatedVendors, setLocalCreatedVendors] = useState<SupplierDoc[]>([]);
@@ -252,6 +256,16 @@ export function PurchaseView({
     originalChargeId?: string;
     originalDirectIssueIds: string[];
   } | null>(null);
+  const [payEditTarget, setPayEditTarget] = useState<
+    ReturnType<typeof vendorInvoiceGroups>[number] | null
+  >(null);
+  const [editPayPurchaseType, setEditPayPurchaseType] = useState<'CREDIT' | 'CASH'>('CREDIT');
+  const [editPayMode, setEditPayMode] = useState('CASH');
+  const [editPayDate, setEditPayDate] = useState('');
+  const [editPayTime, setEditPayTime] = useState('');
+  const [editPayRef, setEditPayRef] = useState('');
+  const [editPayNote, setEditPayNote] = useState('');
+  const [savingPayEdit, setSavingPayEdit] = useState(false);
 
   const duplicateGrnMatch = useMemo(() => {
     const supK = normKey(supplier);
@@ -2345,6 +2359,129 @@ export function PurchaseView({
 
     notify('info', `Loaded ${g.invoice} (${g.grnNo || 'GRN'}) for Admin editing.`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const openGrnPaymentEdit = (g: ReturnType<typeof vendorInvoiceGroups>[number]) => {
+    if (!hasGrnPaymentEditAccess) {
+      notify(
+        'error',
+        'Only Admin, Store Manager, or Admin-authorized operators can edit GRN Payment Mode.'
+      );
+      return;
+    }
+    setPayEditTarget(g);
+    setEditPayPurchaseType(g.purchaseType);
+    setEditPayMode(g.charge?.payMode || 'CASH');
+    setEditPayDate(g.charge?.payDate || g.dt || todayStr());
+    setEditPayTime(g.charge?.payTime || nowTimeHm());
+    setEditPayRef(g.charge?.payRef || '');
+    setEditPayNote(g.charge?.payNote || '');
+  };
+
+  const handleSaveGrnPaymentEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payEditTarget || savingPayEdit) return;
+    if (!hasGrnPaymentEditAccess) {
+      notify(
+        'error',
+        'Only Admin, Store Manager, or Admin-authorized operators can edit GRN Payment Mode.'
+      );
+      return;
+    }
+    setSavingPayEdit(true);
+    try {
+      const target = payEditTarget;
+      const isCash = editPayPurchaseType === 'CASH';
+      const nextPayMode = isCash ? clampStr(editPayMode || 'CASH', 40) : '';
+      const nextPayDate = isCash ? clampStr(editPayDate || target.dt || todayStr(), 25) : '';
+      const nextPayTime = isCash ? clampStr(editPayTime || nowTimeHm(), 20) : '';
+      const nextPayRef = isCash ? clampStr(editPayRef, 120) : '';
+      const nextPayNote = isCash ? clampStr(editPayNote, 240) : '';
+
+      await Promise.all(
+        target.lines.map((line) =>
+          saveSubdoc(
+            wsId,
+            'purchases',
+            line.id,
+            { purchaseType: editPayPurchaseType },
+            true
+          )
+        )
+      );
+
+      if (target.charge?.id) {
+        await saveSubdoc(
+          wsId,
+          'purchaseCharges',
+          target.charge.id,
+          {
+            payMode: nextPayMode,
+            payDate: nextPayDate,
+            payTime: nextPayTime,
+            payRef: nextPayRef,
+            payNote: nextPayNote,
+          },
+          true
+        );
+      } else {
+        await saveSubdoc(
+          wsId,
+          'purchaseCharges',
+          generateId('pchg'),
+          {
+            legacyId: nextLegacyId(data.purchaseCharges),
+            dt: target.dt,
+            supplier: clampStr(target.supplier, 160),
+            invoice: clampStr(target.invoice, 100),
+            discountType: 'AMOUNT',
+            discountValue: 0,
+            discountAmount: 0,
+            discountGst: 0,
+            transport: 0,
+            transportGst: 0,
+            roundOff: 0,
+            total: Number.isFinite(target.total) && target.total >= 0 ? target.total : 0,
+            payMode: nextPayMode,
+            payDate: nextPayDate,
+            payTime: nextPayTime,
+            payRef: nextPayRef,
+            payNote: nextPayNote,
+          },
+          false
+        );
+      }
+
+      try {
+        await saveSubdoc(wsId, 'auditLogs', generateId('payedit'), {
+          kind: 'APPROVAL',
+          dt: nowDateTimeStr(),
+          user: currentUser,
+          approvedBy: currentUser,
+          action: 'Edit GRN Payment Mode',
+          detail: `${target.invoice} (${target.grnNo || 'GRN'}) · ${target.supplier} · ${target.purchaseType} -> ${editPayPurchaseType}${isCash ? ` (${nextPayMode})` : ''}`,
+          result: 'APPROVED',
+        });
+      } catch {
+        // non-critical audit log failure
+      }
+
+      setPayEditTarget(null);
+      notify(
+        'success',
+        `Updated payment mode for ${target.invoice} (${target.grnNo || 'GRN'}) to ${
+          isCash ? `CASH (${nextPayMode})` : 'CREDIT (Vendor Ledger)'
+        }.`
+      );
+      await onReload();
+    } catch (err) {
+      notify(
+        'error',
+        `Failed to update GRN Payment Mode: ${extractReadableError(err)}`
+      );
+    } finally {
+      setSavingPayEdit(false);
+    }
   };
 
   const handleSavePurchaseInvoice = async () => {
@@ -4486,7 +4623,9 @@ export function PurchaseView({
                 <th className="px-4 py-2.5">Type</th>
                 <th className="px-4 py-2.5 text-right">Lines</th>
                 <th className="px-4 py-2.5 text-right">Total</th>
-                <th className="px-4 py-2.5 text-right">{isAdmin ? 'Actions' : 'Delete'}</th>
+                <th className="px-4 py-2.5 text-right">
+                  {hasGrnPaymentEditAccess ? 'Actions' : 'Delete'}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -4510,11 +4649,22 @@ export function PurchaseView({
                   <td className="px-4 py-2 text-right num">{g.lines.length}</td>
                   <td className="px-4 py-2 text-right num font-semibold">{formatINR(g.total)}</td>
                   <td className="px-4 py-2 text-right whitespace-nowrap space-x-2">
+                    {hasGrnPaymentEditAccess ? (
+                      <button
+                        type="button"
+                        onClick={() => openGrnPaymentEdit(g)}
+                        title="Edit Payment Mode (Cash ↔ Credit) without changing items or FIFO"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-md hover:bg-amber-100 cursor-pointer"
+                      >
+                        <CreditCard className="w-3.5 h-3.5" />
+                        Payment Mode
+                      </button>
+                    ) : null}
                     {isAdmin ? (
                       <button
                         type="button"
                         onClick={() => startEditGrn(g)}
-                        title="Edit Purchase GRN (Admin Only)"
+                        title="Edit Full Purchase GRN (Admin Only)"
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 cursor-pointer"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
@@ -6148,6 +6298,148 @@ export function PurchaseView({
             </div>
           );
         })()
+      ) : null}
+
+      {/* Edit GRN Payment Mode Modal (Admin / Store Manager / Authorized) */}
+      {payEditTarget ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full shadow-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Edit GRN Payment Mode
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Switch between Cash &amp; Credit without changing items, quantities, or FIFO stock.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPayEditTarget(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveGrnPaymentEdit} className="p-5 space-y-4">
+              <div className="bg-slate-50 border border-slate-200 rounded-md p-3 text-xs space-y-1">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Vendor</span>
+                  <span className="font-semibold text-slate-900">{payEditTarget.supplier}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Invoice / GRN</span>
+                  <span className="font-medium text-slate-800 num">
+                    {payEditTarget.invoice}
+                    {payEditTarget.grnNo ? ` (${payEditTarget.grnNo})` : ''} · {payEditTarget.dt}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Invoice Total</span>
+                  <span className="font-semibold text-slate-900 num">
+                    {formatINR(payEditTarget.total)} ({payEditTarget.lines.length} line(s))
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <label className={labelCls}>Purchase Payment Type</label>
+                <select
+                  className={selectCls}
+                  value={editPayPurchaseType}
+                  onChange={(e) => {
+                    const next = e.target.value as 'CREDIT' | 'CASH';
+                    setEditPayPurchaseType(next);
+                    if (next === 'CASH') {
+                      if (!editPayDate) setEditPayDate(payEditTarget.dt || todayStr());
+                      if (!editPayTime) setEditPayTime(nowTimeHm());
+                      if (!editPayMode) setEditPayMode('CASH');
+                    }
+                  }}
+                >
+                  <option value="CREDIT">CREDIT (Vendor Ledger / Outstanding)</option>
+                  <option value="CASH">CASH / UPI / BANK (Paid Immediately)</option>
+                </select>
+              </div>
+
+              {editPayPurchaseType === 'CASH' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-amber-50/50 border border-amber-200 rounded-md p-3">
+                  <div>
+                    <label className={labelCls}>Cash Payment Mode</label>
+                    <select
+                      className={selectCls}
+                      value={editPayMode}
+                      onChange={(e) => setEditPayMode(e.target.value)}
+                    >
+                      <option value="CASH">CASH</option>
+                      <option value="UPI">UPI</option>
+                      <option value="NET BANKING">NET BANKING</option>
+                      <option value="CARD">CARD</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className={labelCls}>Payment Date</label>
+                    <input
+                      type="date"
+                      className={inputCls}
+                      value={editPayDate}
+                      onChange={(e) => setEditPayDate(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Payment Time</label>
+                    <input
+                      type="time"
+                      className={`${inputCls} num`}
+                      value={editPayTime}
+                      onChange={(e) => setEditPayTime(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>UTR / Ref No</label>
+                    <input
+                      type="text"
+                      className={inputCls}
+                      value={editPayRef}
+                      onChange={(e) => setEditPayRef(e.target.value)}
+                      maxLength={120}
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className={labelCls}>Payment Note</label>
+                    <input
+                      type="text"
+                      className={inputCls}
+                      value={editPayNote}
+                      onChange={(e) => setEditPayNote(e.target.value)}
+                      maxLength={240}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="text-xs text-teal-800 bg-teal-50 border border-teal-200 rounded-md px-3 py-2">
+                  Switching to <strong>CREDIT</strong> moves this invoice total ({formatINR(payEditTarget.total)}) to the Vendor Ledger &amp; Vendor Outstanding report.
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setPayEditTarget(null)}
+                  className={btnSecondaryCls}
+                  disabled={savingPayEdit}
+                >
+                  Cancel
+                </button>
+                <button type="submit" disabled={savingPayEdit} className={btnPrimaryCls}>
+                  <Check className="w-4 h-4" />
+                  {savingPayEdit ? 'Saving...' : 'Update Payment Mode'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       ) : null}
     </div>
   );

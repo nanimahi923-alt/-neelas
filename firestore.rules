@@ -406,7 +406,7 @@ service cloud.firestore {
 
     function isValidStaffUser(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'username', 'pwHash', 'role', 'active', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'legacyId', 'username', 'displayName', 'email', 'pwHash', 'authUid', 'authEmail', 'role', 'department', 'assignedDepartments', 'location', 'allowedTabs', 'active', 'createdAt', 'lastLogin', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'username', 'displayName', 'email', 'pwHash', 'authUid', 'authEmail', 'role', 'department', 'assignedDepartments', 'location', 'allowedTabs', 'canEditGrnPaymentMode', 'active', 'createdAt', 'lastLogin', 'updatedAt'])
         && data.workspaceId == workspaceId
         && isOptNum(data, 'legacyId')
         && isReqStr(data, 'username', 1, 80)
@@ -420,6 +420,7 @@ service cloud.firestore {
         && (!( 'assignedDepartments' in data ) || (data.assignedDepartments is list && data.assignedDepartments.size() <= 30 && (data.assignedDepartments.size() == 0 || data.assignedDepartments[0] is string)))
         && isOptStr(data, 'location', 120)
         && (!( 'allowedTabs' in data ) || (data.allowedTabs is list && data.allowedTabs.size() <= 30 && (data.allowedTabs.size() == 0 || data.allowedTabs[0] is string)))
+        && (!('canEditGrnPaymentMode' in data) || data.canEditGrnPaymentMode is bool)
         && data.active is bool
         && isOptStr(data, 'createdAt', 40)
         && isOptStr(data, 'lastLogin', 40)
@@ -428,7 +429,7 @@ service cloud.firestore {
 
     function isValidStaffAccess(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'staffDocId', 'username', 'role', 'active', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'staffDocId', 'username', 'displayName', 'role', 'department', 'assignedDepartments', 'location', 'allowedTabs', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'staffDocId', 'username', 'displayName', 'role', 'department', 'assignedDepartments', 'location', 'allowedTabs', 'canEditGrnPaymentMode', 'active', 'updatedAt'])
         && data.workspaceId == workspaceId
         && isReqStr(data, 'staffDocId', 1, 128)
         && isReqStr(data, 'username', 1, 80)
@@ -438,6 +439,7 @@ service cloud.firestore {
         && (!( 'assignedDepartments' in data ) || (data.assignedDepartments is list && data.assignedDepartments.size() <= 30 && (data.assignedDepartments.size() == 0 || data.assignedDepartments[0] is string)))
         && isOptStr(data, 'location', 120)
         && (!( 'allowedTabs' in data ) || (data.allowedTabs is list && data.allowedTabs.size() <= 30 && (data.allowedTabs.size() == 0 || data.allowedTabs[0] is string)))
+        && (!('canEditGrnPaymentMode' in data) || data.canEditGrnPaymentMode is bool)
         && data.active is bool
         && data.updatedAt == request.time;
     }
@@ -848,7 +850,7 @@ service cloud.firestore {
         allow update: if isValidId(workspaceId) && isValidId(docId) && isValidStaffUser(incoming(), workspaceId) && (
           (canManageStaff(workspaceId) && (
             isAdmin() ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'email', 'pwHash', 'authUid', 'authEmail', 'role', 'department', 'assignedDepartments', 'location', 'allowedTabs', 'active', 'createdAt', 'lastLogin', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'email', 'pwHash', 'authUid', 'authEmail', 'role', 'department', 'assignedDepartments', 'location', 'allowedTabs', 'canEditGrnPaymentMode', 'active', 'createdAt', 'lastLogin', 'updatedAt'])
           )) ||
           (isWorkspaceStaff(workspaceId) && existing().authUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['lastLogin', 'updatedAt']))
         );
@@ -860,7 +862,7 @@ service cloud.firestore {
         allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && canManageStaff(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(uid) && isValidStaffAccess(incoming(), workspaceId) && canManageStaff(workspaceId);
         allow update: if isValidId(workspaceId) && isValidId(uid) && isValidStaffAccess(incoming(), workspaceId) && canManageStaff(workspaceId)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['staffDocId', 'username', 'displayName', 'role', 'department', 'assignedDepartments', 'location', 'allowedTabs', 'active', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['staffDocId', 'username', 'displayName', 'role', 'department', 'assignedDepartments', 'location', 'allowedTabs', 'canEditGrnPaymentMode', 'active', 'updatedAt']);
         allow delete: if isValidId(workspaceId) && isValidId(uid) && canManageStaff(workspaceId);
       }
 

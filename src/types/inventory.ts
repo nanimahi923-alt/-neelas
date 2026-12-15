@@ -502,6 +502,7 @@ export interface StaffUserDoc {
   assignedDepartments?: string[];
   location?: string;
   allowedTabs?: string[];
+  canEditGrnPaymentMode?: boolean;
   active: boolean;
   createdAt?: string;
   lastLogin?: string;
@@ -519,6 +520,7 @@ export interface StaffAccessDoc {
   assignedDepartments?: string[];
   location?: string;
   allowedTabs?: string[];
+  canEditGrnPaymentMode?: boolean;
   active: boolean;
   updatedAt?: unknown;
 }
@@ -829,6 +831,16 @@ export interface StaffSession {
   assignedDepartments?: string[];
   location: string;
   allowedTabs: string[];
+  canEditGrnPaymentMode?: boolean;
+}
+
+export function canSessionEditGrnPaymentMode(
+  staff?: { role?: StaffRole; canEditGrnPaymentMode?: boolean } | null
+): boolean {
+  if (!staff) return false;
+  if (staff.role === 'ADMIN') return true;
+  if (typeof staff.canEditGrnPaymentMode === 'boolean') return staff.canEditGrnPaymentMode;
+  return staff.role === 'STORE';
 }
 
 export function getStaffDisplayName(

@@ -382,6 +382,7 @@
         "assignedDepartments": { "type": "array", "description": "Optional list of assigned department names for multi-department access (max 30)." },
         "location": { "type": "string", "maxLength": 120 },
         "allowedTabs": { "type": "array" },
+        "canEditGrnPaymentMode": { "type": "boolean", "description": "Whether operator can edit Cash/Credit payment mode on saved GRNs." },
         "active": { "type": "boolean" },
         "createdAt": { "type": "string", "maxLength": 40 },
         "lastLogin": { "type": "string", "maxLength": 40 },
@@ -403,6 +404,7 @@
         "assignedDepartments": { "type": "array", "description": "Optional list of assigned department names for multi-department access (max 30)." },
         "location": { "type": "string", "maxLength": 120 },
         "allowedTabs": { "type": "array" },
+        "canEditGrnPaymentMode": { "type": "boolean", "description": "Whether operator can edit Cash/Credit payment mode on saved GRNs." },
         "active": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

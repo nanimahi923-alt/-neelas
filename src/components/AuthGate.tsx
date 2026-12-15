@@ -518,6 +518,7 @@ export function AuthGate({
               assignedDepartments: [],
               location: selectedWorkspace.restaurantName,
               allowedTabs: [],
+              canEditGrnPaymentMode: true,
             });
             return;
           }
@@ -558,6 +559,7 @@ export function AuthGate({
             assignedDepartments: deptList,
             location: matched.location || selectedWorkspace.restaurantName,
             allowedTabs: matched.allowedTabs || [],
+            canEditGrnPaymentMode: matched.canEditGrnPaymentMode,
           },
           matched.id
         );

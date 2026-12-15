@@ -22,7 +22,13 @@ import type {
   WorkspaceMode,
   WorkspaceTheme,
 } from '../types/inventory';
-import { ALL_TAB_LABELS, ROLE_DEFAULT_TABS, ROLE_LABELS, STAFF_ROLES } from '../types/inventory';
+import {
+  ALL_TAB_LABELS,
+  canSessionEditGrnPaymentMode,
+  ROLE_DEFAULT_TABS,
+  ROLE_LABELS,
+  STAFF_ROLES,
+} from '../types/inventory';
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
@@ -122,6 +128,7 @@ export function DataSyncUsersView({
   const [sAssignedDepts, setSAssignedDepts] = useState<string[]>([]);
   const [sLocation, setSLocation] = useState('Main Store');
   const [sAllowedTabs, setSAllowedTabs] = useState<string[]>([]);
+  const [sCanEditGrnPayMode, setSCanEditGrnPayMode] = useState(true);
   const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
   const [savingStaff, setSavingStaff] = useState(false);
   const [emailAuthNeedsConsole, setEmailAuthNeedsConsole] = useState(false);
@@ -522,6 +529,7 @@ export function DataSyncUsersView({
       const primaryDept = cleanDepts[0] || '';
       const locDefault = cleanDepts.length > 0 ? cleanDepts.join(', ') : 'Main Store';
       const resolvedAllowedTabs = sRole === 'ADMIN' ? [] : sAllowedTabs.slice(0, 30);
+      const resolvedGrnPayEdit = sRole === 'ADMIN' ? true : sCanEditGrnPayMode;
       const payload: Record<string, unknown> = {
         username: cleanUser,
         displayName: cleanName,
@@ -533,6 +541,7 @@ export function DataSyncUsersView({
         assignedDepartments: cleanDepts,
         location: clampStr(sLocation || locDefault, 120),
         allowedTabs: resolvedAllowedTabs,
+        canEditGrnPaymentMode: resolvedGrnPayEdit,
         active: activeState,
         createdAt: existing?.createdAt || nowDateTimeStr(),
         lastLogin: existing?.lastLogin || '',
@@ -570,6 +579,7 @@ export function DataSyncUsersView({
           assignedDepartments: cleanDepts,
           location: clampStr(sLocation || locDefault, 120),
           allowedTabs: resolvedAllowedTabs,
+          canEditGrnPaymentMode: resolvedGrnPayEdit,
           active: activeState,
         });
       }
@@ -595,6 +605,7 @@ export function DataSyncUsersView({
       setSRole('STORE');
       setSAssignedDepts([]);
       setSAllowedTabs([]);
+      setSCanEditGrnPayMode(true);
       await onReload();
     } catch (err) {
       notify('error', `Failed to save operator: ${err instanceof Error ? err.message : String(err)}`);
@@ -1110,10 +1121,12 @@ export function DataSyncUsersView({
                     setSRole(nextRole);
                     if (nextRole === 'ADMIN') {
                       setSAllowedTabs([]);
+                      setSCanEditGrnPayMode(true);
                       if (!editingStaffId) setSAssignedDepts([]);
                       return;
                     }
                     if (!editingStaffId) {
+                      setSCanEditGrnPayMode(nextRole === 'STORE');
                       const suggested = suggestDeptsForRole(nextRole);
                       if (suggested.length > 0) {
                         setSAssignedDepts(suggested);
@@ -1323,6 +1336,26 @@ export function DataSyncUsersView({
               </div>
             </div>
 
+            <div className="border border-slate-200 rounded-md p-2.5 bg-slate-50/70">
+              <label className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  disabled={sRole === 'ADMIN'}
+                  checked={sRole === 'ADMIN' ? true : sCanEditGrnPayMode}
+                  onChange={(e) => setSCanEditGrnPayMode(e.target.checked)}
+                />
+                <span>
+                  <span className="font-semibold">
+                    Allow GRN Payment Mode Edit (Cash ↔ Credit)
+                  </span>
+                  <span className="block text-[11px] text-slate-500 mt-0.5">
+                    Enabled by default for Admin &amp; Store Keeper / Store Manager. Admin can tick or untick this to grant or revoke Cash/Credit correction access on saved GRNs for any operator.
+                  </span>
+                </span>
+              </label>
+            </div>
+
             <div className="flex gap-2">
               <button type="submit" disabled={savingStaff} className={btnPrimaryCls}>
                 <Plus className="w-4 h-4" />
@@ -1340,6 +1373,7 @@ export function DataSyncUsersView({
                     setSRole('STORE');
                     setSAssignedDepts([]);
                     setSAllowedTabs([]);
+                    setSCanEditGrnPayMode(true);
                   }}
                   className={btnSecondaryCls}
                 >
@@ -1401,6 +1435,7 @@ export function DataSyncUsersView({
                             setSAssignedDepts(userDepts);
                             setSLocation(u.location || '');
                             setSAllowedTabs(u.allowedTabs || []);
+                            setSCanEditGrnPayMode(canSessionEditGrnPaymentMode(u));
                           }}
                           className="text-[10px] font-semibold text-amber-700 hover:underline cursor-pointer"
                         >
@@ -1419,7 +1454,14 @@ export function DataSyncUsersView({
                       ) : (
                         <div className="text-[11px] text-slate-400">All Departments</div>
                       )}
-                      <div className="text-[11px] text-slate-500">{accessSummary}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {accessSummary}
+                        {canSessionEditGrnPaymentMode(u) ? (
+                          <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-medium">
+                            GRN Pay Edit
+                          </span>
+                        ) : null}
+                      </div>
                     </td>
                     <td className="px-3 py-2">
                       <button
@@ -1437,6 +1479,7 @@ export function DataSyncUsersView({
                               assignedDepartments: userDepts,
                               location: u.location,
                               allowedTabs: u.allowedTabs,
+                              canEditGrnPaymentMode: canSessionEditGrnPaymentMode(u),
                               active: nextActive,
                             });
                           }
@@ -1460,6 +1503,7 @@ export function DataSyncUsersView({
                           setSAssignedDepts(userDepts);
                           setSLocation(u.location || '');
                           setSAllowedTabs(u.allowedTabs || []);
+                          setSCanEditGrnPayMode(canSessionEditGrnPaymentMode(u));
                         }}
                         className="text-teal-700 hover:underline cursor-pointer"
                       >

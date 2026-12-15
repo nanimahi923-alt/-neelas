@@ -146,6 +146,7 @@ export function saveBootMetaSync(
       role: u.role,
       location: u.location,
       allowedTabs: u.allowedTabs || [],
+      canEditGrnPaymentMode: u.canEditGrnPaymentMode,
       active: u.active,
     }));
     localStorage.setItem(

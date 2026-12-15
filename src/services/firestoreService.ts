@@ -935,6 +935,7 @@ export async function upsertStaffAccess(
     assignedDepartments?: string[];
     location?: string;
     allowedTabs?: string[];
+    canEditGrnPaymentMode?: boolean;
     active: boolean;
   }
 ): Promise<void> {
@@ -956,6 +957,9 @@ export async function upsertStaffAccess(
       assignedDepartments: cleanDepts,
       location: clampStr(input.location || '', 120),
       allowedTabs: (input.allowedTabs || []).slice(0, 30),
+      ...(typeof input.canEditGrnPaymentMode === 'boolean'
+        ? { canEditGrnPaymentMode: input.canEditGrnPaymentMode }
+        : {}),
       active: Boolean(input.active),
       updatedAt: serverTimestamp(),
     };

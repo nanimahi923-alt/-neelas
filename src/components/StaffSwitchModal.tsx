@@ -58,6 +58,7 @@ export function StaffSwitchModal({
         assignedDepartments: deptList,
         location: match.location || '',
         allowedTabs: match.allowedTabs || [],
+        canEditGrnPaymentMode: match.canEditGrnPaymentMode,
       });
       setUsername('');
       setPassword('');
