@@ -56,6 +56,7 @@ import {
 } from './types/inventory';
 import {
   deriveStaffAuthSecret,
+  MAX_STAFF_AUTH_SLOTS,
   STAFF_AUTH_EMAIL_DOMAIN,
   toStaffAuthEmail,
 } from './utils/crypto';
@@ -145,6 +146,7 @@ const StockRequisitionView = lazy(() =>
 
 function resolveAllowedTabs(session: StaffSession): Set<TabKey> {
   const allKeys = ALL_TAB_LABELS.map((t) => t.key);
+  if (session.role === 'ADMIN') return new Set(allKeys);
   if (session.allowedTabs && session.allowedTabs.length > 0) {
     const valid = session.allowedTabs.filter((k): k is TabKey =>
       allKeys.includes(k as TabKey)
@@ -1085,52 +1087,93 @@ function InventoryAppInner() {
     staffPassword: string
   ): Promise<string | null> => {
     setAuthError('');
+    const slotKey = `sp_staff_slot_${siteId}_${staffUsername.trim().toLowerCase()}`;
+    let preferredSlot = 1;
     try {
-      const staffEmail = await toStaffAuthEmail(siteId, staffUsername);
-      const staffSecret = await deriveStaffAuthSecret(siteId, staffUsername, staffPassword);
+      const savedSlot = Number(localStorage.getItem(slotKey) || '1');
+      if (Number.isFinite(savedSlot) && savedSlot >= 1 && savedSlot <= MAX_STAFF_AUTH_SLOTS) {
+        preferredSlot = Math.floor(savedSlot);
+      }
+    } catch {
+      preferredSlot = 1;
+    }
+
+    const candidateSlots = [preferredSlot];
+    for (let s = 1; s <= MAX_STAFF_AUTH_SLOTS; s += 1) {
+      if (s !== preferredSlot) candidateSlots.push(s);
+    }
+
+    let sawRevokedMatch = false;
+    try {
       try {
         localStorage.setItem('sp_workspace_id', siteId);
       } catch {
         // ignore
       }
-      const cred = await signInWithEmailAndPassword(auth, staffEmail, staffSecret);
-      const access = await getStaffAccessForUid(siteId, cred.user.uid);
-      if (!access || !access.active) {
-        await signOut(auth);
-        return 'This staff login is disabled or not active. Contact your Outlet Admin.';
+      const staffSecret = await deriveStaffAuthSecret(siteId, staffUsername, staffPassword);
+
+      for (const slot of candidateSlots) {
+        const staffEmail = await toStaffAuthEmail(siteId, staffUsername, slot);
+        try {
+          const cred = await signInWithEmailAndPassword(auth, staffEmail, staffSecret);
+          const access = await getStaffAccessForUid(siteId, cred.user.uid);
+          if (!access || !access.active) {
+            await signOut(auth);
+            sawRevokedMatch = true;
+            continue;
+          }
+          try {
+            localStorage.setItem(slotKey, String(slot));
+          } catch {
+            // ignore
+          }
+          try {
+            await saveSubdoc(
+              siteId,
+              'staffUsers',
+              access.staffDocId,
+              { lastLogin: nowDateTimeStr() },
+              true
+            );
+            await saveSubdoc(siteId, 'auditLogs', generateId('login'), {
+              kind: 'LOGIN',
+              dt: nowDateTimeStr(),
+              user: getStaffDisplayName(access) || access.username,
+              location: access.location || siteId,
+              device: 'Direct Outlet Link (No Gmail)',
+              result: 'OK',
+            });
+          } catch {
+            // non-critical log failure
+          }
+          return null;
+        } catch (err) {
+          const code = (err as { code?: string })?.code || '';
+          if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+            return 'Direct Username/Password login is not enabled yet in Firebase Console (Authentication -> Sign-in method -> Email/Password -> Enable).';
+          }
+          if (code === 'auth/too-many-requests') {
+            return 'Too many login attempts right now. Please wait 1 minute and try again.';
+          }
+          if (code === 'auth/network-request-failed') {
+            return 'Network error while signing in. Check internet connection and try again.';
+          }
+          if (
+            code === 'auth/user-not-found' ||
+            code === 'auth/invalid-credential' ||
+            code === 'auth/wrong-password'
+          ) {
+            continue;
+          }
+          return err instanceof Error ? err.message : 'Staff login failed.';
+        }
       }
-      try {
-        await saveSubdoc(
-          siteId,
-          'staffUsers',
-          access.staffDocId,
-          { lastLogin: nowDateTimeStr() },
-          true
-        );
-        await saveSubdoc(siteId, 'auditLogs', generateId('login'), {
-          kind: 'LOGIN',
-          dt: nowDateTimeStr(),
-          user: getStaffDisplayName(access) || access.username,
-          location: access.location || siteId,
-          device: 'Direct Outlet Link (No Gmail)',
-          result: 'OK',
-        });
-      } catch {
-        // non-critical log failure
+
+      if (sawRevokedMatch) {
+        return 'This staff login is disabled or revoked by the Outlet Admin.';
       }
-      return null;
+      return 'Invalid Username or Password — or Direct Login is not activated yet for this user (Admin: open Users & Access -> Edit user -> enter password -> Update Operator once).';
     } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
-        return 'Direct Username/Password login is not enabled yet in Firebase Console (Authentication -> Sign-in method -> Email/Password -> Enable).';
-      }
-      if (
-        code === 'auth/user-not-found' ||
-        code === 'auth/invalid-credential' ||
-        code === 'auth/wrong-password'
-      ) {
-        return 'Invalid Username or Password — or Direct Login is not activated yet for this user (Admin: open Users & Access -> Edit user -> enter password -> Update Operator once).';
-      }
       return err instanceof Error ? err.message : 'Staff login failed.';
     }
   };
@@ -1826,6 +1869,13 @@ function InventoryAppInner() {
         request={approvalReq}
         staffUsers={wsData.staffUsers}
         currentUser={staffSession.username}
+        canOwnerApproveFallback={
+          !wsData.staffUsers.some((u) => u.active && u.role === 'ADMIN') &&
+          !isDirectStaffAccount &&
+          (normKey(firebaseUser.email || '') === normKey(wsData.workspace.ownerEmail) ||
+            isPlatformPartnerEmail(firebaseUser.email))
+        }
+        ownerLabel={firebaseUser.email || ''}
         onClose={() => setApprovalReq(null)}
       />
 
@@ -2029,6 +2079,12 @@ function InventoryAppInner() {
               <DataSyncUsersView
                 activeTab={activeTab}
                 data={wsData}
+                isAdmin={
+                  staffSession.role === 'ADMIN' ||
+                  (!isDirectStaffAccount &&
+                    (normKey(firebaseUser.email || '') === normKey(wsData.workspace.ownerEmail) ||
+                      isPlatformPartnerEmail(firebaseUser.email)))
+                }
                 notify={notify}
                 onReload={reloadWorkspaceData}
               />

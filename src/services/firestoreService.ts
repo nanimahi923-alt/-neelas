@@ -979,3 +979,61 @@ export async function removeStaffAccess(workspaceId: string, authUid: string): P
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export async function listStaffAccessDocs(workspaceId: string): Promise<StaffAccessDoc[]> {
+  const safeWs = sanitizeDocId(workspaceId);
+  const q = query(
+    collection(db, 'workspaces', safeWs, 'staffAccess'),
+    where('workspaceId', '==', safeWs),
+    limit(200)
+  );
+  const snap = await getDocsOfflineAware(q, { allowEmptyCacheFallback: true });
+  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StaffAccessDoc, 'id'>) }));
+}
+
+export async function cleanupStaffAccessForUser(
+  workspaceId: string,
+  opts: {
+    authUid?: string;
+    staffDocId?: string;
+    username?: string;
+    keepAuthUid?: string;
+  }
+): Promise<number> {
+  const safeWs = sanitizeDocId(workspaceId);
+  const targetUserNorm = (opts.username || '').trim().toUpperCase();
+  const targetDocId = (opts.staffDocId || '').trim();
+  const keepUid = (opts.keepAuthUid || '').trim();
+  const deleteIds = new Set<string>();
+
+  if (opts.authUid && opts.authUid !== keepUid) {
+    deleteIds.add(sanitizeDocId(opts.authUid));
+  }
+
+  try {
+    const allAccess = await listStaffAccessDocs(safeWs);
+    for (const acc of allAccess) {
+      if (keepUid && acc.id === keepUid) continue;
+      const sameDoc = Boolean(targetDocId && acc.staffDocId === targetDocId);
+      const sameUser = Boolean(
+        targetUserNorm && (acc.username || '').trim().toUpperCase() === targetUserNorm
+      );
+      if (sameDoc || sameUser) {
+        deleteIds.add(acc.id);
+      }
+    }
+  } catch {
+    // Fall back to deleting known authUid directly if list fails
+  }
+
+  let deletedCount = 0;
+  for (const uid of deleteIds) {
+    try {
+      await removeStaffAccess(safeWs, uid);
+      deletedCount += 1;
+    } catch {
+      // ignore individual cleanup errors
+    }
+  }
+  return deletedCount;
+}

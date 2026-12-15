@@ -33,13 +33,18 @@ import { firebaseProjectId, getSecondaryAuth } from '../firebase';
 import {
   batchWriteSubdocs,
   clampStr,
-  removeStaffAccess,
+  cleanupStaffAccessForUser,
   removeSubdoc,
   saveSubdoc,
   updateWorkspaceMeta,
   upsertStaffAccess,
 } from '../services/firestoreService';
-import { deriveStaffAuthSecret, hashPassword, toStaffAuthEmail } from '../utils/crypto';
+import {
+  deriveStaffAuthSecret,
+  hashPassword,
+  MAX_STAFF_AUTH_SLOTS,
+  toStaffAuthEmail,
+} from '../utils/crypto';
 import { generateId, nextLegacyId, normKey, nowDateTimeStr, todayStr } from '../utils/fifo';
 import {
   exportWorkspaceToSqliteBlob,
@@ -61,11 +66,13 @@ import {
 export function DataSyncUsersView({
   activeTab,
   data,
+  isAdmin = true,
   notify,
   onReload,
 }: {
   activeTab: TabKey;
   data: WorkspaceData;
+  isAdmin?: boolean;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
   onReload: () => Promise<void>;
 }) {
@@ -314,11 +321,15 @@ export function DataSyncUsersView({
       notify('error', 'Enter a valid Gmail address.');
       return;
     }
-    const next = Array.from(new Set([...(data.workspace.allowedEmails || []), em])).slice(0, 25);
-    await updateWorkspaceMeta(wsId, { allowedEmails: next });
-    setNewAllowedEmail('');
-    notify('success', `Added ${em}. They can now log in from any WiFi or Mobile Data.`);
-    await onReload();
+    try {
+      const next = Array.from(new Set([...(data.workspace.allowedEmails || []), em])).slice(0, 25);
+      await updateWorkspaceMeta(wsId, { allowedEmails: next });
+      setNewAllowedEmail('');
+      notify('success', `Added ${em}. They can now log in from any WiFi or Mobile Data.`);
+      await onReload();
+    } catch (err) {
+      notify('error', `Failed to add Gmail: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const handleRemoveAllowedEmail = async (em: string) => {
@@ -326,53 +337,95 @@ export function DataSyncUsersView({
       notify('error', 'Owner email cannot be removed.');
       return;
     }
-    const next = (data.workspace.allowedEmails || []).filter((x) => normKey(x) !== normKey(em));
-    await updateWorkspaceMeta(wsId, { allowedEmails: next });
-    notify('info', `Removed ${em}.`);
-    await onReload();
+    try {
+      const next = (data.workspace.allowedEmails || []).filter((x) => normKey(x) !== normKey(em));
+      await updateWorkspaceMeta(wsId, { allowedEmails: next });
+      notify('info', `Removed ${em}.`);
+      await onReload();
+    } catch (err) {
+      notify('error', `Failed to remove Gmail: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const provisionDirectStaffLogin = async (
     targetUsername: string,
     newPlainPassword: string,
-    oldPlainPassword?: string
-  ): Promise<{ uid: string; email: string } | { disabledInConsole: true } | { error: string }> => {
-    const staffEmail = await toStaffAuthEmail(wsId, targetUsername);
-    const staffSecret = await deriveStaffAuthSecret(wsId, targetUsername, newPlainPassword);
+    oldPlainPassword?: string,
+    excludeStaffDocId?: string | null
+  ): Promise<{ uid: string; email: string; slot: number } | { disabledInConsole: true } | { error: string }> => {
+    const busyUids = new Set(
+      data.staffUsers
+        .filter((u) => u.id !== excludeStaffDocId && Boolean(u.authUid))
+        .map((u) => String(u.authUid))
+    );
     const secAuth = getSecondaryAuth();
+    let lastError = '';
     try {
-      const cred = await createUserWithEmailAndPassword(secAuth, staffEmail, staffSecret);
-      return { uid: cred.user.uid, email: staffEmail };
-    } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
-        return { disabledInConsole: true };
-      }
-      if (code === 'auth/email-already-in-use') {
+      for (let slot = 1; slot <= MAX_STAFF_AUTH_SLOTS; slot += 1) {
+        const staffEmail = await toStaffAuthEmail(wsId, targetUsername, slot);
+        const staffSecret = await deriveStaffAuthSecret(wsId, targetUsername, newPlainPassword);
         try {
-          const cred = await signInWithEmailAndPassword(secAuth, staffEmail, staffSecret);
-          return { uid: cred.user.uid, email: staffEmail };
-        } catch {
-          if (oldPlainPassword) {
-            try {
-              const oldSecret = await deriveStaffAuthSecret(wsId, targetUsername, oldPlainPassword);
-              const cred = await signInWithEmailAndPassword(secAuth, staffEmail, oldSecret);
-              await updatePassword(cred.user, staffSecret);
-              return { uid: cred.user.uid, email: staffEmail };
-            } catch {
-              return {
-                error:
-                  'Old password did not match existing Direct Login. Check Current Password or create a new Username.',
-              };
-            }
+          const cred = await createUserWithEmailAndPassword(secAuth, staffEmail, staffSecret);
+          try {
+            localStorage.setItem(
+              `sp_staff_slot_${wsId}_${targetUsername.trim().toLowerCase()}`,
+              String(slot)
+            );
+          } catch {
+            // ignore storage errors
           }
-          return {
-            error:
-              'This username already has a Direct Login with another password. Enter Current Password to change it, or create a new Username.',
-          };
+          return { uid: cred.user.uid, email: staffEmail, slot };
+        } catch (err) {
+          const code = (err as { code?: string })?.code || '';
+          if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+            return { disabledInConsole: true };
+          }
+          if (code === 'auth/too-many-requests') {
+            return { error: 'Too many auth requests right now. Please wait 1 minute and try again.' };
+          }
+          if (code === 'auth/email-already-in-use') {
+            try {
+              const cred = await signInWithEmailAndPassword(secAuth, staffEmail, staffSecret);
+              if (!busyUids.has(cred.user.uid)) {
+                try {
+                  localStorage.setItem(
+                    `sp_staff_slot_${wsId}_${targetUsername.trim().toLowerCase()}`,
+                    String(slot)
+                  );
+                } catch {
+                  // ignore storage errors
+                }
+                return { uid: cred.user.uid, email: staffEmail, slot };
+              }
+            } catch {
+              if (slot === 1 && oldPlainPassword) {
+                try {
+                  const oldSecret = await deriveStaffAuthSecret(
+                    wsId,
+                    targetUsername,
+                    oldPlainPassword
+                  );
+                  const cred = await signInWithEmailAndPassword(secAuth, staffEmail, oldSecret);
+                  await updatePassword(cred.user, staffSecret);
+                  if (!busyUids.has(cred.user.uid)) {
+                    return { uid: cred.user.uid, email: staffEmail, slot };
+                  }
+                } catch {
+                  // Move cleanly to next available slot so Admin is never blocked
+                }
+              }
+            }
+            continue;
+          }
+          lastError = err instanceof Error ? err.message : 'Failed to provision Direct Login.';
+          break;
         }
       }
-      return { error: err instanceof Error ? err.message : 'Failed to provision Direct Login.' };
+      return {
+        error:
+          lastError ||
+          `Could not allocate a fresh Direct Login slot for "${targetUsername}". Try a slightly different Login Username (e.g. ${targetUsername}_1).`,
+      };
     } finally {
       try {
         await signOut(secAuth);
@@ -390,8 +443,31 @@ export function DataSyncUsersView({
       notify('error', 'Staff Name and Login Username are required.');
       return;
     }
-    if (!editingStaffId && sPassword.length < 4) {
+    const existing = data.staffUsers.find((u) => u.id === editingStaffId);
+    const duplicateUser = data.staffUsers.find(
+      (u) => u.id !== editingStaffId && normKey(u.username) === normKey(cleanUser)
+    );
+    if (duplicateUser) {
+      notify(
+        'error',
+        `Login Username "${cleanUser}" already exists in Staff Users below. Click Edit or Delete on that row first.`
+      );
+      return;
+    }
+    const usernameChanged = Boolean(existing && normKey(existing.username) !== normKey(cleanUser));
+    if (!editingStaffId && sPassword.trim().length < 4) {
       notify('error', 'Password must be at least 4 characters.');
+      return;
+    }
+    if (editingStaffId && sPassword.trim().length > 0 && sPassword.trim().length < 4) {
+      notify('error', 'Password must be at least 4 characters.');
+      return;
+    }
+    if (usernameChanged && existing?.authUid && sPassword.trim().length < 4) {
+      notify(
+        'error',
+        `Enter a Password (min 4 chars) to activate Direct Login for the renamed username "${cleanUser}".`
+      );
       return;
     }
     const needsDeptAssign =
@@ -408,19 +484,23 @@ export function DataSyncUsersView({
     }
     setSavingStaff(true);
     try {
-      const existing = data.staffUsers.find((u) => u.id === editingStaffId);
       const targetDocId = editingStaffId || generateId('staff');
       const pwPlain = sPassword.trim();
       const pwHash = pwPlain
         ? await hashPassword(pwPlain)
         : existing?.pwHash || (await hashPassword('123456'));
 
-      let resolvedAuthUid = existing?.authUid;
-      let resolvedAuthEmail = existing?.authEmail;
+      let resolvedAuthUid = usernameChanged ? undefined : existing?.authUid;
+      let resolvedAuthEmail = usernameChanged ? undefined : existing?.authEmail;
       let needsConsoleNotice = false;
 
       if (pwPlain) {
-        const res = await provisionDirectStaffLogin(cleanUser, pwPlain, sOldPassword.trim());
+        const res = await provisionDirectStaffLogin(
+          cleanUser,
+          pwPlain,
+          sOldPassword.trim(),
+          editingStaffId
+        );
         if ('uid' in res) {
           resolvedAuthUid = res.uid;
           resolvedAuthEmail = res.email;
@@ -441,6 +521,7 @@ export function DataSyncUsersView({
         .slice(0, 30);
       const primaryDept = cleanDepts[0] || '';
       const locDefault = cleanDepts.length > 0 ? cleanDepts.join(', ') : 'Main Store';
+      const resolvedAllowedTabs = sRole === 'ADMIN' ? [] : sAllowedTabs.slice(0, 30);
       const payload: Record<string, unknown> = {
         username: cleanUser,
         displayName: cleanName,
@@ -451,7 +532,7 @@ export function DataSyncUsersView({
         department: primaryDept,
         assignedDepartments: cleanDepts,
         location: clampStr(sLocation || locDefault, 120),
-        allowedTabs: sAllowedTabs.slice(0, 30),
+        allowedTabs: resolvedAllowedTabs,
         active: activeState,
         createdAt: existing?.createdAt || nowDateTimeStr(),
         lastLogin: existing?.lastLogin || '',
@@ -464,6 +545,21 @@ export function DataSyncUsersView({
         payload,
         Boolean(editingStaffId)
       );
+
+      // Clean up any stale or replaced staffAccess entries for this user / old username
+      await cleanupStaffAccessForUser(wsId, {
+        authUid: existing?.authUid,
+        staffDocId: targetDocId,
+        username: existing?.username || cleanUser,
+        keepAuthUid: resolvedAuthUid,
+      });
+      if (usernameChanged) {
+        await cleanupStaffAccessForUser(wsId, {
+          username: cleanUser,
+          keepAuthUid: resolvedAuthUid,
+        });
+      }
+
       if (resolvedAuthUid) {
         await upsertStaffAccess(wsId, resolvedAuthUid, {
           staffDocId: targetDocId,
@@ -473,7 +569,7 @@ export function DataSyncUsersView({
           department: primaryDept,
           assignedDepartments: cleanDepts,
           location: clampStr(sLocation || locDefault, 120),
-          allowedTabs: sAllowedTabs.slice(0, 30),
+          allowedTabs: resolvedAllowedTabs,
           active: activeState,
         });
       }
@@ -500,6 +596,8 @@ export function DataSyncUsersView({
       setSAssignedDepts([]);
       setSAllowedTabs([]);
       await onReload();
+    } catch (err) {
+      notify('error', `Failed to save operator: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSavingStaff(false);
     }
@@ -927,6 +1025,31 @@ export function DataSyncUsersView({
               </div>
             </div>
           ) : null}
+          {!data.staffUsers.some((u) => u.active && u.role === 'ADMIN') ? (
+            <div className="p-3 rounded-md bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>No Active ADMIN Operator Found:</strong> Create an <strong>ADMIN</strong>{' '}
+                login so Admin has full access across all tabs, approvals, and deletes.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingStaffId(null);
+                  setSDisplayName('ADMIN');
+                  setSUsername('ADMIN');
+                  setSPassword('');
+                  setSOldPassword('');
+                  setSRole('ADMIN');
+                  setSAssignedDepts([]);
+                  setSAllowedTabs([]);
+                  setSLocation(data.workspace.restaurantName || 'Main Store');
+                }}
+                className="px-2.5 py-1 rounded bg-amber-800 text-white font-semibold hover:bg-amber-900 cursor-pointer shrink-0"
+              >
+                Pre-fill ADMIN Login →
+              </button>
+            </div>
+          ) : null}
           <form onSubmit={handleSaveStaff} className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -954,45 +1077,29 @@ export function DataSyncUsersView({
                   value={sUsername}
                   onChange={(e) => setSUsername(e.target.value)}
                   placeholder="e.g. KISHORE or BAR_KISHORE"
-                  disabled={Boolean(editingStaffId && data.staffUsers.find((u) => u.id === editingStaffId)?.authUid)}
                 />
               </div>
               <div>
                 <label className={labelCls}>
-                  {editingStaffId ? 'Password (enter to activate/change)' : 'Password *'}
+                  {editingStaffId ? 'New Password (optional — resets anytime)' : 'Password *'}
                 </label>
                 <input
                   type="password"
                   className={inputCls}
                   value={sPassword}
                   onChange={(e) => setSPassword(e.target.value)}
-                  placeholder="Min 4 chars"
+                  placeholder={editingStaffId ? 'Leave blank to keep existing' : 'Min 4 chars'}
                 />
               </div>
-              {editingStaffId &&
-              data.staffUsers.find((u) => u.id === editingStaffId)?.authUid &&
-              sPassword.trim().length > 0 ? (
-                <div>
-                  <label className={labelCls}>Current Password (only needed when changing password)</label>
-                  <input
-                    type="password"
-                    className={inputCls}
-                    value={sOldPassword}
-                    onChange={(e) => setSOldPassword(e.target.value)}
-                    placeholder="Enter previous password to update"
-                  />
-                </div>
-              ) : (
-                <div>
-                  <label className={labelCls}>Location</label>
-                  <input
-                    type="text"
-                    className={inputCls}
-                    value={sLocation}
-                    onChange={(e) => setSLocation(e.target.value)}
-                  />
-                </div>
-              )}
+              <div>
+                <label className={labelCls}>Location</label>
+                <input
+                  type="text"
+                  className={inputCls}
+                  value={sLocation}
+                  onChange={(e) => setSLocation(e.target.value)}
+                />
+              </div>
               <div className="sm:col-span-2">
                 <label className={labelCls}>Role</label>
                 <select
@@ -1001,11 +1108,16 @@ export function DataSyncUsersView({
                   onChange={(e) => {
                     const nextRole = e.target.value as StaffRole;
                     setSRole(nextRole);
+                    if (nextRole === 'ADMIN') {
+                      setSAllowedTabs([]);
+                      if (!editingStaffId) setSAssignedDepts([]);
+                      return;
+                    }
                     if (!editingStaffId) {
                       const suggested = suggestDeptsForRole(nextRole);
                       if (suggested.length > 0) {
                         setSAssignedDepts(suggested);
-                      } else if (nextRole === 'ADMIN' || nextRole === 'STORE') {
+                      } else if (nextRole === 'STORE') {
                         setSAssignedDepts([]);
                       }
                     }
@@ -1018,7 +1130,9 @@ export function DataSyncUsersView({
                   ))}
                 </select>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  {sRole === 'BAR_MANAGER'
+                  {sRole === 'ADMIN'
+                    ? 'Admin (Full Access): unrestricted access to every tab, approval, edit, and delete.'
+                    : sRole === 'BAR_MANAGER'
                     ? 'Bar Manager: approves ONLY Bar department requisitions (Bar requests submitted by Bar Manager auto-approve to Store).'
                     : sRole === 'SERVICE_MANAGER'
                     ? 'Service Manager: approves ONLY Service / Housekeeping requisitions (own requests auto-approve to Store).'
@@ -1031,19 +1145,6 @@ export function DataSyncUsersView({
                     : 'Full role access per selected tabs below.'}
                 </p>
               </div>
-              {editingStaffId &&
-              data.staffUsers.find((u) => u.id === editingStaffId)?.authUid &&
-              sPassword.trim().length > 0 ? (
-                <div className="sm:col-span-2">
-                  <label className={labelCls}>Location</label>
-                  <input
-                    type="text"
-                    className={inputCls}
-                    value={sLocation}
-                    onChange={(e) => setSLocation(e.target.value)}
-                  />
-                </div>
-              ) : null}
             </div>
 
             <div>
@@ -1369,20 +1470,52 @@ export function DataSyncUsersView({
                         onClick={() =>
                           setConfirmState({
                             open: true,
-                            title: 'Delete Staff User',
-                            message: `Delete operator ${u.username}?`,
+                            title: 'Delete Staff User & Login',
+                            message: `Delete operator ${u.username} and revoke its login access?`,
                             onConfirm: async () => {
                               setConfirmState((s) => ({ ...s, open: false }));
-                              await removeSubdoc(wsId, 'staffUsers', u.id);
-                              if (u.authUid) {
-                                await removeStaffAccess(wsId, u.authUid);
+                              try {
+                                await removeSubdoc(wsId, 'staffUsers', u.id);
+                                await cleanupStaffAccessForUser(wsId, {
+                                  authUid: u.authUid,
+                                  staffDocId: u.id,
+                                  username: u.username,
+                                });
+                                try {
+                                  localStorage.removeItem(
+                                    `sp_staff_slot_${wsId}_${u.username.trim().toLowerCase()}`
+                                  );
+                                } catch {
+                                  // ignore storage errors
+                                }
+                                if (editingStaffId === u.id) {
+                                  setEditingStaffId(null);
+                                  setSDisplayName('');
+                                  setSUsername('');
+                                  setSPassword('');
+                                  setSOldPassword('');
+                                  setSRole('STORE');
+                                  setSAssignedDepts([]);
+                                  setSAllowedTabs([]);
+                                }
+                                notify(
+                                  'success',
+                                  `Deleted ${u.username} and revoked login. You can reuse this username anytime.`
+                                );
+                                await onReload();
+                              } catch (err) {
+                                notify(
+                                  'error',
+                                  `Could not delete ${u.username}: ${
+                                    err instanceof Error ? err.message : String(err)
+                                  }`
+                                );
                               }
-                              notify('success', `Deleted ${u.username}.`);
-                              await onReload();
                             },
                           })
                         }
                         className={btnDangerCls}
+                        title={`Delete ${u.username}`}
                       >
                         <Trash2 className="w-3 h-3" />
                       </button>
@@ -1399,8 +1532,45 @@ export function DataSyncUsersView({
       {/* Audit Log */}
       {data.auditLogs.length > 0 ? (
         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 text-sm font-semibold text-slate-900">
-            Recent Login & Admin Approval History
+          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-3">
+            <span className="text-sm font-semibold text-slate-900">
+              Recent Login &amp; Admin Approval History
+            </span>
+            {isAdmin ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setConfirmState({
+                    open: true,
+                    title: 'Clear Login & Approval History',
+                    message: `Delete all ${data.auditLogs.length} login & approval history entries?`,
+                    onConfirm: async () => {
+                      setConfirmState((s) => ({ ...s, open: false }));
+                      try {
+                        await Promise.all(
+                          data.auditLogs.map((logItem) =>
+                            removeSubdoc(wsId, 'auditLogs', logItem.id)
+                          )
+                        );
+                        notify('success', 'Cleared login & approval history.');
+                        await onReload();
+                      } catch (err) {
+                        notify(
+                          'error',
+                          `Failed to clear history: ${
+                            err instanceof Error ? err.message : String(err)
+                          }`
+                        );
+                      }
+                    },
+                  })
+                }
+                className={btnDangerCls}
+              >
+                <Trash2 className="w-3 h-3" />
+                Clear History
+              </button>
+            ) : null}
           </div>
           <div className="overflow-x-auto max-h-64">
             <table className="w-full text-xs text-left">
@@ -1412,6 +1582,7 @@ export function DataSyncUsersView({
                   <th className="px-3.5 py-2">Approved By</th>
                   <th className="px-3.5 py-2">Action / Device</th>
                   <th className="px-3.5 py-2">Result</th>
+                  {isAdmin ? <th className="px-3.5 py-2 text-right">Delete</th> : null}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1426,6 +1597,31 @@ export function DataSyncUsersView({
                       <td className="px-3.5 py-2">{l.approvedBy || '-'}</td>
                       <td className="px-3.5 py-2 text-slate-600">{l.action || l.device || '-'}</td>
                       <td className="px-3.5 py-2 font-medium">{l.result || 'OK'}</td>
+                      {isAdmin ? (
+                        <td className="px-3.5 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await removeSubdoc(wsId, 'auditLogs', l.id);
+                                notify('success', `Deleted history log for ${l.user}.`);
+                                await onReload();
+                              } catch (err) {
+                                notify(
+                                  'error',
+                                  `Could not delete log: ${
+                                    err instanceof Error ? err.message : String(err)
+                                  }`
+                                );
+                              }
+                            }}
+                            className="text-red-600 hover:text-red-800 p-1 cursor-pointer"
+                            title="Delete history entry"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      ) : null}
                     </tr>
                   ))}
               </tbody>

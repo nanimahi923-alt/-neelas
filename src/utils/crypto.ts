@@ -63,9 +63,16 @@ async function sha256Hex(input: string): Promise<string> {
 }
 
 export const STAFF_AUTH_EMAIL_DOMAIN = 'staff.neelas.app';
+export const MAX_STAFF_AUTH_SLOTS = 8;
 
-export async function toStaffAuthEmail(workspaceId: string, username: string): Promise<string> {
-  const norm = `${workspaceId.trim()}:${username.trim().toLowerCase()}`;
+export async function toStaffAuthEmail(
+  workspaceId: string,
+  username: string,
+  slot = 1
+): Promise<string> {
+  const safeSlot = Number.isFinite(slot) && slot > 1 ? Math.floor(slot) : 1;
+  const suffix = safeSlot > 1 ? `:v${safeSlot}` : '';
+  const norm = `${workspaceId.trim()}:${username.trim().toLowerCase()}${suffix}`;
   const hash = await sha256Hex(`neela_staff_email_v1:${norm}`);
   return `stf_${hash.slice(0, 24)}@${STAFF_AUTH_EMAIL_DOMAIN}`;
 }

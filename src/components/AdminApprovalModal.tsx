@@ -14,11 +14,15 @@ export function AdminApprovalModal({
   request,
   staffUsers,
   currentUser,
+  canOwnerApproveFallback = false,
+  ownerLabel = '',
   onClose,
 }: {
   request: ApprovalRequest | null;
   staffUsers: StaffUserDoc[];
   currentUser: string;
+  canOwnerApproveFallback?: boolean;
+  ownerLabel?: string;
   onClose: () => void;
 }) {
   const [username, setUsername] = useState('');
@@ -95,6 +99,27 @@ export function AdminApprovalModal({
         </p>
         {request.detail ? (
           <p className="mt-1 text-xs text-slate-500">{request.detail}</p>
+        ) : null}
+
+        {canOwnerApproveFallback ? (
+          <div className="mt-3 p-3 rounded-md bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-2">
+            <div>
+              No active <strong>ADMIN</strong> operator is configured in Users &amp; Access. Signed-in
+              Outlet Owner (<strong>{ownerLabel || 'Owner'}</strong>) can approve directly:
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setUsername('');
+                setPassword('');
+                request.resolve(ownerLabel || 'OWNER');
+                onClose();
+              }}
+              className="px-3 py-1.5 rounded bg-amber-800 text-white font-semibold hover:bg-amber-900 cursor-pointer"
+            >
+              Approve as Outlet Owner
+            </button>
+          </div>
         ) : null}
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-3">

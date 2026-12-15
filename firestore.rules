@@ -680,7 +680,7 @@ service cloud.firestore {
             (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['restaurantName', 'mode', 'allowedEmails', 'backgroundTheme', 'nonMovingThresholdDays', 'execChefWhatsapp', 'storeManagerWhatsapp', 'nonMovingLastSentDate', 'updatedAt'])) ||
             (tokenEmail() != '' && existing().allowedEmails is list && (tokenEmail() in existing().allowedEmails || tokenEmailLower() in existing().allowedEmails) && incoming().diff(existing()).affectedKeys().hasOnly(['restaurantName', 'mode', 'allowedEmails', 'backgroundTheme', 'nonMovingThresholdDays', 'execChefWhatsapp', 'storeManagerWhatsapp', 'nonMovingLastSentDate', 'updatedAt']))
           )) ||
-          (isWorkspaceStaffAdmin(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['restaurantName', 'mode', 'backgroundTheme', 'nonMovingThresholdDays', 'execChefWhatsapp', 'storeManagerWhatsapp', 'nonMovingLastSentDate', 'updatedAt'])) ||
+          (isWorkspaceStaffAdmin(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['restaurantName', 'mode', 'allowedEmails', 'backgroundTheme', 'nonMovingThresholdDays', 'execChefWhatsapp', 'storeManagerWhatsapp', 'nonMovingLastSentDate', 'updatedAt'])) ||
           (isWorkspaceMember(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['nonMovingLastSentDate', 'updatedAt']))
         );
       allow delete: if isValidId(workspaceId) && isAdmin();
@@ -868,7 +868,8 @@ service cloud.firestore {
         allow get: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
         allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && isWorkspaceMember(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId) && isValidAuditLog(incoming(), workspaceId);
-        allow update, delete: if isValidId(workspaceId) && isValidId(docId) && isAdmin();
+        allow update: if isValidId(workspaceId) && isValidId(docId) && isAdmin();
+        allow delete: if isValidId(workspaceId) && isValidId(docId) && canManageStaff(workspaceId);
       }
 
       match /partyEvents/{docId} {
