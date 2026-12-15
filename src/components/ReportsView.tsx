@@ -10,6 +10,7 @@ import {
   todayStr,
   vendorInvoiceGroups,
 } from '../utils/fifo';
+import { isExpenseCategoryName } from '../utils/itemClassification';
 import { exportRowsToExcel } from '../utils/sqliteBridge';
 import { btnPrimaryCls, btnSecondaryCls, inputCls, labelCls, SectionHeader, selectCls } from './UiPrimitives';
 
@@ -794,10 +795,9 @@ export function ReportsView({
       ? data.purchases
           .filter((p) => {
             if (!inRange(p.dt)) return false;
-            const ck = normKey(itemCatMap.get(normKey(p.item)) || p.category);
-            const isExpItem =
-              ck === 'EXPENSES' || ck === 'TRANSPORT CHARGES' || ck === 'DELIVERY CHARGES';
-            if (!isExpItem) return false;
+            const rawCat = itemCatMap.get(normKey(p.item)) || p.category;
+            const ck = normKey(rawCat);
+            if (!isExpenseCategoryName(rawCat, data.categories)) return false;
             if (catFilter !== 'ALL' && ck !== normKey(catFilter)) return false;
             if (vendorFilter !== 'ALL' && normKey(p.supplier) !== normKey(vendorFilter)) return false;
             return effectiveDeptFilter === 'ALL' || effectiveDeptFilter === 'STORE / GRN';

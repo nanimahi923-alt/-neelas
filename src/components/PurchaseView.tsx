@@ -51,9 +51,11 @@ import { buildWhatsappHref } from '../utils/nonMovingAlerts';
 import {
   classifyItemNature,
   hasPendingMandatoryApprovals,
+  isExpenseCategoryName,
   isMainKitchenDepartment,
   itemNatureLabel,
   STANDARD_HOTEL_TAXONOMY,
+  STANDARD_SUBCAT_LOOKUP,
   type ItemNature,
 } from '../utils/itemClassification';
 import {
@@ -932,15 +934,14 @@ export function PurchaseView({
 
       const existingCat = data.categories.find((c) => normKey(c.name) === normKey(cleanCat));
       if (!existingCat) {
-        const catUp = normKey(cleanCat);
+        const stdCat = STANDARD_SUBCAT_LOOKUP.get(normKey(cleanCat));
         const parentCat =
-          resolvedNature === 'PERISHABLE'
+          stdCat?.primaryName ||
+          (resolvedNature === 'PERISHABLE'
             ? 'PERISHABLE'
-            : resolvedNature === 'GENERAL'
-            ? catUp.includes('TRANSPORT') || catUp.includes('DELIVERY') || catUp === 'EXPENSES'
-              ? 'EXPENSES'
-              : 'PROVISION'
-            : 'NON-PERISHABLE';
+            : isExpenseCategoryName(cleanCat, data.categories)
+            ? 'EXPENSES'
+            : 'PROVISION');
         ops.push({
           sub: 'categories',
           docId: sanitizeDocId(`cat_${normKey(cleanCat)}`),
@@ -4686,9 +4687,9 @@ export function PurchaseView({
                       )}
                       )
                     </option>
-                    <option value="DRY_GROCERY">Non-Perishable</option>
-                    <option value="PERISHABLE">Perishable (Main Kitchen Requisition)</option>
-                    <option value="GENERAL">Provision / Expenses</option>
+                    <option value="PERISHABLE">Perishable (Meat, Sea Food, Cheese & Frozen, Veg, Fruits)</option>
+                    <option value="DRY_GROCERY">Provision - Food & Beverages (Grocery, Beverages)</option>
+                    <option value="GENERAL">Provision / Expenses (HK, Stationery, Packaging, Gas, Ice, Charcoal, Charges)</option>
                   </select>
                 </div>
               </div>
@@ -5029,27 +5030,60 @@ export function PurchaseView({
                       </button>
                     ) : null}
                   </div>
-                  <div className="max-h-28 overflow-y-auto bg-slate-50 border border-slate-200 rounded p-2 grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                    {sortedCats.map((c) => {
-                      const checked = nvCats.includes(c.name);
+                  <div className="max-h-40 overflow-y-auto bg-slate-50 border border-slate-200 rounded p-2.5 space-y-2">
+                    {(['PERISHABLE', 'PROVISION', 'EXPENSES', 'OTHER'] as const).map((grpName) => {
+                      const groupCats = sortedCats.filter((c) => {
+                        const ck = normKey(c.name);
+                        if (
+                          (ck === 'PERISHABLE' || ck === 'PROVISION' || ck === 'EXPENSES' || ck === 'NON-PERISHABLE') &&
+                          !data.items.some((i) => normKey(i.category) === ck)
+                        ) {
+                          return false;
+                        }
+                        const std = STANDARD_SUBCAT_LOOKUP.get(ck);
+                        const pUp = normKey(c.parentCategory || '');
+                        const bucket =
+                          std?.primaryName ||
+                          (pUp === 'PERISHABLE' || pUp === 'PROVISION' || pUp === 'EXPENSES'
+                            ? pUp
+                            : isExpenseCategoryName(c.name, data.categories)
+                            ? 'EXPENSES'
+                            : classifyItemNature({ category: c.name, itemNature: c.itemNature }, undefined, data.categories) === 'PERISHABLE'
+                            ? 'PERISHABLE'
+                            : 'PROVISION');
+                        return bucket === grpName;
+                      });
+                      if (!groupCats.length) return null;
                       return (
-                        <label
-                          key={c.id}
-                          className="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer truncate"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) =>
-                              setNvCats((prev) =>
-                                e.target.checked
-                                  ? [...prev, c.name]
-                                  : prev.filter((x) => x !== c.name)
-                              )
-                            }
-                          />
-                          <span className="truncate">{c.name}</span>
-                        </label>
+                        <div key={grpName} className="space-y-1">
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200 pb-0.5">
+                            {grpName}
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                            {groupCats.map((c) => {
+                              const checked = nvCats.some((x) => normKey(x) === normKey(c.name));
+                              return (
+                                <label
+                                  key={c.id}
+                                  className="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer truncate"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) =>
+                                      setNvCats((prev) =>
+                                        e.target.checked
+                                          ? Array.from(new Set([...prev, c.name]))
+                                          : prev.filter((x) => normKey(x) !== normKey(c.name))
+                                      )
+                                    }
+                                  />
+                                  <span className="truncate">{c.name}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
                       );
                     })}
                   </div>

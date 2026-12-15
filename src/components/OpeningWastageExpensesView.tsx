@@ -874,10 +874,13 @@ export function OpeningWastageExpensesView({
 
   // ==================== EXPENSES ====================
   const EXPENSE_PRESETS = [
+    'GAS',
+    'ICE',
+    'CHARCOAL',
     'TRANSPORT CHARGES',
     'DELIVERY CHARGES',
+    'DJ & EVENTS',
     'ELECTRICITY',
-    'GAS / FUEL',
     'RENT',
     'SALARIES & WAGES',
     'REPAIRS & MAINTENANCE',

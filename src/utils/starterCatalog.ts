@@ -1,5 +1,6 @@
 import { clampStr, SubcollectionName } from '../services/firestoreService';
 import { normKey, sanitizeDocId } from './fifo';
+import { resolveStandardCategoryTarget, STANDARD_HOTEL_TAXONOMY } from './itemClassification';
 
 export const REFERENCE_CATEGORIES = [
   'VEGETABLES',
@@ -252,16 +253,28 @@ export function buildStarterCatalogOps(): {
 }[] {
   const ops: { sub: SubcollectionName; docId: string; data: Record<string, unknown> }[] = [];
 
-  REFERENCE_CATEGORIES.forEach((cat, idx) => {
-    ops.push({
-      sub: 'categories',
-      docId: sanitizeDocId(`cat_${normKey(cat)}`),
-      data: { legacyId: idx + 1, name: clampStr(cat, 120) },
+  let catIdx = 1;
+  STANDARD_HOTEL_TAXONOMY.forEach((grp) => {
+    grp.subCategories.forEach((sub) => {
+      ops.push({
+        sub: 'categories',
+        docId: sanitizeDocId(`cat_${normKey(sub.name)}`),
+        data: {
+          legacyId: catIdx++,
+          name: clampStr(sub.name, 120),
+          parentCategory: grp.primaryName,
+          itemNature: sub.nature || grp.nature,
+        },
+      });
     });
   });
 
-  AUDITED_ITEMS.forEach(([name, category], idx) => {
-    const uom = inferUom(name, category);
+  AUDITED_ITEMS.forEach(([name, rawCategory], idx) => {
+    const uom = inferUom(name, rawCategory);
+    const resolved = resolveStandardCategoryTarget(rawCategory);
+    const category = resolved ? resolved.category : rawCategory;
+    const subCategory = resolved?.subCategory || '';
+    const itemNature = resolved?.nature;
     ops.push({
       sub: 'items',
       docId: sanitizeDocId(`item_${normKey(name)}`),
@@ -271,6 +284,8 @@ export function buildStarterCatalogOps(): {
         department: '',
         brand: '',
         category: clampStr(category, 120),
+        ...(subCategory ? { subCategory: clampStr(subCategory, 120) } : {}),
+        ...(itemNature ? { itemNature } : {}),
         packSize: 'LOOSE',
         packQty: 1,
         packCapacityUom: uom,
