@@ -516,7 +516,8 @@ export function DashboardView({
       }
 
       if (sum.value > 0 || sum.closing > 0) {
-        const cat = (it.category || 'UNCATEGORIZED').trim() || 'UNCATEGORIZED';
+        const mainCat = (it.category || 'UNCATEGORIZED').trim() || 'UNCATEGORIZED';
+        const cat = it.subCategory ? `${mainCat} · ${it.subCategory.trim()}` : mainCat;
         const prev = catStockMap.get(cat) || { value: 0, count: 0 };
         prev.value += sum.value;
         prev.count += 1;

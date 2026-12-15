@@ -10,7 +10,12 @@ import {
   todayStr,
   vendorInvoiceGroups,
 } from '../utils/fifo';
-import { isExpenseCategoryName } from '../utils/itemClassification';
+import {
+  isExpenseCategoryName,
+  STANDARD_HOTEL_TAXONOMY,
+  STANDARD_PRIMARY_CATEGORIES,
+  STANDARD_SUBCAT_LOOKUP,
+} from '../utils/itemClassification';
 import { exportRowsToExcel } from '../utils/sqliteBridge';
 import { btnPrimaryCls, btnSecondaryCls, inputCls, labelCls, SectionHeader, selectCls } from './UiPrimitives';
 
@@ -130,6 +135,20 @@ export function ReportsView({
     return map;
   }, [data.items]);
 
+  const itemSubCatMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const i of data.items) {
+      if (i.name && i.subCategory) map.set(normKey(i.name), i.subCategory);
+    }
+    return map;
+  }, [data.items]);
+
+  const matchesCategoryFilter = (cat?: string, subCat?: string) => {
+    if (catFilter === 'ALL') return true;
+    const fk = normKey(catFilter);
+    return normKey(cat || '') === fk || normKey(subCat || '') === fk;
+  };
+
   const itemHsnMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const i of data.items) {
@@ -149,7 +168,7 @@ export function ReportsView({
       const cols = ['Item', 'Category', 'Vendor', 'UOM', 'Opening', 'Purchased', 'Issued', 'Wastage', 'Closing', 'Value (₹)'];
       const rows = [...data.items]
         .filter((i) => {
-          if (catFilter !== 'ALL' && normKey(i.category) !== normKey(catFilter)) return false;
+          if (!matchesCategoryFilter(i.category, i.subCategory)) return false;
           if (effectiveDeptFilter !== 'ALL' && normKey(i.department) !== normKey(effectiveDeptFilter)) return false;
           if (isDeptScoped && i.department && !assignedDeptKeys.has(normKey(i.department))) return false;
           if (vendorFilter !== 'ALL') {
@@ -172,7 +191,7 @@ export function ReportsView({
           const displayVendor = vendorFilter !== 'ALL' ? vendorFilter : vInfo?.primary || '-';
           return [
             i.name,
-            i.category,
+            i.subCategory ? `${i.category} · ${i.subCategory}` : i.category,
             displayVendor,
             i.uom,
             Number(s.opening.toFixed(3)),
@@ -364,7 +383,12 @@ export function ReportsView({
           }
           if (
             catFilter !== 'ALL' &&
-            !g.lines.some((l) => normKey(l.category || itemCatMap.get(normKey(l.item))) === normKey(catFilter))
+            !g.lines.some((l) =>
+              matchesCategoryFilter(
+                itemCatMap.get(normKey(l.item)) || l.category,
+                itemSubCatMap.get(normKey(l.item))
+              )
+            )
           ) {
             return false;
           }
@@ -407,8 +431,9 @@ export function ReportsView({
           if (!inRange(p.dt)) return false;
           if (vendorFilter !== 'ALL' && normKey(p.supplier) !== normKey(vendorFilter)) return false;
           if (effectiveDeptFilter !== 'ALL' && normKey(p.purchaseDepartment) !== normKey(effectiveDeptFilter)) return false;
-          const cat = p.category || itemCatMap.get(normKey(p.item)) || '';
-          if (catFilter !== 'ALL' && normKey(cat) !== normKey(catFilter)) return false;
+          const cat = itemCatMap.get(normKey(p.item)) || p.category || '';
+          const subCat = itemSubCatMap.get(normKey(p.item)) || '';
+          if (!matchesCategoryFilter(cat, subCat)) return false;
           return true;
         })
         .sort((a, b) => (a.dt > b.dt ? -1 : a.dt < b.dt ? 1 : (b.invoice || '').localeCompare(a.invoice || '')))
@@ -416,6 +441,8 @@ export function ReportsView({
           const base = Number(p.qty || 0) * Number(p.rate || 0);
           const tot = base * (1 + Number(p.gst || 0) / 100);
           const mode = (p.purchaseType || 'CREDIT').toUpperCase();
+          const cat = itemCatMap.get(normKey(p.item)) || p.category || '-';
+          const subCat = itemSubCatMap.get(normKey(p.item)) || '';
           return [
             p.dt,
             p.grnNo || '-',
@@ -424,7 +451,7 @@ export function ReportsView({
             mode,
             p.item,
             p.hsnCode || itemHsnMap.get(normKey(p.item)) || '-',
-            p.category || itemCatMap.get(normKey(p.item)) || '-',
+            subCat ? `${cat} · ${subCat}` : cat,
             Number(Number(p.qty || 0).toFixed(3)),
             p.uom || p.packSize || '',
             Number(Number(p.rate || 0).toFixed(2)),
@@ -455,7 +482,7 @@ export function ReportsView({
         .filter((i) => {
           if (!inRange(i.dt)) return false;
           if (!matchesDept(i.department)) return false;
-          if (catFilter !== 'ALL' && normKey(itemCatMap.get(normKey(i.item))) !== normKey(catFilter)) return false;
+          if (!matchesCategoryFilter(itemCatMap.get(normKey(i.item)), itemSubCatMap.get(normKey(i.item)))) return false;
           if (vendorFilter !== 'ALL') {
             const vInfo = itemVendorMap.get(normKey(i.item));
             if (!vInfo || !vInfo.all.has(normKey(vendorFilter))) return false;
@@ -538,7 +565,7 @@ export function ReportsView({
       const rows = data.wastage
         .filter((w) => {
           if (!inRange(w.dt)) return false;
-          if (catFilter !== 'ALL' && normKey(itemCatMap.get(normKey(w.item))) !== normKey(catFilter)) return false;
+          if (!matchesCategoryFilter(itemCatMap.get(normKey(w.item)), itemSubCatMap.get(normKey(w.item)))) return false;
           if (vendorFilter !== 'ALL') {
             const vInfo = itemVendorMap.get(normKey(w.item));
             if (!vInfo || !vInfo.all.has(normKey(vendorFilter))) return false;
@@ -774,29 +801,33 @@ export function ReportsView({
           .filter((p) => {
             if (!inRange(p.dt)) return false;
             const rawCat = itemCatMap.get(normKey(p.item)) || p.category;
-            const ck = normKey(rawCat);
-            if (!isExpenseCategoryName(rawCat, data.categories)) return false;
-            if (catFilter !== 'ALL' && ck !== normKey(catFilter)) return false;
+            const rawSub = itemSubCatMap.get(normKey(p.item)) || '';
+            if (!isExpenseCategoryName(rawCat, data.categories, rawSub)) return false;
+            if (!matchesCategoryFilter(rawCat, rawSub)) return false;
             if (vendorFilter !== 'ALL' && normKey(p.supplier) !== normKey(vendorFilter)) return false;
             return effectiveDeptFilter === 'ALL' || effectiveDeptFilter === 'STORE / GRN';
           })
-          .map((p) => ({
-            dt: p.dt,
-            row: [
-              p.dt,
-              itemCatMap.get(normKey(p.item)) || p.category || 'EXPENSES',
-              'STORE / GRN',
-              `${p.item} · Inv ${p.invoice} (${p.supplier})`,
-              Number((Number(p.qty || 0) * Number(p.rate || 0)).toFixed(2)),
-            ] as (string | number)[],
-          }))
+          .map((p) => {
+            const rawCat = itemCatMap.get(normKey(p.item)) || p.category || 'EXPENSES';
+            const rawSub = itemSubCatMap.get(normKey(p.item)) || '';
+            return {
+              dt: p.dt,
+              row: [
+                p.dt,
+                rawSub || rawCat,
+                'STORE / GRN',
+                `${p.item} · Inv ${p.invoice} (${p.supplier})`,
+                Number((Number(p.qty || 0) * Number(p.rate || 0)).toFixed(2)),
+              ] as (string | number)[],
+            };
+          })
       : [];
 
     const rows = [...manualRows, ...attendanceRows, ...grnTransportRows, ...grnExpenseLineRows]
       .sort((a, b) => (a.dt > b.dt ? -1 : 1))
       .map((x) => x.row);
     return { columns: cols, rows };
-  }, [reportType, data, fromDt, toDt, effectiveDeptFilter, isDeptScoped, assignedDeptKeys, catFilter, vendorFilter, itemVendorMap, itemCatMap, itemHsnMap]);
+  }, [reportType, data, fromDt, toDt, effectiveDeptFilter, isDeptScoped, assignedDeptKeys, catFilter, vendorFilter, itemVendorMap, itemCatMap, itemSubCatMap, itemHsnMap]);
 
   const filteredRows = useMemo(() => {
     const tokens = searchQuery
@@ -926,7 +957,30 @@ export function ReportsView({
             <label className={labelCls}>Category</label>
             <select className={selectCls} value={catFilter} onChange={(e) => setCatFilter(e.target.value)}>
               <option value="ALL">All Categories</option>
-              {data.categories.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
+              <optgroup label="Main Categories">
+                {STANDARD_HOTEL_TAXONOMY.map((g) => (
+                  <option key={`rep_m_${g.primaryName}`} value={g.primaryName}>
+                    {g.primaryName}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Sub-Categories">
+                {Array.from(
+                  new Set([
+                    ...STANDARD_HOTEL_TAXONOMY.flatMap((g) => g.subCategories.map((s) => s.name)),
+                    ...data.categories
+                      .map((c) => c.name)
+                      .filter((n) => !STANDARD_PRIMARY_CATEGORIES.has(normKey(n)) && normKey(n) !== 'UNCATEGORIZED'),
+                  ])
+                )
+                  .filter((n) => STANDARD_SUBCAT_LOOKUP.has(normKey(n)) || data.categories.some((c) => normKey(c.name) === normKey(n)))
+                  .sort((a, b) => a.localeCompare(b))
+                  .map((sc) => (
+                    <option key={`rep_s_${sc}`} value={sc}>
+                      {sc}
+                    </option>
+                  ))}
+              </optgroup>
             </select>
           </div>
           <div>

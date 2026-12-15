@@ -55,7 +55,9 @@ import {
   isExpenseCategoryName,
   isMainKitchenDepartment,
   itemNatureLabel,
+  resolveStandardCategoryTarget,
   STANDARD_HOTEL_TAXONOMY,
+  STANDARD_PRIMARY_CATEGORIES,
   STANDARD_SUBCAT_LOOKUP,
   type ItemNature,
 } from '../utils/itemClassification';
@@ -338,14 +340,32 @@ export function PurchaseView({
   const quickEffectiveCategory =
     niCategory === '__NEW__' ? niNewCategoryName.trim().toUpperCase() : niCategory;
 
-  const quickSubCategorySuggestions = useMemo(() => {
-    const catKey = normKey(quickEffectiveCategory);
-    const out = new Set<string>();
+  const quickPrimaryCategories = useMemo(() => {
+    const order = ['PERISHABLE', 'PROVISION', 'EXPENSES'];
+    const map = new Map<string, string>();
+    for (const grp of STANDARD_HOTEL_TAXONOMY) {
+      map.set(normKey(grp.primaryName), grp.primaryName);
+    }
     for (const c of sortedCats) {
-      if (!catKey || (c.parentCategory && normKey(c.parentCategory) === catKey)) {
-        out.add(c.name);
+      if (!c.parentCategory && !STANDARD_SUBCAT_LOOKUP.has(normKey(c.name))) {
+        map.set(normKey(c.name), c.name);
+      } else if (c.parentCategory) {
+        map.set(normKey(c.parentCategory), c.parentCategory);
       }
     }
+    return Array.from(map.values()).sort((a, b) => {
+      const ia = order.indexOf(normKey(a));
+      const ib = order.indexOf(normKey(b));
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+  }, [sortedCats]);
+
+  const quickSubCategoryOptionsFor = (mainCatName: string) => {
+    const catKey = normKey(mainCatName);
+    const out = new Set<string>();
     for (const grp of STANDARD_HOTEL_TAXONOMY) {
       if (!catKey || normKey(grp.primaryName) === catKey) {
         for (const sub of grp.subCategories) {
@@ -353,8 +373,25 @@ export function PurchaseView({
         }
       }
     }
+    for (const c of sortedCats) {
+      const ck = normKey(c.name);
+      if (STANDARD_PRIMARY_CATEGORIES.has(ck)) continue;
+      if (c.parentCategory && (!catKey || normKey(c.parentCategory) === catKey)) {
+        out.add(c.name);
+      }
+    }
     return Array.from(out).sort((a, b) => a.localeCompare(b));
-  }, [sortedCats, quickEffectiveCategory]);
+  };
+
+  const quickSubCategorySuggestions = useMemo(
+    () => quickSubCategoryOptionsFor(quickEffectiveCategory),
+    [sortedCats, quickEffectiveCategory]
+  );
+
+  const allSubCategoryFilterOptions = useMemo(
+    () => quickSubCategoryOptionsFor(''),
+    [sortedCats]
+  );
 
   // ==================== IN-GRN QUICK CREATE VENDOR & MAP ITEMS ====================
   const [quickVendorOpen, setQuickVendorOpen] = useState(false);
@@ -873,11 +910,24 @@ export function PurchaseView({
 
   const openQuickNewItemModal = () => {
     const sup = sortedVendors.find((v) => normKey(v.name) === normKey(supplier));
-    const defaultCat = (sup?.categories && sup.categories[0]) || sortedCats[0]?.name || 'GROCERY';
+    const supRawCat = sup?.categories && sup.categories[0];
+    const resolvedSup = supRawCat ? resolveStandardCategoryTarget(supRawCat) : null;
+    const defaultMain =
+      resolvedSup?.category ||
+      (supRawCat && STANDARD_PRIMARY_CATEGORIES.has(normKey(supRawCat))
+        ? normKey(supRawCat)
+        : 'PROVISION');
+    const defaultSub =
+      resolvedSup?.subCategory ||
+      (supRawCat && !STANDARD_PRIMARY_CATEGORIES.has(normKey(supRawCat))
+        ? supRawCat
+        : defaultMain === 'PROVISION'
+        ? 'GROCERY'
+        : quickSubCategoryOptionsFor(defaultMain)[0] || '');
     setNiName('');
-    setNiCategory(defaultCat);
+    setNiCategory(defaultMain);
     setNiNewCategoryName('');
-    setNiSubCategory('');
+    setNiSubCategory(defaultSub);
     setNiNature('');
     setNiBrand('');
     setNiHsn('');
@@ -912,7 +962,18 @@ export function PurchaseView({
     const contractRate = Number(niContractRate || 0);
 
     if (!cleanName || !cleanCat || cleanCat === 'UNCATEGORIZED' || !cleanUom) {
-      notify('error', 'Item Name, Category, and Stock Base UOM are required.');
+      notify('error', 'Item Name, Main Category, and Stock Base UOM are required.');
+      return;
+    }
+    if (
+      cleanSubCat &&
+      (normKey(cleanSubCat) === normKey(cleanCat) ||
+        STANDARD_PRIMARY_CATEGORIES.has(normKey(cleanSubCat)))
+    ) {
+      notify(
+        'error',
+        'Sub-Category cannot be PERISHABLE, PROVISION, or EXPENSES — pick a specific Sub-Category.'
+      );
       return;
     }
     if (!Number.isFinite(packQty) || packQty <= 0) {
@@ -946,26 +1007,36 @@ export function PurchaseView({
         data: Record<string, unknown>;
       }[] = [];
 
+      let nextCatLeg = nextLegacyId(data.categories);
       const existingCat = data.categories.find((c) => normKey(c.name) === normKey(cleanCat));
       if (!existingCat) {
-        const stdCat = STANDARD_SUBCAT_LOOKUP.get(normKey(cleanCat));
-        const parentCat =
-          stdCat?.primaryName ||
-          (resolvedNature === 'PERISHABLE'
-            ? 'PERISHABLE'
-            : isExpenseCategoryName(cleanCat, data.categories)
-            ? 'EXPENSES'
-            : 'PROVISION');
         ops.push({
           sub: 'categories',
           docId: sanitizeDocId(`cat_${normKey(cleanCat)}`),
           data: {
-            legacyId: nextLegacyId(data.categories),
+            legacyId: nextCatLeg++,
             name: cleanCat,
-            parentCategory: parentCat,
+            parentCategory: '',
             itemNature: resolvedNature,
           },
         });
+      }
+      if (cleanSubCat) {
+        const existingSubCat = data.categories.find(
+          (c) => normKey(c.name) === normKey(cleanSubCat)
+        );
+        if (!existingSubCat) {
+          ops.push({
+            sub: 'categories',
+            docId: sanitizeDocId(`cat_${normKey(cleanSubCat)}`),
+            data: {
+              legacyId: nextCatLeg++,
+              name: cleanSubCat,
+              parentCategory: cleanCat,
+              itemNature: resolvedNature,
+            },
+          });
+        }
       }
 
       const parsedQuickBrands = parseBrandTokens(niBrand).slice(0, 40);
@@ -1040,12 +1111,13 @@ export function PurchaseView({
         });
 
         if (niSyncVendorCat) {
+          const vendorCatTag = cleanSubCat || cleanCat;
           const supDoc = sortedVendors.find((s) => normKey(s.name) === normKey(vendorName));
           if (
             supDoc &&
             Array.isArray(supDoc.categories) &&
             supDoc.categories.length > 0 &&
-            !supDoc.categories.some((c) => normKey(c) === normKey(cleanCat))
+            !supDoc.categories.some((c) => normKey(c) === normKey(vendorCatTag))
           ) {
             supplierUpdates.push(
               saveSubdoc(
@@ -1055,7 +1127,7 @@ export function PurchaseView({
                 {
                   name: supDoc.name,
                   openingBalance: supDoc.openingBalance,
-                  categories: [...supDoc.categories, cleanCat].slice(0, 50),
+                  categories: [...supDoc.categories, vendorCatTag].slice(0, 50),
                 },
                 true
               )
@@ -1185,7 +1257,10 @@ export function PurchaseView({
     let baseList = sortedItems;
     if (cats.length > 0) {
       const filtered = sortedItems.filter(
-        (i) => cats.includes(normKey(i.category)) || selectedSupplierMappedSet.has(normKey(i.name))
+        (i) =>
+          cats.includes(normKey(i.category)) ||
+          cats.includes(normKey(i.subCategory || '')) ||
+          selectedSupplierMappedSet.has(normKey(i.name))
       );
       if (filtered.length > 0) baseList = filtered;
     }
@@ -1206,8 +1281,10 @@ export function PurchaseView({
       const aMapped = selectedSupplierMappedSet.has(normKey(a.name)) ? 0 : 1;
       const bMapped = selectedSupplierMappedSet.has(normKey(b.name)) ? 0 : 1;
       if (aMapped !== bMapped) return aMapped - bMapped;
-      const aCat = catSet.has(normKey(a.category)) ? 0 : 1;
-      const bCat = catSet.has(normKey(b.category)) ? 0 : 1;
+      const aCat =
+        catSet.has(normKey(a.category)) || catSet.has(normKey(a.subCategory || '')) ? 0 : 1;
+      const bCat =
+        catSet.has(normKey(b.category)) || catSet.has(normKey(b.subCategory || '')) ? 0 : 1;
       if (aCat !== bCat) return aCat - bCat;
       return a.name.localeCompare(b.name);
     });
@@ -2056,7 +2133,11 @@ export function PurchaseView({
   const bulkFilteredItems = useMemo(() => {
     const base = bulkVendorOnly && supplier ? vendorFilteredItems : sortedItems;
     const catMatched = bulkCatFilter
-      ? base.filter((it) => normKey(it.category) === normKey(bulkCatFilter))
+      ? base.filter(
+          (it) =>
+            normKey(it.category) === normKey(bulkCatFilter) ||
+            normKey(it.subCategory || '') === normKey(bulkCatFilter)
+        )
       : base;
     return rankItemMatches(catMatched, bulkSearch, (it) => [
       it.category,
@@ -4772,19 +4853,25 @@ export function PurchaseView({
                 </div>
 
                 <div>
-                  <label className={labelCls}>Category *</label>
+                  <label className={labelCls}>Category (Main) *</label>
                   <select
                     className={selectCls}
                     value={niCategory}
                     onChange={(e) => {
-                      setNiCategory(e.target.value);
-                      setNiSubCategory('');
+                      const nextMain = e.target.value;
+                      setNiCategory(nextMain);
+                      if (nextMain === '__NEW__') {
+                        setNiSubCategory('');
+                      } else {
+                        const subs = quickSubCategoryOptionsFor(nextMain);
+                        setNiSubCategory(subs[0] || '');
+                      }
                     }}
                   >
-                    <option value="">Select Category</option>
-                    {sortedCats.map((c) => (
-                      <option key={c.id} value={c.name}>
-                        {c.parentCategory ? `${c.parentCategory} → ${c.name}` : c.name}
+                    <option value="">Select Main Category</option>
+                    {quickPrimaryCategories.map((pName) => (
+                      <option key={pName} value={pName}>
+                        {pName}
                       </option>
                     ))}
                     <option value="__NEW__">+ Create New Category...</option>
@@ -4795,28 +4882,49 @@ export function PurchaseView({
                       className={`${inputCls} mt-1.5`}
                       value={niNewCategoryName}
                       onChange={(e) => setNiNewCategoryName(e.target.value)}
-                      placeholder="Enter new category name"
+                      placeholder="Enter new main category name"
                       maxLength={120}
                     />
                   ) : null}
                 </div>
 
                 <div>
-                  <label className={labelCls}>Sub-Category (Level 2)</label>
-                  <input
-                    type="text"
-                    list="quick-item-subcat-list"
-                    className={inputCls}
-                    value={niSubCategory}
-                    onChange={(e) => setNiSubCategory(e.target.value)}
-                    placeholder="e.g. GROCERY, SPICES"
-                    maxLength={120}
-                  />
-                  <datalist id="quick-item-subcat-list">
+                  <label className={labelCls}>Sub-Category *</label>
+                  <select
+                    className={selectCls}
+                    value={
+                      quickSubCategorySuggestions.some((sc) => normKey(sc) === normKey(niSubCategory))
+                        ? niSubCategory
+                        : niSubCategory
+                        ? '__CUSTOM__'
+                        : ''
+                    }
+                    onChange={(e) => {
+                      if (e.target.value === '__CUSTOM__') {
+                        setNiSubCategory('');
+                      } else {
+                        setNiSubCategory(e.target.value);
+                      }
+                    }}
+                  >
+                    <option value="">Select Sub-Category</option>
                     {quickSubCategorySuggestions.map((sc) => (
-                      <option key={sc} value={sc} />
+                      <option key={sc} value={sc}>
+                        {sc}
+                      </option>
                     ))}
-                  </datalist>
+                    <option value="__CUSTOM__">+ Custom Sub-Category...</option>
+                  </select>
+                  {!quickSubCategorySuggestions.some((sc) => normKey(sc) === normKey(niSubCategory)) && (
+                    <input
+                      type="text"
+                      className={`${inputCls} mt-1.5`}
+                      value={niSubCategory}
+                      onChange={(e) => setNiSubCategory(e.target.value)}
+                      placeholder="Type custom Sub-Category (e.g. POULTRY)"
+                      maxLength={120}
+                    />
+                  )}
                 </div>
 
                 <div className="sm:col-span-2">
@@ -5305,7 +5413,7 @@ export function PurchaseView({
                             <span className="font-medium text-slate-800 truncate">{it.name}</span>
                           </span>
                           <span className="text-[11px] text-slate-500 shrink-0">
-                            {it.category} · {it.uom}
+                            {it.category}{it.subCategory ? ` · ${it.subCategory}` : ''} · {it.uom}
                           </span>
                         </label>
                       );
@@ -5751,11 +5859,20 @@ export function PurchaseView({
                   onChange={(e) => setBulkCatFilter(e.target.value)}
                 >
                   <option value="">All Categories</option>
-                  {sortedCats.map((c) => (
-                    <option key={c.id} value={c.name}>
-                      {c.name}
-                    </option>
-                  ))}
+                  <optgroup label="Main Categories">
+                    {quickPrimaryCategories.map((pName) => (
+                      <option key={`bulk_p_${pName}`} value={pName}>
+                        {pName}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Sub-Categories">
+                    {allSubCategoryFilterOptions.map((sc) => (
+                      <option key={`bulk_s_${sc}`} value={sc}>
+                        {sc}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
                 {supplier ? (
                   <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
@@ -5808,7 +5925,9 @@ export function PurchaseView({
                               {isMapped ? '★ ' : ''}
                               {it.name}
                             </div>
-                            <div className="text-[11px] text-slate-500">{it.category}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {it.category}{it.subCategory ? ` · ${it.subCategory}` : ''}
+                            </div>
                           </td>
                           <td className="px-3 py-1.5">
                             <select

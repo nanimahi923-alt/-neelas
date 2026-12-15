@@ -97,12 +97,24 @@ export function CurrentStockView({
     onConfirm: () => void;
   }>({ open: false, title: '', message: '', onConfirm: () => {} });
 
-  const categories = useMemo(
+  const mainCategoryOptions = useMemo(
     () =>
       Array.from(new Set(data.items.map((i) => i.category).filter(Boolean))).sort((a, b) =>
         a.localeCompare(b)
       ),
     [data.items]
+  );
+
+  const subCategoryOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          data.items
+            .map((i) => i.subCategory || '')
+            .filter((s) => s && !mainCategoryOptions.some((m) => normKey(m) === normKey(s)))
+        )
+      ).sort((a, b) => a.localeCompare(b)),
+    [data.items, mainCategoryOptions]
   );
 
   const [copiedWa, setCopiedWa] = useState(false);
@@ -198,7 +210,13 @@ export function CurrentStockView({
   const rows = useMemo(() => {
     const q = search.trim();
     const filtered = allRows.filter(({ item, status, isNonMoving }) => {
-      if (catFilter !== 'ALL' && item.category !== catFilter) return false;
+      if (
+        catFilter !== 'ALL' &&
+        normKey(item.category) !== normKey(catFilter) &&
+        normKey(item.subCategory || '') !== normKey(catFilter)
+      ) {
+        return false;
+      }
       if (statusFilter === 'NON-MOVING') {
         if (!isNonMoving) return false;
       } else if (statusFilter !== 'ALL' && status !== statusFilter) {
@@ -619,11 +637,22 @@ export function CurrentStockView({
           <label className={labelCls}>Category</label>
           <select className={selectCls} value={catFilter} onChange={(e) => setCatFilter(e.target.value)}>
             <option value="ALL">All Categories</option>
-            {categories.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
+            <optgroup label="Main Categories">
+              {mainCategoryOptions.map((c) => (
+                <option key={`cs_m_${c}`} value={c}>
+                  {c}
+                </option>
+              ))}
+            </optgroup>
+            {subCategoryOptions.length > 0 ? (
+              <optgroup label="Sub-Categories">
+                {subCategoryOptions.map((sc) => (
+                  <option key={`cs_s_${sc}`} value={sc}>
+                    {sc}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
           </select>
         </div>
         <div>
@@ -721,7 +750,12 @@ export function CurrentStockView({
                       );
                     })()}
                   </td>
-                  <td className="px-3.5 py-2 text-xs text-slate-600">{item.category}</td>
+                  <td className="px-3.5 py-2 text-xs text-slate-600">
+                    <div className="font-medium text-slate-700">{item.category}</div>
+                    {item.subCategory ? (
+                      <div className="text-[11px] text-slate-500">{item.subCategory}</div>
+                    ) : null}
+                  </td>
                   <td className="px-3.5 py-2 text-right num text-slate-600">{formatQty(sum.opening)}</td>
                   <td className="px-3.5 py-2 text-right num text-slate-600">{formatQty(sum.purchased)}</td>
                   <td className="px-3.5 py-2 text-right num text-slate-600">{formatQty(sum.issued)}</td>

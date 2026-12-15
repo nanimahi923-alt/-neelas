@@ -1223,7 +1223,7 @@ export function StockRequisitionView({
                     <td className="border border-slate-300 px-3 py-1.5 num">{idx + 1}</td>
                     <td className="border border-slate-300 px-3 py-1.5 font-medium">{l.item}</td>
                     <td className="border border-slate-300 px-3 py-1.5 text-xs text-slate-600">
-                      {l.category || '-'}
+                      {l.category ? `${l.category}${l.subCategory ? ` · ${l.subCategory}` : ''}` : '-'}
                     </td>
                     <td className="border border-slate-300 px-3 py-1.5 text-right num font-semibold">
                       {formatQty(l.requestedQty)} {l.uom}
@@ -1638,7 +1638,9 @@ export function StockRequisitionView({
                     return (
                       <tr key={idx}>
                         <td className="px-3 py-2 font-medium text-slate-900">{l.item}</td>
-                        <td className="px-3 py-2 text-xs text-slate-600">{l.category || '-'}</td>
+                        <td className="px-3 py-2 text-xs text-slate-600">
+                          {l.category ? `${l.category}${l.subCategory ? ` · ${l.subCategory}` : ''}` : '-'}
+                        </td>
                         <td className="px-3 py-2 text-right num">
                           <div className="font-semibold text-slate-900">
                             {formatQty(l.requestedQty)} {l.uom}

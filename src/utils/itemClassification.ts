@@ -27,22 +27,27 @@ export const STANDARD_HOTEL_TAXONOMY: StandardTaxonomyGroup[] = [
     primaryName: 'PERISHABLE',
     nature: 'PERISHABLE',
     description:
-      'Only Meat, Sea Food, Cheese & Frozen Items, Vegetables, and Fruits — daily fresh kitchen items.',
+      'Main Category PERISHABLE — Sub-Categories: Poultry (Chicken & Eggs), Meat (Mutton, Lamb, Pork), Sea Food, Cheese & Frozen Items, Vegetables, and Fruits.',
     subCategories: [
+      {
+        name: 'POULTRY',
+        nature: 'PERISHABLE',
+        examples: 'Chicken, Chicken Breast, Wings, Drumsticks, Boiler/Broiler Chicken, Eggs',
+      },
       {
         name: 'MEAT',
         nature: 'PERISHABLE',
-        examples: 'Chicken, Mutton, Poultry, Eggs, Lamb',
+        examples: 'Mutton, Lamb, Pork, Goat, Bacon, Ham, Keema',
       },
       {
         name: 'SEA FOOD',
         nature: 'PERISHABLE',
-        examples: 'Fish Fillet, Prawns, Pomfret, Crab',
+        examples: 'Fish, Prawns, Lobster, Crab, Squid, Basa, Pomfret',
       },
       {
         name: 'CHEESE & FROZEN ITEMS',
         nature: 'PERISHABLE',
-        examples: 'Mozzarella, Cheddar, Cream Cheese, Frozen Peas, French Fries, Sweet Corn',
+        examples: 'Cheese, Mozzarella, Cheddar, Cream Cheese, Frozen Peas, French Fries, Sweet Corn',
       },
       {
         name: 'VEGETABLES',
@@ -60,13 +65,18 @@ export const STANDARD_HOTEL_TAXONOMY: StandardTaxonomyGroup[] = [
     primaryName: 'PROVISION',
     nature: 'DRY_GROCERY',
     description:
-      'Grocery (Canned Food Tins, Edible Oils, Dry Fruits & Nuts, Spices, Rice/Dal), HK Material, Stationery, Packaging Material, and Beverages (Juices & Syrups, Soft Drinks).',
+      'Main Category PROVISION — Sub-Categories: Grocery (Canned Food Tins, Edible Oils, Dal, Dry Fruits & Nuts, Spices, Other Groceries), Beverages, HK Material, Stationery, and Packaging Material.',
     subCategories: [
       {
         name: 'GROCERY',
         nature: 'DRY_GROCERY',
         examples:
-          'Canned Food Tins, Edible Oils & Ghee, Dry Fruits & Nuts, Rice, Dal, Spices & Masalas, Sauces, Sugar & Salt, Baking Goods, Dairy',
+          'Canned Food Tins, Edible Oil, Dal & Rice, Dry Fruits & Nuts, Spices & Masalas, Sauces, Sugar & Salt, Baking Goods, Dairy, Other Groceries',
+      },
+      {
+        name: 'BEVERAGES',
+        nature: 'DRY_GROCERY',
+        examples: 'Juices & Syrups, Soft Drinks, Soda, Water, Mixers, Tea & Coffee',
       },
       {
         name: 'HK MATERIAL',
@@ -76,17 +86,12 @@ export const STANDARD_HOTEL_TAXONOMY: StandardTaxonomyGroup[] = [
       {
         name: 'STATIONERY',
         nature: 'GENERAL',
-        examples: 'Billing Rolls, A4/A3 Paper, Pens, Registers, Stationery & Misc',
+        examples: 'Billing Rolls, A4/A3 Paper, Pens, Registers, Voucher Books',
       },
       {
         name: 'PACKAGING MATERIAL',
         nature: 'GENERAL',
         examples: 'Food Containers, Biodegradable Bowls, Butter Paper, Foil, Plasto Pack, Carry Bags',
-      },
-      {
-        name: 'BEVERAGES',
-        nature: 'DRY_GROCERY',
-        examples: 'Juices & Syrups, Soft Drinks, Soda, Water, Mixers, Tea & Coffee',
       },
     ],
   },
@@ -94,7 +99,7 @@ export const STANDARD_HOTEL_TAXONOMY: StandardTaxonomyGroup[] = [
     primaryName: 'EXPENSES',
     nature: 'GENERAL',
     description:
-      'Gas, Ice, Charcoal, Transport & Delivery Charges, DJ & Events tracked under Operating Expenses (without affecting FIFO stock).',
+      'Main Category EXPENSES — Sub-Categories: Gas, Ice, Charcoal, Transport Charges, Delivery Charges, DJ & Events, and Other Expenses (no FIFO stock).',
     subCategories: [
       {
         name: 'GAS',
@@ -126,9 +131,18 @@ export const STANDARD_HOTEL_TAXONOMY: StandardTaxonomyGroup[] = [
         nature: 'GENERAL',
         examples: 'DJ Charges, Sound & Lighting, Event Overheads',
       },
+      {
+        name: 'OTHER EXPENSES',
+        nature: 'GENERAL',
+        examples: 'Other Operating & Store Miscellaneous Expenses',
+      },
     ],
   },
 ];
+
+export const STANDARD_PRIMARY_CATEGORIES = new Set(
+  STANDARD_HOTEL_TAXONOMY.map((g) => g.primaryName)
+);
 
 export const STANDARD_SUBCAT_LOOKUP = new Map<
   string,
@@ -201,10 +215,13 @@ const PERISHABLE_CAT_KEYWORDS = [
   'FRUIT',
   'CHICKEN',
   'MUTTON',
+  'LAMB',
+  'PORK',
   'SEA FOOD',
   'SEAFOOD',
   'FISH',
   'PRAWN',
+  'LOBSTER',
   'MEAT',
   'POULTRY',
   'EGG',
@@ -258,35 +275,43 @@ function matchesGeneralToken(textUp: string): boolean {
 
 export function isExpenseCategoryName(
   catName?: string | null,
-  categoriesMaster?: CategoryDoc[]
+  categoriesMaster?: CategoryDoc[],
+  subCatName?: string | null
 ): boolean {
-  const up = (catName || '').trim().toUpperCase();
-  if (!up) return false;
-  if (
-    up === 'EXPENSES' ||
-    up === 'GAS' ||
-    up === 'GAS / FUEL' ||
-    up === 'ICE' ||
-    up === 'CHARCOAL' ||
-    up === 'CHAR COAL' ||
-    up === 'TRANSPORT CHARGES' ||
-    up === 'DELIVERY CHARGES' ||
-    up === 'DJ' ||
-    up === 'DJ & EVENTS' ||
-    up.includes('TRANSPORT') ||
-    up.includes('DELIVERY CHARGE') ||
-    up.includes('CHARCOAL') ||
-    up.includes('CHAR COAL') ||
-    /\bGAS\b/.test(up) ||
-    /\bICE\b/.test(up) ||
-    /\bDJ\b/.test(up)
-  ) {
-    return true;
-  }
-  if (categoriesMaster && categoriesMaster.length > 0) {
-    const matched = categoriesMaster.find((c) => c.name.trim().toUpperCase() === up);
-    if (matched && (matched.parentCategory || '').trim().toUpperCase() === 'EXPENSES') {
+  const candidates = [catName, subCatName]
+    .map((x) => (x || '').trim().toUpperCase())
+    .filter(Boolean);
+  if (!candidates.length) return false;
+
+  for (const up of candidates) {
+    if (
+      up === 'EXPENSES' ||
+      up === 'OTHER EXPENSES' ||
+      up === 'GAS' ||
+      up === 'GAS / FUEL' ||
+      up === 'ICE' ||
+      up === 'CHARCOAL' ||
+      up === 'CHAR COAL' ||
+      up === 'TRANSPORT CHARGES' ||
+      up === 'DELIVERY CHARGES' ||
+      up === 'DJ' ||
+      up === 'DJ & EVENTS' ||
+      up.includes('EXPENSE') ||
+      up.includes('TRANSPORT') ||
+      up.includes('DELIVERY CHARGE') ||
+      up.includes('CHARCOAL') ||
+      up.includes('CHAR COAL') ||
+      /\bGAS\b/.test(up) ||
+      /\bICE\b/.test(up) ||
+      /\bDJ\b/.test(up)
+    ) {
       return true;
+    }
+    if (categoriesMaster && categoriesMaster.length > 0) {
+      const matched = categoriesMaster.find((c) => c.name.trim().toUpperCase() === up);
+      if (matched && (matched.parentCategory || '').trim().toUpperCase() === 'EXPENSES') {
+        return true;
+      }
     }
   }
   return false;
@@ -300,20 +325,10 @@ export function classifyItemNature(
   const catClean = (item?.category || fallbackCategory || '').trim().toUpperCase();
   const subClean = (item?.subCategory || '').trim().toUpperCase();
 
-  // Explicit Perishable Standard Sub-Categories (excluding CHEESE & CREAM confusion)
-  const isStandardPerishableCat =
-    catClean === 'PERISHABLE' ||
-    catClean === 'MEAT' ||
-    catClean === 'SEA FOOD' ||
-    catClean === 'SEA FOODS' ||
-    catClean === 'CHEESE & FROZEN ITEMS' ||
-    catClean === 'CHEESE AND FROZEN ITEMS' ||
-    catClean === 'FROZEN & CHEESE' ||
-    catClean === 'VEGETABLES' ||
-    catClean === 'FRUITS' ||
-    catClean === 'FRESH FRUITS';
+  // Check Sub-Category against Standard Taxonomy first (e.g. PROVISION -> STATIONERY is GENERAL, PROVISION -> GROCERY is DRY_GROCERY)
+  const stdSub = subClean ? STANDARD_SUBCAT_LOOKUP.get(subClean) : undefined;
+  const stdCat = catClean ? STANDARD_SUBCAT_LOOKUP.get(catClean) : undefined;
 
-  // Provision / Non-Perishable / Beverages forced non-perishable guard
   const isLegacyNonPerishableForced =
     catClean === 'GROCERY' ||
     catClean === 'DAIRY PRODUCTS' ||
@@ -331,25 +346,35 @@ export function classifyItemNature(
     subClean === 'BEVERAGES' ||
     subClean === 'GROCERY';
 
+  const isExpense = isExpenseCategoryName(catClean, categoriesMaster, subClean);
+
   if (
     item?.itemNature === 'PERISHABLE' ||
     item?.itemNature === 'DRY_GROCERY' ||
     item?.itemNature === 'GENERAL'
   ) {
+    if (isExpense) return 'GENERAL';
     if (isLegacyNonPerishableForced && item.itemNature === 'PERISHABLE') {
       return 'DRY_GROCERY';
     }
-    if (isExpenseCategoryName(catClean, categoriesMaster)) {
+    if (stdSub && stdSub.nature === 'GENERAL' && item.itemNature !== 'GENERAL') {
       return 'GENERAL';
+    }
+    if (stdSub && stdSub.nature === 'PERISHABLE' && item.itemNature !== 'PERISHABLE') {
+      return 'PERISHABLE';
     }
     return item.itemNature;
   }
 
-  if (isStandardPerishableCat) {
-    return 'PERISHABLE';
-  }
-  if (isExpenseCategoryName(catClean, categoriesMaster)) {
-    return 'GENERAL';
+  if (isExpense) return 'GENERAL';
+  if (stdSub) return stdSub.nature;
+  if (stdCat) return stdCat.nature;
+
+  if (catClean === 'PERISHABLE') return 'PERISHABLE';
+  if (catClean === 'EXPENSES') return 'GENERAL';
+  if (catClean === 'PROVISION') {
+    if (matchesGeneralToken(subClean)) return 'GENERAL';
+    return 'DRY_GROCERY';
   }
 
   if (categoriesMaster && categoriesMaster.length > 0) {
@@ -359,7 +384,7 @@ export function classifyItemNature(
     const matchedCat = catClean
       ? categoriesMaster.find((c) => c.name.trim().toUpperCase() === catClean)
       : undefined;
-    const matched = matchedCat || matchedSub;
+    const matched = matchedSub || matchedCat;
 
     if (matched) {
       const mName = matched.name.trim().toUpperCase();
@@ -393,10 +418,7 @@ export function classifyItemNature(
     }
   }
 
-  const stdCat = STANDARD_SUBCAT_LOOKUP.get(catClean);
-  if (stdCat) return stdCat.nature;
-
-  if (matchesGeneralToken(catClean) || matchesGeneralToken(subClean)) {
+  if (matchesGeneralToken(subClean) || matchesGeneralToken(catClean)) {
     return 'GENERAL';
   }
 
@@ -584,53 +606,105 @@ const GAS_ITEM_TOKENS = ['LPG CYLINDER', 'PACKED LPG', 'COMMERCIAL LPG', 'GAS CY
 const ICE_ITEM_TOKENS = ['ICE CUBE', 'ICE BLOCK', 'CRUSHED ICE'];
 const CHARCOAL_ITEM_TOKENS = ['CHARCOAL', 'CHAR COAL', 'TANDOOR COAL'];
 
+const POULTRY_NAME_TOKENS = [
+  'CHICKEN',
+  'POULTRY',
+  'BROILER',
+  'BOILER',
+  'DRUMSTICK',
+  'LOLLIPOP',
+  'CHICK ',
+  'TANGDI',
+  'WINGS',
+  'WING ',
+  'BREAST',
+  'BONELESS LEG',
+  'EGG',
+  'EGGS',
+  'QUAIL',
+  'DUCK',
+  'TURKEY',
+];
+
+const MEAT_NAME_TOKENS = [
+  'MUTTON',
+  'LAMB',
+  'PORK',
+  'BACON',
+  'HAM ',
+  'GOAT',
+  'KEEMA',
+  'KHEEMA',
+  'NALLI',
+  'PAYA',
+  'CHOPS',
+  'RIBS',
+  'TENDERLOIN',
+];
+
+const SEAFOOD_NAME_TOKENS = [
+  'FISH',
+  'PRAWN',
+  'SHRIMP',
+  'LOBSTER',
+  'CRAB',
+  'SQUID',
+  'CALAMARI',
+  'POMFRET',
+  'BASA',
+  'SALMON',
+  'TUNA',
+  'SURMAI',
+  'ROHU',
+  'KATLA',
+  'APOLLO FISH',
+  'SEA FOOD',
+  'SEAFOOD',
+  'MUSSEL',
+  'CLAM',
+  'OCTOPUS',
+];
+
 function includesAny(text: string, tokens: string[]): boolean {
   return tokens.some((tk) => text.includes(tk));
 }
 
-export function resolveStandardCategoryTarget(rawCatName: string): {
+function isPoultryItemName(nameUp: string): boolean {
+  if (!nameUp) return false;
+  if (nameUp.includes('EGGPLANT') || nameUp.includes('VEGG')) return false;
+  if (/\bEGG\b/.test(nameUp) || /\bEGGS\b/.test(nameUp)) return true;
+  return includesAny(nameUp, POULTRY_NAME_TOKENS);
+}
+
+/**
+ * Resolves any legacy or current category/sub-category name into the exact 2-level structure:
+ *   category (Level 1 Main Category): 'PERISHABLE' | 'PROVISION' | 'EXPENSES'
+ *   subCategory (Level 2 Sub-Category): e.g. 'POULTRY', 'MEAT', 'SEA FOOD', 'GROCERY', 'STATIONERY', 'GAS', ...
+ */
+export function resolveStandardCategoryTarget(
+  rawCatName: string,
+  itemName?: string
+): {
   category: string;
-  subCategory?: string;
+  subCategory: string;
   parentCategory: string;
   nature: ItemNature;
   reason: string;
 } | null {
   const up = (rawCatName || '').trim().toUpperCase();
+  const itemUp = (itemName || '').trim().toUpperCase();
   if (!up || up === 'UNCATEGORIZED') return null;
 
-  const fam = getCategoryFamilyDescriptor(up);
-  const target = fam.standardName;
-  if (!target) return null;
+  const fam = getCategoryFamilyDescriptor(up, itemUp);
+  const targetSub = fam.standardName;
+  if (!targetSub) return null;
 
-  const stdMeta = STANDARD_SUBCAT_LOOKUP.get(target);
+  const stdMeta = STANDARD_SUBCAT_LOOKUP.get(targetSub);
   if (!stdMeta) return null;
 
-  let preservedSub: string | undefined;
-  if (target === 'GROCERY') {
-    if (up.includes('CAN') || up.includes('TINNED')) preservedSub = 'CANNED FOOD TINS';
-    else if (up.includes('OIL') || up.includes('GHEE')) preservedSub = 'EDIBLE OILS';
-    else if (up.includes('DRY FRUIT') || up.includes('DAIRY FRUIT') || up.includes('NUT'))
-      preservedSub = 'DRY FRUITS AND NUTS';
-    else if (up.includes('SPICE') || up.includes('MASALA')) preservedSub = 'SPICES & MASALAS';
-    else if (up.includes('SAUCE') || up.includes('CONDIMENT') || up.includes('VINEGAR'))
-      preservedSub = 'SAUCES & CONDIMENTS';
-    else if (up.includes('RICE') || up.includes('DAL') || up.includes('GRAIN'))
-      preservedSub = 'RICE, DAL & GRAINS';
-    else if (up.includes('SUGAR') || up.includes('SALT'))
-      preservedSub = 'SUGAR, SALT & DRY BEVERAGES';
-    else if (up.includes('DAIRY')) preservedSub = 'DAIRY PRODUCTS';
-  } else if (target === 'BEVERAGES') {
-    if (up.includes('SOFT DRINK') || up.includes('COLD DRINK')) preservedSub = 'SOFT DRINKS';
-    else if (up.includes('JUICE') || up.includes('SYRUP') || up.includes('SYPUS'))
-      preservedSub = 'JUICES AND SYRUPS';
-  } else if (target === 'MEAT') {
-    if (up.includes('POULTRY') || up.includes('CHICKEN') || up.includes('EGG'))
-      preservedSub = 'POULTRY & EGGS';
-  }
-
   return {
-    category: stdMeta.name,
-    subCategory: preservedSub,
+    category: stdMeta.primaryName,
+    subCategory: stdMeta.name,
     parentCategory: stdMeta.primaryName,
     nature: stdMeta.nature,
     reason: fam.reason,
@@ -646,157 +720,284 @@ export function suggestItemAudit(
   const subUp = (it.subCategory || '').trim().toUpperCase();
   const currentNature = classifyItemNature(it, undefined, categoriesMaster);
 
-  // 0a. Gas, Ice, Charcoal, DJ, Transport/Delivery -> EXPENSES
+  const isMainCatPrimary = STANDARD_PRIMARY_CATEGORIES.has(catUp);
+  const isSubPrimaryBug = STANDARD_PRIMARY_CATEGORIES.has(subUp);
+
+  // 0a. Gas, Ice, Charcoal, DJ, Transport/Delivery -> Main: EXPENSES, Sub: GAS/ICE/CHARCOAL/...
   if (
-    (includesAny(nameUp, GAS_ITEM_TOKENS) || catUp === 'GAS' || catUp === 'GAS / FUEL' || catUp === 'LPG') &&
-    (catUp !== 'GAS' || currentNature !== 'GENERAL')
+    (includesAny(nameUp, GAS_ITEM_TOKENS) || catUp === 'GAS' || catUp === 'GAS / FUEL' || catUp === 'LPG' || subUp === 'GAS') &&
+    (catUp !== 'EXPENSES' || subUp !== 'GAS' || currentNature !== 'GENERAL')
   ) {
     return {
       item: it,
       currentNature,
-      suggestedCategory: 'GAS',
-      suggestedSubCategory: 'EXPENSES',
+      suggestedCategory: 'EXPENSES',
+      suggestedSubCategory: 'GAS',
       suggestedNature: 'GENERAL',
-      reason: 'Gas / LPG cylinder belongs under EXPENSES -> GAS',
+      reason: 'Gas / LPG cylinder belongs under Category EXPENSES -> Sub-Category GAS',
     };
   }
 
   if (
-    (includesAny(nameUp, ICE_ITEM_TOKENS) || nameUp === 'ICE' || catUp === 'ICE' || catUp === 'ICE CUBES') &&
-    (catUp !== 'ICE' || currentNature !== 'GENERAL')
+    (includesAny(nameUp, ICE_ITEM_TOKENS) || nameUp === 'ICE' || catUp === 'ICE' || catUp === 'ICE CUBES' || subUp === 'ICE') &&
+    (catUp !== 'EXPENSES' || subUp !== 'ICE' || currentNature !== 'GENERAL')
   ) {
     return {
       item: it,
       currentNature,
-      suggestedCategory: 'ICE',
-      suggestedSubCategory: 'EXPENSES',
+      suggestedCategory: 'EXPENSES',
+      suggestedSubCategory: 'ICE',
       suggestedNature: 'GENERAL',
-      reason: 'Ice belongs under EXPENSES -> ICE',
+      reason: 'Ice belongs under Category EXPENSES -> Sub-Category ICE',
     };
   }
 
   if (
-    (includesAny(nameUp, CHARCOAL_ITEM_TOKENS) || catUp === 'CHARCOAL' || catUp === 'CHAR COAL') &&
-    (catUp !== 'CHARCOAL' || currentNature !== 'GENERAL')
+    (includesAny(nameUp, CHARCOAL_ITEM_TOKENS) || catUp === 'CHARCOAL' || catUp === 'CHAR COAL' || subUp === 'CHARCOAL' || subUp === 'CHAR COAL') &&
+    (catUp !== 'EXPENSES' || subUp !== 'CHARCOAL' || currentNature !== 'GENERAL')
   ) {
     return {
       item: it,
       currentNature,
-      suggestedCategory: 'CHARCOAL',
-      suggestedSubCategory: 'EXPENSES',
+      suggestedCategory: 'EXPENSES',
+      suggestedSubCategory: 'CHARCOAL',
       suggestedNature: 'GENERAL',
-      reason: 'Charcoal belongs under EXPENSES -> CHARCOAL',
+      reason: 'Charcoal belongs under Category EXPENSES -> Sub-Category CHARCOAL',
     };
   }
 
   if (
-    (/\bDJ\b/.test(nameUp) || catUp === 'DJ' || catUp === 'DJ & EVENTS') &&
-    (catUp !== 'DJ & EVENTS' || currentNature !== 'GENERAL')
+    (/\bDJ\b/.test(nameUp) || catUp === 'DJ' || catUp === 'DJ & EVENTS' || subUp === 'DJ' || subUp === 'DJ & EVENTS') &&
+    (catUp !== 'EXPENSES' || subUp !== 'DJ & EVENTS' || currentNature !== 'GENERAL')
   ) {
     return {
       item: it,
       currentNature,
-      suggestedCategory: 'DJ & EVENTS',
-      suggestedSubCategory: 'EXPENSES',
+      suggestedCategory: 'EXPENSES',
+      suggestedSubCategory: 'DJ & EVENTS',
       suggestedNature: 'GENERAL',
-      reason: 'DJ / Event overhead belongs under EXPENSES -> DJ & EVENTS',
+      reason: 'DJ / Event overhead belongs under Category EXPENSES -> Sub-Category DJ & EVENTS',
     };
   }
 
-  // 0b. Transport / Delivery / Freight charge items -> EXPENSES
   if (
     (includesAny(nameUp, EXPENSE_CHARGE_TOKENS) ||
       catUp.includes('TRANSPORT') ||
-      catUp.includes('DELIVERY')) &&
-    catUp !== 'TRANSPORT CHARGES' &&
-    catUp !== 'DELIVERY CHARGES'
+      catUp.includes('DELIVERY') ||
+      subUp.includes('TRANSPORT') ||
+      subUp.includes('DELIVERY'))
   ) {
     const isDelivery =
-      nameUp.includes('DELIVERY') || nameUp.includes('COURIER') || nameUp.includes('SHIPPING');
-    return {
-      item: it,
-      currentNature,
-      suggestedCategory: isDelivery ? 'DELIVERY CHARGES' : 'TRANSPORT CHARGES',
-      suggestedSubCategory: 'EXPENSES',
-      suggestedNature: 'GENERAL',
-      reason: 'Transport / Delivery charge should be tracked under EXPENSES',
-    };
+      nameUp.includes('DELIVERY') ||
+      nameUp.includes('COURIER') ||
+      nameUp.includes('SHIPPING') ||
+      catUp.includes('DELIVERY') ||
+      subUp.includes('DELIVERY');
+    const targetSub = isDelivery ? 'DELIVERY CHARGES' : 'TRANSPORT CHARGES';
+    if (catUp !== 'EXPENSES' || subUp !== targetSub || currentNature !== 'GENERAL') {
+      return {
+        item: it,
+        currentNature,
+        suggestedCategory: 'EXPENSES',
+        suggestedSubCategory: targetSub,
+        suggestedNature: 'GENERAL',
+        reason: `Transport / Delivery charge belongs under Category EXPENSES -> Sub-Category ${targetSub}`,
+      };
+    }
+  }
+
+  if (
+    (catUp === 'OTHER EXPENSES' || subUp === 'OTHER EXPENSES' || catUp === 'EXPENSES') &&
+    (!subUp || isSubPrimaryBug || catUp !== 'EXPENSES')
+  ) {
+    const targetSub =
+      subUp && !isSubPrimaryBug && STANDARD_SUBCAT_LOOKUP.get(subUp)?.primaryName === 'EXPENSES'
+        ? subUp
+        : 'OTHER EXPENSES';
+    if (catUp !== 'EXPENSES' || subUp !== targetSub || currentNature !== 'GENERAL') {
+      return {
+        item: it,
+        currentNature,
+        suggestedCategory: 'EXPENSES',
+        suggestedSubCategory: targetSub,
+        suggestedNature: 'GENERAL',
+        reason: `Expense item belongs under Category EXPENSES -> Sub-Category ${targetSub}`,
+      };
+    }
   }
 
   // 1. Packing / HK accidentally marked wrong
-  if (includesAny(nameUp, PACKING_NAME_TOKENS) && (catUp !== 'PACKAGING MATERIAL' || currentNature !== 'GENERAL')) {
+  if (
+    includesAny(nameUp, PACKING_NAME_TOKENS) &&
+    (catUp !== 'PROVISION' || subUp !== 'PACKAGING MATERIAL' || currentNature !== 'GENERAL')
+  ) {
     return {
       item: it,
       currentNature,
-      suggestedCategory: 'PACKAGING MATERIAL',
-      suggestedSubCategory: 'PROVISION',
+      suggestedCategory: 'PROVISION',
+      suggestedSubCategory: 'PACKAGING MATERIAL',
       suggestedNature: 'GENERAL',
       reason: 'Packaging material belongs in PROVISION -> PACKAGING MATERIAL',
     };
   }
 
-  // 2. Non-standard / legacy category names -> map cleanly to standard 16 categories
-  const mappedCat = resolveStandardCategoryTarget(catUp);
-  if (mappedCat && (catUp !== mappedCat.category || currentNature !== mappedCat.nature)) {
-    return {
-      item: it,
-      currentNature,
-      suggestedCategory: mappedCat.category,
-      suggestedSubCategory: mappedCat.subCategory || it.subCategory || mappedCat.parentCategory,
-      suggestedNature: mappedCat.nature,
-      reason: mappedCat.reason,
-    };
-  }
-
-  // 3. Ghee accidentally marked Perishable -> PROVISION -> GROCERY (EDIBLE OILS)
+  // 2. Sea Food item check -> PERISHABLE / SEA FOOD
   if (
-    (nameUp === 'GHEE' || /\bGHEE\b/.test(nameUp)) &&
-    (currentNature === 'PERISHABLE' || catUp.includes('DAIRY'))
+    includesAny(nameUp, SEAFOOD_NAME_TOKENS) &&
+    (catUp !== 'PERISHABLE' || subUp !== 'SEA FOOD' || currentNature !== 'PERISHABLE')
   ) {
     return {
       item: it,
       currentNature,
-      suggestedCategory: 'GROCERY',
-      suggestedSubCategory: 'EDIBLE OILS',
+      suggestedCategory: 'PERISHABLE',
+      suggestedSubCategory: 'SEA FOOD',
+      suggestedNature: 'PERISHABLE',
+      reason: 'Fish, Prawns, Lobster & Seafood belong in PERISHABLE -> SEA FOOD',
+    };
+  }
+
+  // 3. Poultry (Chicken products & Eggs) -> PERISHABLE / POULTRY
+  if (
+    isPoultryItemName(nameUp) &&
+    !nameUp.includes('MASALA') &&
+    !nameUp.includes('POWDER') &&
+    !nameUp.includes('CUBE') &&
+    !nameUp.includes('BROTH') &&
+    !nameUp.includes('STOCK') &&
+    !nameUp.includes('SEASONING') &&
+    !nameUp.includes('NOODLE') &&
+    !nameUp.includes('SAUCE') &&
+    (catUp !== 'PERISHABLE' || subUp !== 'POULTRY' || currentNature !== 'PERISHABLE')
+  ) {
+    return {
+      item: it,
+      currentNature,
+      suggestedCategory: 'PERISHABLE',
+      suggestedSubCategory: 'POULTRY',
+      suggestedNature: 'PERISHABLE',
+      reason: 'Chicken products & Eggs belong in PERISHABLE -> POULTRY',
+    };
+  }
+
+  // 4. Meat (Mutton, Lamb, Pork) -> PERISHABLE / MEAT
+  if (
+    includesAny(nameUp, MEAT_NAME_TOKENS) &&
+    !nameUp.includes('MASALA') &&
+    !nameUp.includes('POWDER') &&
+    (catUp !== 'PERISHABLE' || subUp !== 'MEAT' || currentNature !== 'PERISHABLE')
+  ) {
+    return {
+      item: it,
+      currentNature,
+      suggestedCategory: 'PERISHABLE',
+      suggestedSubCategory: 'MEAT',
+      suggestedNature: 'PERISHABLE',
+      reason: 'Mutton, Lamb & Pork belong in PERISHABLE -> MEAT',
+    };
+  }
+
+  // 5. Inverted or flat legacy structure:
+  // e.g. Category="STATIONERY", SubCategory="PROVISION" -> Category="PROVISION", SubCategory="STATIONERY"
+  // e.g. Category="MEAT", SubCategory="POULTRY & EGGS" -> Category="PERISHABLE", SubCategory="POULTRY"
+  const candidateForResolve =
+    isMainCatPrimary && subUp && !isSubPrimaryBug ? subUp : !isMainCatPrimary ? catUp : subUp;
+  const resolved = candidateForResolve
+    ? resolveStandardCategoryTarget(candidateForResolve, nameUp)
+    : null;
+
+  if (resolved) {
+    if (
+      catUp !== resolved.category ||
+      subUp !== resolved.subCategory ||
+      isSubPrimaryBug ||
+      currentNature !== resolved.nature ||
+      it.itemNature !== resolved.nature
+    ) {
+      return {
+        item: it,
+        currentNature,
+        suggestedCategory: resolved.category,
+        suggestedSubCategory: resolved.subCategory,
+        suggestedNature: resolved.nature,
+        reason: resolved.reason,
+      };
+    }
+  }
+
+  // 6. Item has Main Category (PERISHABLE/PROVISION/EXPENSES) in category, but Sub-Category is blank or equals Main Category!
+  if (isMainCatPrimary && (!subUp || isSubPrimaryBug)) {
+    let defaultSub = 'GROCERY';
+    if (catUp === 'PERISHABLE') {
+      if (isPoultryItemName(nameUp)) defaultSub = 'POULTRY';
+      else if (includesAny(nameUp, MEAT_NAME_TOKENS)) defaultSub = 'MEAT';
+      else if (includesAny(nameUp, SEAFOOD_NAME_TOKENS)) defaultSub = 'SEA FOOD';
+      else if (nameUp.includes('CHEESE') || nameUp.includes('FROZEN')) defaultSub = 'CHEESE & FROZEN ITEMS';
+      else defaultSub = 'VEGETABLES';
+    } else if (catUp === 'EXPENSES') {
+      defaultSub = 'OTHER EXPENSES';
+    } else {
+      defaultSub = 'GROCERY';
+    }
+    const stdMeta = STANDARD_SUBCAT_LOOKUP.get(defaultSub)!;
+    return {
+      item: it,
+      currentNature,
+      suggestedCategory: stdMeta.primaryName,
+      suggestedSubCategory: stdMeta.name,
+      suggestedNature: stdMeta.nature,
+      reason: `Assign proper Sub-Category (${stdMeta.name}) under ${stdMeta.primaryName} instead of blank or "${subUp || '-'}"`,
+    };
+  }
+
+  // 7. Ghee accidentally marked Perishable -> PROVISION -> GROCERY
+  if (
+    (nameUp === 'GHEE' || /\bGHEE\b/.test(nameUp)) &&
+    (currentNature === 'PERISHABLE' || catUp !== 'PROVISION' || subUp !== 'GROCERY')
+  ) {
+    return {
+      item: it,
+      currentNature,
+      suggestedCategory: 'PROVISION',
+      suggestedSubCategory: 'GROCERY',
       suggestedNature: 'DRY_GROCERY',
       reason: 'Ghee / Edible Oils belong in PROVISION -> GROCERY',
     };
   }
 
-  // 4. Dry bakery / gel color / chocolate / baking -> PROVISION -> GROCERY
+  // 8. Dry bakery / gel color / chocolate / baking -> PROVISION -> GROCERY
   if (includesAny(nameUp, DRY_BAKERY_GROCERY_TOKENS)) {
-    if (currentNature !== 'DRY_GROCERY' || catUp !== 'GROCERY') {
+    if (currentNature !== 'DRY_GROCERY' || catUp !== 'PROVISION' || subUp !== 'GROCERY') {
       return {
         item: it,
         currentNature,
-        suggestedCategory: 'GROCERY',
-        suggestedSubCategory: subUp || 'GROCERY',
+        suggestedCategory: 'PROVISION',
+        suggestedSubCategory: 'GROCERY',
         suggestedNature: 'DRY_GROCERY',
         reason: 'Dry bakery / grocery item belongs in PROVISION -> GROCERY',
       };
     }
   }
 
-  // 5. Dry spice powders -> PROVISION -> GROCERY
+  // 9. Dry spice powders -> PROVISION -> GROCERY
   if (includesAny(nameUp, DRY_SPICE_OR_POWDER_TOKENS) && currentNature === 'PERISHABLE') {
     return {
       item: it,
       currentNature,
-      suggestedCategory: 'GROCERY',
-      suggestedSubCategory: 'SPICES & MASALAS',
+      suggestedCategory: 'PROVISION',
+      suggestedSubCategory: 'GROCERY',
       suggestedNature: 'DRY_GROCERY',
       reason: 'Dry powder / masala belongs in PROVISION -> GROCERY',
     };
   }
 
-  // 6. Tinned / Canned / Vinegar / Syrups accidentally marked Perishable
+  // 10. Tinned / Canned / Vinegar / Syrups accidentally marked Perishable
   if (includesAny(nameUp, CANNED_AND_CONDIMENT_TOKENS) && currentNature === 'PERISHABLE') {
     const isBeverageSyrup = nameUp.includes('ELDER FLOWER') || nameUp.includes('SYRUP');
     return {
       item: it,
       currentNature,
-      suggestedCategory: isBeverageSyrup ? 'BEVERAGES' : 'GROCERY',
-      suggestedSubCategory: isBeverageSyrup ? 'JUICES AND SYRUPS' : 'CANNED FOOD TINS',
+      suggestedCategory: 'PROVISION',
+      suggestedSubCategory: isBeverageSyrup ? 'BEVERAGES' : 'GROCERY',
       suggestedNature: 'DRY_GROCERY',
       reason: isBeverageSyrup
         ? 'Syrup / drink belongs in PROVISION -> BEVERAGES'
@@ -804,20 +1005,20 @@ export function suggestItemAudit(
     };
   }
 
-  // 7. Standard category item saved with wrong itemNature
-  const stdCat = STANDARD_SUBCAT_LOOKUP.get(catUp);
-  if (stdCat && it.itemNature !== stdCat.nature) {
+  // 11. Standard sub-category saved with wrong itemNature
+  const stdSub = STANDARD_SUBCAT_LOOKUP.get(subUp);
+  if (stdSub && (catUp !== stdSub.primaryName || it.itemNature !== stdSub.nature)) {
     return {
       item: it,
       currentNature,
-      suggestedCategory: stdCat.name,
-      suggestedSubCategory: it.subCategory || stdCat.primaryName,
-      suggestedNature: stdCat.nature,
-      reason: `${stdCat.name} under ${stdCat.primaryName} uses ${itemNatureLabel(stdCat.nature)} classification`,
+      suggestedCategory: stdSub.primaryName,
+      suggestedSubCategory: stdSub.name,
+      suggestedNature: stdSub.nature,
+      reason: `${stdSub.name} belongs under ${stdSub.primaryName} (${itemNatureLabel(stdSub.nature)})`,
     };
   }
 
-  // 8. Bakery items still marked PERISHABLE (except fresh daily bread/buns/pav)
+  // 12. Bakery items still marked PERISHABLE (except fresh daily bread/buns/pav)
   if (
     (catUp.includes('BAKERY') || subUp.includes('BAKERY')) &&
     currentNature === 'PERISHABLE' &&
@@ -826,7 +1027,7 @@ export function suggestItemAudit(
     return {
       item: it,
       currentNature,
-      suggestedCategory: 'GROCERY',
+      suggestedCategory: 'PROVISION',
       suggestedSubCategory: 'GROCERY',
       suggestedNature: 'DRY_GROCERY',
       reason: 'Bakery dry item belongs in PROVISION -> GROCERY',
@@ -1114,7 +1315,10 @@ export interface DuplicateCategoryGroup {
   reason: string;
 }
 
-export function getCategoryFamilyDescriptor(rawName: string): {
+export function getCategoryFamilyDescriptor(
+  rawName: string,
+  itemName?: string
+): {
   key: string;
   standardName?: string;
   reason: string;
@@ -1127,6 +1331,7 @@ export function getCategoryFamilyDescriptor(rawName: string): {
     .replace(/\s+/g, ' ')
     .trim();
   const compact = clean.replace(/\bAND\b/g, '').replace(/\s+/g, '');
+  const itemUp = (itemName || '').trim().toUpperCase();
 
   // Primary group containers themselves are never sub-categories to merge into MEAT etc.
   if (clean === 'PERISHABLE' || clean === 'PROVISION' || clean === 'EXPENSES') {
@@ -1136,7 +1341,25 @@ export function getCategoryFamilyDescriptor(rawName: string): {
     };
   }
 
-  // 1. PERISHABLE -> MEAT (Meat, Mutton, Chicken, Poultry, Eggs)
+  // 1a. PERISHABLE -> POULTRY (Chicken products & Eggs)
+  if (
+    clean === 'POULTRY' ||
+    clean === 'CHICKEN' ||
+    clean === 'CHICKEN PRODUCTS' ||
+    clean === 'EGGS' ||
+    clean === 'EGG' ||
+    clean === 'POULTRY AND EGGS' ||
+    clean === 'CHICKEN AND EGGS' ||
+    ((clean === 'MEAT' || clean === 'MEATS') && isPoultryItemName(itemUp))
+  ) {
+    return {
+      key: 'FAM_POULTRY',
+      standardName: 'POULTRY',
+      reason: 'Chicken products & Eggs unified under PERISHABLE -> POULTRY',
+    };
+  }
+
+  // 1b. PERISHABLE -> MEAT (Mutton, Lamb, Pork)
   if (
     clean === 'MEAT' ||
     clean === 'MEATS' ||
@@ -1144,17 +1367,12 @@ export function getCategoryFamilyDescriptor(rawName: string): {
     clean === 'MUTTON AND MEAT' ||
     clean === 'MEAT AND MUTTON' ||
     clean === 'LAMB' ||
-    clean === 'POULTRY' ||
-    clean === 'CHICKEN' ||
-    clean === 'EGGS' ||
-    clean === 'EGG' ||
-    clean === 'POULTRY AND EGGS' ||
-    clean === 'CHICKEN AND EGGS'
+    clean === 'PORK'
   ) {
     return {
       key: 'FAM_MEAT',
       standardName: 'MEAT',
-      reason: 'Meat, Mutton, Poultry & Eggs unified under PERISHABLE -> MEAT',
+      reason: 'Mutton, Lamb & Pork unified under PERISHABLE -> MEAT',
     };
   }
 
@@ -1164,12 +1382,14 @@ export function getCategoryFamilyDescriptor(rawName: string): {
     clean === 'SEA FOODS' ||
     clean === 'SEAFOOD' ||
     clean === 'SEAFOODS' ||
-    clean === 'FISH'
+    clean === 'FISH' ||
+    clean === 'PRAWNS' ||
+    clean === 'LOBSTER'
   ) {
     return {
       key: 'FAM_SEA_FOOD',
       standardName: 'SEA FOOD',
-      reason: 'Sea Food unified under PERISHABLE -> SEA FOOD',
+      reason: 'Fish, Prawns & Lobster unified under PERISHABLE -> SEA FOOD',
     };
   }
 
@@ -1218,14 +1438,19 @@ export function getCategoryFamilyDescriptor(rawName: string): {
     };
   }
 
-  // 6. PROVISION -> GROCERY (includes Canned Food Tins, Edible Oils, Dry Fruits & Nuts, Spices, Sauces, Rice/Dal, Dairy, Bakery)
+  // 6. PROVISION -> GROCERY (Canned Food Tins, Edible Oils, Dal, Dry Fruits & Nuts, Spices, Sauces, Dairy, Other Groceries)
   if (
     clean === 'GROCERY' ||
+    clean === 'GROCERIES' ||
+    clean === 'OTHER GROCERY' ||
+    clean === 'OTHER GROCERIES' ||
     clean === 'NON PERISHABLE' ||
     clean === 'DRY GROCERY' ||
     clean === 'RICE DAL AND GRAINS' ||
     clean === 'RICE DAL GRAINS' ||
     clean === 'RICE AND GRAINS' ||
+    clean === 'DAL' ||
+    clean === 'DALL' ||
     clean === 'GRAINS' ||
     clean === 'SUGAR SALT AND DRY BEVERAGES' ||
     clean === 'SUGAR AND SALT' ||
@@ -1270,7 +1495,7 @@ export function getCategoryFamilyDescriptor(rawName: string): {
     return {
       key: 'FAM_GROCERY',
       standardName: 'GROCERY',
-      reason: 'Grocery (Canned Food Tins, Edible Oils, Dry Fruits & Nuts, Spices, Rice/Dal, Sauces) unified under PROVISION -> GROCERY',
+      reason: 'Grocery (Canned Food Tins, Edible Oil, Dal, Dry Fruits & Nuts, Spices, Other Groceries) unified under PROVISION -> GROCERY',
     };
   }
 
@@ -1346,7 +1571,7 @@ export function getCategoryFamilyDescriptor(rawName: string): {
     };
   }
 
-  // 11. EXPENSES -> GAS, ICE, CHARCOAL, TRANSPORT CHARGES, DELIVERY CHARGES, DJ & EVENTS
+  // 11. EXPENSES -> GAS, ICE, CHARCOAL, TRANSPORT CHARGES, DELIVERY CHARGES, DJ & EVENTS, OTHER EXPENSES
   if (clean === 'GAS' || clean === 'GAS FUEL' || clean === 'LPG' || clean === 'LPG CYLINDER') {
     return {
       key: 'FAM_EXP_GAS',
@@ -1407,6 +1632,14 @@ export function getCategoryFamilyDescriptor(rawName: string): {
     };
   }
 
+  if (clean === 'OTHER EXPENSE' || clean === 'OTHER EXPENSES' || clean === 'MISC EXPENSES') {
+    return {
+      key: 'FAM_EXP_OTHER',
+      standardName: 'OTHER EXPENSES',
+      reason: 'Other Expenses unified under EXPENSES -> OTHER EXPENSES',
+    };
+  }
+
   const skeleton = clean
     .replace(/\bAND\b/g, '')
     .replace(/\s+/g, '')
@@ -1442,10 +1675,18 @@ export function detectDuplicateCategories(
   }
   for (const it of items) {
     const up = (it.category || '').trim().toUpperCase();
-    if (!up || up === 'UNCATEGORIZED') continue;
-    itemCounts.set(up, (itemCounts.get(up) || 0) + 1);
-    if (!allNamesMap.has(up)) {
-      allNamesMap.set(up, { id: '', name: it.category.trim() });
+    if (up && up !== 'UNCATEGORIZED') {
+      itemCounts.set(up, (itemCounts.get(up) || 0) + 1);
+      if (!allNamesMap.has(up)) {
+        allNamesMap.set(up, { id: '', name: it.category.trim() });
+      }
+    }
+    const subUp = (it.subCategory || '').trim().toUpperCase();
+    if (subUp && subUp !== 'UNCATEGORIZED' && !STANDARD_PRIMARY_CATEGORIES.has(subUp)) {
+      itemCounts.set(subUp, (itemCounts.get(subUp) || 0) + 1);
+      if (!allNamesMap.has(subUp)) {
+        allNamesMap.set(subUp, { id: '', name: (it.subCategory || '').trim() });
+      }
     }
   }
 

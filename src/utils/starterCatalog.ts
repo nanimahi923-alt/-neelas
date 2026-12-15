@@ -255,6 +255,16 @@ export function buildStarterCatalogOps(): {
 
   let catIdx = 1;
   STANDARD_HOTEL_TAXONOMY.forEach((grp) => {
+    ops.push({
+      sub: 'categories',
+      docId: sanitizeDocId(`cat_${normKey(grp.primaryName)}`),
+      data: {
+        legacyId: catIdx++,
+        name: clampStr(grp.primaryName, 120),
+        parentCategory: '',
+        itemNature: grp.nature,
+      },
+    });
     grp.subCategories.forEach((sub) => {
       ops.push({
         sub: 'categories',
@@ -271,9 +281,9 @@ export function buildStarterCatalogOps(): {
 
   AUDITED_ITEMS.forEach(([name, rawCategory], idx) => {
     const uom = inferUom(name, rawCategory);
-    const resolved = resolveStandardCategoryTarget(rawCategory);
-    const category = resolved ? resolved.category : rawCategory;
-    const subCategory = resolved?.subCategory || '';
+    const resolved = resolveStandardCategoryTarget(rawCategory, name);
+    const category = resolved ? resolved.category : 'PROVISION';
+    const subCategory = resolved ? resolved.subCategory : rawCategory;
     const itemNature = resolved?.nature;
     ops.push({
       sub: 'items',
