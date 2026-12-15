@@ -40,6 +40,8 @@ import {
   nextSequenceNo,
   normKey,
   nowDateTimeStr,
+  packToBaseQty,
+  resolveReqLineMeasure,
   todayStr,
 } from '../utils/fifo';
 import {
@@ -187,6 +189,8 @@ export function StockRequisitionView({
   const [item, setItem] = useState('');
   const [qty, setQty] = useState('');
   const [uom, setUom] = useState('KG');
+  const [packQty, setPackQty] = useState('1');
+  const [packCapacityUom, setPackCapacityUom] = useState('KG');
   const [lineNote, setLineNote] = useState('');
   const [cart, setCart] = useState<StockRequisitionLine[]>([]);
   const cartItemSet = useMemo(
@@ -292,7 +296,53 @@ export function StockRequisitionView({
   const handleSelectItem = (name: string) => {
     setItem(name);
     const it = sortedItems.find((i) => normKey(i.name) === normKey(name));
-    if (it) setUom(it.uom || 'NOS');
+    if (it) {
+      const baseU = it.uom || 'NOS';
+      const hasMasterPack = Boolean(it.packSize && normKey(it.packSize) !== 'LOOSE');
+      const defaultUom = hasMasterPack ? it.packSize : baseU;
+      setUom(defaultUom);
+      setPackQty(
+        hasMasterPack
+          ? String(Number(it.packQty || 1) > 0 ? it.packQty : 1)
+          : '1'
+      );
+      setPackCapacityUom(hasMasterPack ? it.packCapacityUom || baseU : baseU);
+    }
+  };
+
+  const handleReqUomChange = (newUom: string) => {
+    setUom(newUom);
+    if (!selectedMaster) {
+      if (normKey(newUom) === 'LOOSE') {
+        setPackQty('1');
+      }
+      return;
+    }
+    const baseU = selectedMaster.uom || newUom;
+    const nk = normKey(newUom);
+    const bk = normKey(baseU);
+    if (nk === 'LOOSE' || nk === bk) {
+      setPackQty('1');
+      setPackCapacityUom(baseU);
+    } else if (
+      (nk === 'KG' && bk === 'G') ||
+      (nk === 'G' && bk === 'KG') ||
+      (nk === 'LTR' && bk === 'ML') ||
+      (nk === 'ML' && bk === 'LTR')
+    ) {
+      setPackQty('1');
+      setPackCapacityUom(newUom);
+    } else if (
+      selectedMaster.packSize &&
+      nk === normKey(selectedMaster.packSize)
+    ) {
+      setPackQty(
+        String(Number(selectedMaster.packQty || 1) > 0 ? selectedMaster.packQty : 1)
+      );
+      setPackCapacityUom(selectedMaster.packCapacityUom || baseU);
+    } else if (!packCapacityUom || normKey(packCapacityUom) === nk) {
+      setPackCapacityUom(baseU);
+    }
   };
 
   const handleAddLine = () => {
@@ -319,9 +369,43 @@ export function StockRequisitionView({
         return;
       }
     }
+    const baseU = itMaster?.uom || packCapacityUom || uom || 'NOS';
+    const effPackQty = Math.max(0.0001, Number(packQty || 1) || 1);
+    const effCapUom = packCapacityUom || baseU;
+    const nk = normKey(uom);
+    const bk = normKey(baseU);
+    const isWeightVolumeDirect =
+      ((nk === 'KG' && bk === 'G') ||
+        (nk === 'G' && bk === 'KG') ||
+        (nk === 'LTR' && bk === 'ML') ||
+        (nk === 'ML' && bk === 'LTR')) &&
+      Math.abs(effPackQty - 1) < 1e-9 &&
+      normKey(effCapUom) === nk;
+    const isDirectLoose =
+      nk === 'LOOSE' ||
+      isWeightVolumeDirect ||
+      (nk === bk &&
+        Math.abs(effPackQty - 1) < 1e-9 &&
+        normKey(effCapUom) === bk);
+
+    const savePackSize = isDirectLoose ? 'LOOSE' : clampStr(uom || baseU, 40);
+    const savePackQty = isDirectLoose ? 1 : effPackQty;
+    const savePackCapUom = isDirectLoose
+      ? nk === 'LOOSE'
+        ? baseU
+        : uom || baseU
+      : effCapUom;
+    const computedBaseQty = Number(
+      packToBaseQty(q, savePackQty, savePackCapUom, baseU).toFixed(4)
+    );
+
     setCart((prev) => {
       const existingIdx = prev.findIndex(
-        (ln) => normKey(ln.item) === normKey(item) && normKey(ln.uom) === normKey(uom)
+        (ln) =>
+          normKey(ln.item) === normKey(item) &&
+          normKey(ln.uom) === normKey(uom) &&
+          Math.abs(Number(ln.packQty || 1) - savePackQty) < 1e-6 &&
+          normKey(ln.packCapacityUom || baseU) === normKey(savePackCapUom)
       );
       if (existingIdx >= 0) {
         return prev.map((ln, idx) =>
@@ -329,6 +413,9 @@ export function StockRequisitionView({
             ? {
                 ...ln,
                 requestedQty: Number((ln.requestedQty + q).toFixed(3)),
+                baseQty: Number(
+                  ((ln.baseQty || 0) + computedBaseQty).toFixed(4)
+                ),
                 note: clampStr(lineNote || ln.note || '', 200),
               }
             : ln
@@ -340,7 +427,12 @@ export function StockRequisitionView({
           item,
           category: itMaster?.category || '',
           subCategory: itMaster?.subCategory || '',
-          uom: clampStr(uom || itMaster?.uom || 'NOS', 40),
+          uom: clampStr(uom || baseU || 'NOS', 40),
+          packSize: savePackSize,
+          packQty: savePackQty,
+          packCapacityUom: savePackCapUom,
+          baseQty: computedBaseQty,
+          baseUom: baseU,
           requestedQty: q,
           issuedQty: 0,
           note: clampStr(lineNote, 200),
@@ -349,6 +441,7 @@ export function StockRequisitionView({
     });
     setItem('');
     setQty('');
+    setPackQty('1');
     setLineNote('');
   };
 
@@ -546,6 +639,13 @@ export function StockRequisitionView({
         category: string;
         subCategory: string;
         uom: string;
+        packSize: string;
+        packQty: number;
+        packCapacityUom: string;
+        baseUom: string;
+        isPack: boolean;
+        measureText: string;
+        totalBase: number;
         totalQty: number;
         parts: { department: string; reqNo: string; qty: number }[];
       }
@@ -556,10 +656,13 @@ export function StockRequisitionView({
       r.lines.forEach((ln, idx) => {
         const adjQty = getAdjustedLineQty(r.id, idx, ln.requestedQty);
         if (adjQty <= 0) return;
-        const key = `${normKey(ln.item)}::${normKey(ln.uom)}`;
+        const m = sortedItems.find((i) => normKey(i.name) === normKey(ln.item));
+        const res = resolveReqLineMeasure({ ...ln, requestedQty: adjQty }, m);
+        const key = `${normKey(ln.item)}::${normKey(ln.uom)}::${res.packQty}::${normKey(res.packCapacityUom)}`;
         const existing = aggMap.get(key);
         if (existing) {
           existing.totalQty = Number((existing.totalQty + adjQty).toFixed(3));
+          existing.totalBase = Number((existing.totalBase + res.totalBase).toFixed(4));
           existing.parts.push({ department: r.department, reqNo: r.reqNo, qty: adjQty });
         } else {
           aggMap.set(key, {
@@ -567,6 +670,13 @@ export function StockRequisitionView({
             category: ln.category || '',
             subCategory: ln.subCategory || '',
             uom: ln.uom,
+            packSize: res.packLabel,
+            packQty: res.packQty,
+            packCapacityUom: res.packCapacityUom,
+            baseUom: res.baseUom,
+            isPack: res.isPack,
+            measureText: res.measureText,
+            totalBase: res.totalBase,
             totalQty: Number(adjQty.toFixed(3)),
             parts: [{ department: r.department, reqNo: r.reqNo, qty: adjQty }],
           });
@@ -577,6 +687,9 @@ export function StockRequisitionView({
           item: ln.item,
           qty: adjQty,
           uom: ln.uom,
+          packSize: res.packLabel,
+          packQty: res.packQty,
+          packCapacityUom: res.packCapacityUom,
         });
       });
     }
@@ -587,7 +700,7 @@ export function StockRequisitionView({
       breakdown,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingPerishableIndents, effectiveSelectedIndentIds, chefQtyOverrides]);
+  }, [pendingPerishableIndents, effectiveSelectedIndentIds, chefQtyOverrides, sortedItems]);
 
   const handleConsolidateAndSendToStore = async () => {
     if (!canChefAct) {
@@ -613,6 +726,11 @@ export function StockRequisitionView({
         category: t.category,
         subCategory: t.subCategory,
         uom: t.uom,
+        packSize: t.packSize,
+        packQty: t.packQty,
+        packCapacityUom: t.packCapacityUom,
+        baseQty: t.totalBase,
+        baseUom: t.baseUom,
         requestedQty: t.totalQty,
         issuedQty: 0,
         note: clampStr(
@@ -669,10 +787,13 @@ export function StockRequisitionView({
           const adjQty = getAdjustedLineQty(src.id, idx, ln.requestedQty);
           if (Math.abs(adjQty - ln.requestedQty) > 1e-6) {
             wasAdjusted = true;
+            const m = sortedItems.find((i) => normKey(i.name) === normKey(ln.item));
+            const res = resolveReqLineMeasure({ ...ln, requestedQty: adjQty }, m);
             return {
               ...ln,
               chefOriginalQty: ln.chefOriginalQty ?? ln.requestedQty,
               requestedQty: adjQty,
+              baseQty: res.totalBase,
             };
           }
           return ln;
@@ -1088,29 +1209,43 @@ export function StockRequisitionView({
                 <th className="border border-slate-300 px-3 py-2">Item</th>
                 <th className="border border-slate-300 px-3 py-2">Category</th>
                 <th className="border border-slate-300 px-3 py-2 text-right">Requested Qty</th>
+                <th className="border border-slate-300 px-3 py-2">Pack / Total Measure</th>
                 <th className="border border-slate-300 px-3 py-2 text-right">Issued Qty</th>
-                <th className="border border-slate-300 px-3 py-2">UOM</th>
                 <th className="border border-slate-300 px-3 py-2">Note</th>
               </tr>
             </thead>
             <tbody>
-              {printReq.lines.map((l, idx) => (
-                <tr key={idx}>
-                  <td className="border border-slate-300 px-3 py-1.5 num">{idx + 1}</td>
-                  <td className="border border-slate-300 px-3 py-1.5 font-medium">{l.item}</td>
-                  <td className="border border-slate-300 px-3 py-1.5 text-xs text-slate-600">
-                    {l.category || '-'}
-                  </td>
-                  <td className="border border-slate-300 px-3 py-1.5 text-right num">
-                    {formatQty(l.requestedQty)}
-                  </td>
-                  <td className="border border-slate-300 px-3 py-1.5 text-right num">
-                    {formatQty(l.issuedQty || 0)}
-                  </td>
-                  <td className="border border-slate-300 px-3 py-1.5">{l.uom}</td>
-                  <td className="border border-slate-300 px-3 py-1.5 text-xs">{l.note || ''}</td>
-                </tr>
-              ))}
+              {printReq.lines.map((l, idx) => {
+                const m = sortedItems.find((i) => normKey(i.name) === normKey(l.item));
+                const res = resolveReqLineMeasure(l, m);
+                return (
+                  <tr key={idx}>
+                    <td className="border border-slate-300 px-3 py-1.5 num">{idx + 1}</td>
+                    <td className="border border-slate-300 px-3 py-1.5 font-medium">{l.item}</td>
+                    <td className="border border-slate-300 px-3 py-1.5 text-xs text-slate-600">
+                      {l.category || '-'}
+                    </td>
+                    <td className="border border-slate-300 px-3 py-1.5 text-right num font-semibold">
+                      {formatQty(l.requestedQty)} {l.uom}
+                    </td>
+                    <td className="border border-slate-300 px-3 py-1.5 text-xs num">
+                      {res.isPack ? (
+                        <span>
+                          {res.measureText} · Total: <strong>{formatQty(res.totalBase)} {res.baseUom}</strong>
+                        </span>
+                      ) : Math.abs(res.totalBase - l.requestedQty) > 1e-6 ? (
+                        <span>Total: {formatQty(res.totalBase)} {res.baseUom}</span>
+                      ) : (
+                        <span className="text-slate-500">LOOSE ({l.uom})</span>
+                      )}
+                    </td>
+                    <td className="border border-slate-300 px-3 py-1.5 text-right num">
+                      {formatQty(l.issuedQty || 0)} {l.uom}
+                    </td>
+                    <td className="border border-slate-300 px-3 py-1.5 text-xs">{l.note || ''}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -1253,8 +1388,8 @@ export function StockRequisitionView({
           </div>
 
           <div className="border-t border-slate-100 pt-4 space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2.5 items-end">
-              <div className="lg:col-span-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
+              <div className="lg:col-span-5">
                 <label className={labelCls}>Item * (Type any words to search)</label>
                 <SearchableItemSelect
                   items={filteredSelectItems}
@@ -1267,15 +1402,61 @@ export function StockRequisitionView({
                   placeholder="Type any words to search item..."
                   getRightMeta={(it) => {
                     const natTag = itemNatureLabel(classifyItemNature(it, undefined, data.categories));
+                    const packInfo =
+                      it.packSize && normKey(it.packSize) !== 'LOOSE' && Number(it.packQty || 0) > 0
+                        ? `1 ${it.packSize}=${formatQty(it.packQty)} ${it.packCapacityUom || it.uom}`
+                        : '';
                     if (canViewStoreStock) {
                       const avail = stockMap.get(normKey(it.name))?.closing || 0;
-                      return `${natTag} · Store: ${formatQty(avail)} ${it.uom}`;
+                      return `${natTag}${packInfo ? ` · ${packInfo}` : ''} · Store: ${formatQty(avail)} ${it.uom}`;
                     }
-                    return `${natTag} · ${it.uom}`;
+                    return `${natTag}${packInfo ? ` · ${packInfo}` : ` · ${it.uom}`}`;
                   }}
                 />
               </div>
-              <div>
+              <div className="lg:col-span-2">
+                <label className={labelCls}>Request UOM</label>
+                <select
+                  className={selectCls}
+                  value={uom}
+                  onChange={(e) => handleReqUomChange(e.target.value)}
+                >
+                  {UOM_OPTIONS.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="lg:col-span-3">
+                <label className={labelCls}>
+                  Pack / Tin Size (1 {uom || 'UOM'} =)
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.0001"
+                    className={`${inputCls} num w-24`}
+                    value={packQty}
+                    onChange={(e) => setPackQty(e.target.value)}
+                    title="Measure per UOM (e.g. 380 G per TIN)"
+                  />
+                  <select
+                    className={`${selectCls} flex-1`}
+                    value={packCapacityUom}
+                    onChange={(e) => setPackCapacityUom(e.target.value)}
+                    title="Pack content unit (e.g. G, ML, KG, LTR)"
+                  >
+                    {UOM_OPTIONS.map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="lg:col-span-2">
                 <label className={labelCls}>Request Qty *</label>
                 <input
                   type="number"
@@ -1287,88 +1468,151 @@ export function StockRequisitionView({
                   placeholder="0"
                 />
               </div>
-              <div>
-                <label className={labelCls}>UOM</label>
-                <select
-                  className={selectCls}
-                  value={uom}
-                  onChange={(e) => setUom(e.target.value)}
+            </div>
+
+            {(() => {
+              const qVal = Number(qty || 0);
+              const curPackQty = Math.max(0.0001, Number(packQty || 1) || 1);
+              const baseU = selectedMaster?.uom || packCapacityUom || uom;
+              const effCapUom = packCapacityUom || baseU;
+              const isPackActive =
+                normKey(uom) !== 'LOOSE' &&
+                (normKey(uom) !== normKey(baseU) ||
+                  Math.abs(curPackQty - 1) > 1e-6 ||
+                  normKey(effCapUom) !== normKey(baseU));
+              const totalBasePreview =
+                qVal > 0 ? packToBaseQty(qVal, curPackQty, effCapUom, baseU) : 0;
+
+              const mPackQty = Number(selectedMaster?.packQty || 1) || 1;
+              const mCapUom = selectedMaster?.packCapacityUom || selectedMaster?.uom || '';
+              const hasMasterPack = Boolean(
+                selectedMaster?.packSize && normKey(selectedMaster.packSize) !== 'LOOSE'
+              );
+              const isCustomPack = Boolean(
+                selectedMaster &&
+                  isPackActive &&
+                  (!hasMasterPack ||
+                    normKey(uom) !== normKey(selectedMaster.packSize) ||
+                    Math.abs(curPackQty - mPackQty) > 1e-6 ||
+                    normKey(effCapUom) !== normKey(mCapUom))
+              );
+              const approxPackAvail =
+                canViewStoreStock && selectedStock && isPackActive && curPackQty > 0
+                  ? selectedStock.closing / Math.max(1e-9, packToBaseQty(1, curPackQty, effCapUom, baseU))
+                  : 0;
+
+              if (!selectedMaster && qVal <= 0) return null;
+
+              return (
+                <div
+                  className={`text-xs border rounded-md px-3 py-2 flex flex-wrap items-center justify-between gap-3 ${
+                    isCustomPack
+                      ? 'bg-amber-50 border-amber-200 text-amber-950'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
                 >
-                  {UOM_OPTIONS.map((u) => (
-                    <option key={u} value={u}>
-                      {u}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className={labelCls}>Line Note</label>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                    {selectedMaster ? (
+                      <>
+                        <span>
+                          Category:{' '}
+                          <strong className="text-slate-900">
+                            {selectedMaster.category}
+                            {selectedMaster.subCategory ? ` / ${selectedMaster.subCategory}` : ''}
+                          </strong>
+                        </span>
+                        <span>
+                          Type:{' '}
+                          <strong
+                            className={
+                              selectedNature === 'PERISHABLE'
+                                ? 'text-emerald-800'
+                                : selectedNature === 'GENERAL'
+                                ? 'text-slate-800'
+                                : 'text-amber-800'
+                            }
+                          >
+                            {selectedNature ? itemNatureLabel(selectedNature) : 'Non-Perishable'}
+                          </strong>
+                        </span>
+                        <span>
+                          Master Pack:{' '}
+                          <strong className="text-slate-900 num">
+                            {hasMasterPack
+                              ? `1 ${selectedMaster.packSize} = ${formatQty(mPackQty)} ${mCapUom}`
+                              : `LOOSE (${selectedMaster.uom})`}
+                          </strong>
+                        </span>
+                      </>
+                    ) : null}
+                    {isPackActive ? (
+                      <span className="font-semibold text-teal-900 num">
+                        Measure: 1 {uom} = {formatQty(curPackQty)} {effCapUom}
+                        {qVal > 0 ? (
+                          <>
+                            {' '}
+                            → Total: <strong>{formatQty(totalBasePreview)} {baseU}</strong>
+                          </>
+                        ) : null}
+                        {isCustomPack ? (
+                          <span className="ml-1.5 text-amber-800">(Custom Pack Size)</span>
+                        ) : null}
+                      </span>
+                    ) : qVal > 0 ? (
+                      <span className="font-semibold text-teal-900 num">
+                        Total Req: {formatQty(qVal)} {uom}
+                        {normKey(uom) !== normKey(baseU)
+                          ? ` = ${formatQty(totalBasePreview)} ${baseU}`
+                          : ''}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {canViewStoreStock && selectedMaster && selectedStock ? (
+                      <span>
+                        Store Available:{' '}
+                        <strong
+                          className={`num ${
+                            selectedStock.closing <= 0 ? 'text-red-700' : 'text-teal-800'
+                          }`}
+                        >
+                          {formatQty(selectedStock.closing)} {selectedMaster.uom}
+                          {isPackActive && selectedStock.closing > 0
+                            ? ` (≈ ${formatQty(approxPackAvail)} ${uom})`
+                            : ''}
+                        </strong>
+                      </span>
+                    ) : null}
+                    {selectedNature === 'PERISHABLE' && isKitchenSubDept ? (
+                      <span className="font-semibold text-emerald-800">
+                        Routes to Main Kitchen Chef for qty check &amp; Store consolidation.
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5">
+              <div className="flex-1">
+                <label className={labelCls}>Line Note (Brand / Tin Size / Usage Note)</label>
                 <input
                   type="text"
                   className={inputCls}
                   value={lineNote}
                   onChange={(e) => setLineNote(e.target.value)}
-                  placeholder="Optional"
+                  placeholder="Optional note for store"
                   maxLength={200}
                 />
               </div>
-              <button type="button" onClick={handleAddLine} className={btnPrimaryCls}>
+              <button
+                type="button"
+                onClick={handleAddLine}
+                className={`${btnPrimaryCls} whitespace-nowrap shrink-0`}
+              >
                 <Plus className="w-4 h-4" /> Add Item
               </button>
             </div>
-
-            {selectedMaster && (canViewStoreStock ? selectedStock : true) ? (
-              <div className="text-xs border rounded-md px-3 py-2 flex flex-wrap items-center gap-4 bg-slate-50 border-slate-200 text-slate-700">
-                <span>
-                  Category:{' '}
-                  <strong className="text-slate-900">
-                    {selectedMaster.category}
-                    {selectedMaster.subCategory ? ` / ${selectedMaster.subCategory}` : ''}
-                  </strong>
-                </span>
-                <span>
-                  Type:{' '}
-                  <strong
-                    className={
-                      selectedNature === 'PERISHABLE'
-                        ? 'text-emerald-800'
-                        : selectedNature === 'GENERAL'
-                        ? 'text-slate-800'
-                        : 'text-amber-800'
-                    }
-                  >
-                    {selectedNature ? itemNatureLabel(selectedNature) : 'Non-Perishable'}
-                  </strong>
-                </span>
-                <span>
-                  Base UOM: <strong className="text-slate-900">{selectedMaster.uom}</strong>
-                </span>
-                {canViewStoreStock && selectedStock ? (
-                  <>
-                    <span>
-                      Store Available:{' '}
-                      <strong
-                        className={`num ${
-                          selectedStock.closing <= 0 ? 'text-red-700' : 'text-teal-800'
-                        }`}
-                      >
-                        {formatQty(selectedStock.closing)} {selectedMaster.uom}
-                      </strong>
-                    </span>
-                    {staffSession.role === 'ADMIN' || staffSession.role === 'STORE' ? (
-                      <span className="text-slate-500 num">
-                        Opening {formatQty(selectedStock.opening)} · Purchase +{formatQty(selectedStock.purchased)} · Issued -{formatQty(selectedStock.issued)}
-                      </span>
-                    ) : null}
-                  </>
-                ) : null}
-                {selectedNature === 'PERISHABLE' && isKitchenSubDept ? (
-                  <span className="font-semibold text-emerald-800">
-                    Routes to Main Kitchen Chef for qty check &amp; Store consolidation.
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
           </div>
 
           {cart.length > 0 ? (
@@ -1378,7 +1622,7 @@ export function StockRequisitionView({
                   <tr>
                     <th className="px-3 py-2">Item</th>
                     <th className="px-3 py-2">Category</th>
-                    <th className="px-3 py-2 text-right">Requested Qty</th>
+                    <th className="px-3 py-2 text-right">Requested Qty &amp; Measure</th>
                     {canViewStoreStock ? (
                       <th className="px-3 py-2 text-right">Store Stock Now</th>
                     ) : null}
@@ -1390,12 +1634,24 @@ export function StockRequisitionView({
                   {cart.map((l, idx) => {
                     const master = sortedItems.find((i) => normKey(i.name) === normKey(l.item));
                     const storeSum = canViewStoreStock ? stockMap.get(normKey(l.item)) : undefined;
+                    const res = resolveReqLineMeasure(l, master);
                     return (
                       <tr key={idx}>
                         <td className="px-3 py-2 font-medium text-slate-900">{l.item}</td>
                         <td className="px-3 py-2 text-xs text-slate-600">{l.category || '-'}</td>
-                        <td className="px-3 py-2 text-right num font-semibold">
-                          {formatQty(l.requestedQty)} {l.uom}
+                        <td className="px-3 py-2 text-right num">
+                          <div className="font-semibold text-slate-900">
+                            {formatQty(l.requestedQty)} {l.uom}
+                          </div>
+                          {res.isPack ? (
+                            <div className="text-[11px] text-teal-800 font-medium">
+                              {res.measureText} · Total: {formatQty(res.totalBase)} {res.baseUom}
+                            </div>
+                          ) : Math.abs(res.totalBase - l.requestedQty) > 1e-6 ? (
+                            <div className="text-[11px] text-slate-500">
+                              Total: {formatQty(res.totalBase)} {res.baseUom}
+                            </div>
+                          ) : null}
                         </td>
                         {canViewStoreStock ? (
                           <td
@@ -1544,6 +1800,8 @@ export function StockRequisitionView({
                                 : String(ln.requestedQty);
                             const changed =
                               Math.abs((Number(rawVal) || 0) - ln.requestedQty) > 1e-6;
+                            const m = sortedItems.find((i) => normKey(i.name) === normKey(ln.item));
+                            const res = resolveReqLineMeasure(ln, m);
                             return (
                               <div
                                 key={idx}
@@ -1551,6 +1809,11 @@ export function StockRequisitionView({
                               >
                                 <div className="min-w-0">
                                   <span className="font-medium text-slate-900">{ln.item}</span>
+                                  {res.isPack ? (
+                                    <span className="ml-1.5 text-[10px] text-teal-700 font-medium num">
+                                      ({res.measureText})
+                                    </span>
+                                  ) : null}
                                   {changed ? (
                                     <span className="ml-1.5 text-[10px] text-amber-700 font-semibold num">
                                       (Dept asked {formatQty(ln.requestedQty)})
@@ -1619,7 +1882,12 @@ export function StockRequisitionView({
                                 {t.parts.map((p) => `${p.department}: ${formatQty(p.qty)} ${t.uom}`).join(' + ')}
                               </td>
                               <td className="px-3 py-2 text-right num font-bold text-teal-800">
-                                {formatQty(t.totalQty)} {t.uom}
+                                <div>{formatQty(t.totalQty)} {t.uom}</div>
+                                {t.isPack ? (
+                                  <div className="text-[10px] font-medium text-slate-600">
+                                    {t.measureText} · {formatQty(t.totalBase)} {t.baseUom}
+                                  </div>
+                                ) : null}
                               </td>
                             </tr>
                           ))}
@@ -1677,14 +1945,18 @@ export function StockRequisitionView({
                           </button>
                         </div>
                         <div className="text-slate-700 space-y-0.5">
-                          {r.lines.map((ln, idx) => (
-                            <div key={idx} className="flex justify-between">
-                              <span>{ln.item}</span>
-                              <span className="num font-semibold">
-                                {formatQty(ln.requestedQty)} {ln.uom}
-                              </span>
-                            </div>
-                          ))}
+                          {r.lines.map((ln, idx) => {
+                            const m = sortedItems.find((i) => normKey(i.name) === normKey(ln.item));
+                            const res = resolveReqLineMeasure(ln, m);
+                            return (
+                              <div key={idx} className="flex justify-between gap-2">
+                                <span>{ln.item}</span>
+                                <span className="num font-semibold text-right">
+                                  {res.summaryText}
+                                </span>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
                     );
@@ -1848,24 +2120,37 @@ export function StockRequisitionView({
                         </td>
                         <td className="px-3.5 py-2.5">
                           <div className="space-y-0.5 text-xs">
-                            {r.lines.slice(0, 4).map((l, idx) => (
-                              <div key={idx} className="text-slate-700">
-                                <span className="font-medium text-slate-900">{l.item}</span>{' '}
-                                <span className="num text-slate-600">
-                                  · {formatQty(l.requestedQty)} {l.uom}
-                                  {l.chefOriginalQty !== undefined &&
-                                  Math.abs(l.chefOriginalQty - l.requestedQty) > 1e-6
-                                    ? ` (Chef adj from ${formatQty(l.chefOriginalQty)})`
-                                    : ''}
-                                  {(l.issuedQty || 0) > 0
-                                    ? ` (Issued: ${formatQty(l.issuedQty || 0)})`
-                                    : ''}
-                                </span>
-                                {l.note && r.sourceReqNos && r.sourceReqNos.length > 0 ? (
-                                  <div className="text-[10px] text-slate-500">{l.note}</div>
-                                ) : null}
-                              </div>
-                            ))}
+                            {r.lines.slice(0, 4).map((l, idx) => {
+                              const m = sortedItems.find((i) => normKey(i.name) === normKey(l.item));
+                              const res = resolveReqLineMeasure(l, m);
+                              return (
+                                <div key={idx} className="text-slate-700">
+                                  <span className="font-medium text-slate-900">{l.item}</span>{' '}
+                                  <span className="num text-slate-600">
+                                    · {formatQty(l.requestedQty)} {l.uom}
+                                    {res.isPack ? (
+                                      <span className="text-teal-800 font-medium">
+                                        {' '}({res.measureText} · Total: {formatQty(res.totalBase)} {res.baseUom})
+                                      </span>
+                                    ) : Math.abs(res.totalBase - l.requestedQty) > 1e-6 ? (
+                                      <span className="text-slate-500">
+                                        {' '}({formatQty(res.totalBase)} {res.baseUom})
+                                      </span>
+                                    ) : null}
+                                    {l.chefOriginalQty !== undefined &&
+                                    Math.abs(l.chefOriginalQty - l.requestedQty) > 1e-6
+                                      ? ` (Chef adj from ${formatQty(l.chefOriginalQty)})`
+                                      : ''}
+                                    {(l.issuedQty || 0) > 0
+                                      ? ` (Issued: ${formatQty(l.issuedQty || 0)})`
+                                      : ''}
+                                  </span>
+                                  {l.note && r.sourceReqNos && r.sourceReqNos.length > 0 ? (
+                                    <div className="text-[10px] text-slate-500">{l.note}</div>
+                                  ) : null}
+                                </div>
+                              );
+                            })}
                             {r.lines.length > 4 ? (
                               <div className="text-[11px] text-slate-500">
                                 +{r.lines.length - 4} more item(s)

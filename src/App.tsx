@@ -71,6 +71,7 @@ import {
   generateId,
   normKey,
   nowDateTimeStr,
+  resolveReqLineMeasure,
   todayStr,
 } from './utils/fifo';
 import {
@@ -1537,7 +1538,13 @@ function InventoryAppInner() {
                   <div className="text-xs text-slate-700">
                     {r.lines
                       .slice(0, 5)
-                      .map((l) => `${l.item}: ${formatQty(l.requestedQty)} ${l.uom}`)
+                      .map((l) => {
+                        const m = (wsData?.items || []).find(
+                          (x) => normKey(x.name) === normKey(l.item)
+                        );
+                        const res = resolveReqLineMeasure(l, m);
+                        return `${l.item}: ${res.summaryText}`;
+                      })
                       .join(' · ')}
                     {r.lines.length > 5 ? ` (+${r.lines.length - 5} more)` : ''}
                   </div>

@@ -42,6 +42,7 @@ import {
   nowTimeHm,
   packToBaseQty,
   parseBrandTokens,
+  resolveReqLineMeasure,
   sanitizeDocId,
   todayStr,
   vendorInvoiceGroups,
@@ -1453,6 +1454,7 @@ export function PurchaseView({
         const qtyToOrder = remQty > 0 ? remQty : Number(ln.requestedQty || 0);
         if (qtyToOrder <= 0) continue;
         const it = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
+        const res = resolveReqLineMeasure({ ...ln, requestedQty: qtyToOrder }, it);
         const gst = Number(it?.gst || 0);
         const assignedVendor = poSupplier || resolvePreferredVendorForItem(ln.item);
         const contract = assignedVendor ? findContractRate(assignedVendor, ln.item, poDt) : null;
@@ -1479,8 +1481,8 @@ export function PurchaseView({
             item: ln.item,
             vendor: assignedVendor,
             category: ln.category || it?.category || '',
-            packSize: it?.packSize || 'LOOSE',
-            packQty: it?.packQty || 1,
+            packSize: res.isPack ? res.packLabel : it?.packSize || 'LOOSE',
+            packQty: res.isPack ? res.packQty : it?.packQty || 1,
             uom: ln.uom || it?.uom || 'NOS',
             qty: qtyToOrder,
             rate,
@@ -2128,11 +2130,14 @@ export function PurchaseView({
       const it = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
       const baseU = it?.uom || ln.uom || 'NOS';
       const purchaseUom = ln.uom || (it?.packSize && it.packSize !== 'LOOSE' ? it.packSize : baseU);
-      const matchesMasterPack =
-        it?.packSize && it.packSize !== 'LOOSE' && normKey(purchaseUom) === normKey(it.packSize);
-      const effPackQty = matchesMasterPack ? Math.max(0.0001, Number(it?.packQty || 1)) : 1;
-      const effPackCapUom = matchesMasterPack ? it?.packCapacityUom || baseU : baseU;
+      const res = resolveReqLineMeasure(
+        { ...ln, uom: purchaseUom, requestedQty: qtyToBuy },
+        it
+      );
+      const effPackQty = res.isPack ? Math.max(0.0001, res.packQty) : 1;
+      const effPackCapUom = res.isPack ? res.packCapacityUom : purchaseUom;
       const isDirectLoose =
+        !res.isPack ||
         normKey(purchaseUom) === 'LOOSE' ||
         (normKey(purchaseUom) === normKey(baseU) &&
           Math.abs(effPackQty - 1) < 1e-9 &&
@@ -2146,7 +2151,7 @@ export function PurchaseView({
         category: ln.category || it?.category || 'GENERAL',
         packSize: isDirectLoose ? 'LOOSE' : purchaseUom,
         packQty: isDirectLoose ? 1 : effPackQty,
-        packCapacityUom: effPackCapUom,
+        packCapacityUom: isDirectLoose ? baseU : effPackCapUom,
         uom: purchaseUom,
         qty: qtyToBuy,
         rate: suggestedRate,
@@ -3017,9 +3022,14 @@ export function PurchaseView({
                               0,
                               Number(l.requestedQty || 0) - Number(l.issuedQty || 0)
                             );
-                            return `${l.item} (${formatQty(rem > 0 ? rem : l.requestedQty)} ${l.uom})${
-                              l.note ? ` [${l.note}]` : ''
-                            }`;
+                            const m = sortedItems.find((x) => normKey(x.name) === normKey(l.item));
+                            const res = resolveReqLineMeasure(
+                              { ...l, requestedQty: rem > 0 ? rem : l.requestedQty },
+                              m
+                            );
+                            return `${l.item} (${formatQty(rem > 0 ? rem : l.requestedQty)} ${l.uom}${
+                              res.isPack ? ` · ${res.measureText}` : ''
+                            })${l.note ? ` [${l.note}]` : ''}`;
                           })
                           .join(', ')}
                       </div>
@@ -5807,7 +5817,14 @@ export function PurchaseView({
                                   0,
                                   Number(l.requestedQty || 0) - Number(l.issuedQty || 0)
                                 );
-                                return `${l.item} (${formatQty(rem > 0 ? rem : l.requestedQty)} ${l.uom})`;
+                                const m = sortedItems.find((x) => normKey(x.name) === normKey(l.item));
+                                const res = resolveReqLineMeasure(
+                                  { ...l, requestedQty: rem > 0 ? rem : l.requestedQty },
+                                  m
+                                );
+                                return `${l.item} (${formatQty(rem > 0 ? rem : l.requestedQty)} ${l.uom}${
+                                  res.isPack ? ` · ${res.measureText}` : ''
+                                })`;
                               })
                               .join(', ')}
                           </div>

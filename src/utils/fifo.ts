@@ -145,6 +145,90 @@ export function issueBaseQty(
   return q;
 }
 
+export function resolveReqLineMeasure(
+  line: {
+    uom: string;
+    requestedQty: number;
+    packSize?: string;
+    packQty?: number;
+    packCapacityUom?: string;
+    baseQty?: number;
+    baseUom?: string;
+  },
+  master?: Pick<ItemDoc, 'uom' | 'unit' | 'packSize' | 'packQty' | 'packCapacityUom'>
+): {
+  isPack: boolean;
+  packLabel: string;
+  packQty: number;
+  packCapacityUom: string;
+  perUnitBase: number;
+  totalBase: number;
+  baseUom: string;
+  measureText: string;
+  summaryText: string;
+} {
+  const qty = Number(line.requestedQty || 0);
+  const reqU = (line.uom || master?.uom || 'NOS').trim();
+  const baseU = (line.baseUom || master?.uom || master?.unit || reqU).trim();
+  const reqK = normKey(reqU);
+  const baseK = normKey(baseU);
+
+  const linePackQty = Number(line.packQty || 0);
+  const hasExplicitLinePack =
+    linePackQty > 0 &&
+    ((Boolean(line.packSize) && normKey(line.packSize) !== 'LOOSE') ||
+      (reqK !== 'LOOSE' && reqK !== baseK));
+
+  const matchesMasterPack =
+    Boolean(master?.packSize) &&
+    normKey(master?.packSize) !== 'LOOSE' &&
+    reqK === normKey(master?.packSize) &&
+    Number(master?.packQty || 0) > 0;
+
+  let effPackQty = 1;
+  let effCapUom = reqU;
+  let isPack = false;
+
+  if (hasExplicitLinePack) {
+    effPackQty = linePackQty;
+    effCapUom = (line.packCapacityUom || master?.packCapacityUom || baseU).trim();
+    isPack =
+      reqK !== 'LOOSE' &&
+      (reqK !== baseK || Math.abs(effPackQty - 1) > 1e-6 || normKey(effCapUom) !== baseK);
+  } else if (matchesMasterPack && master) {
+    effPackQty = Number(master.packQty || 1) || 1;
+    effCapUom = (master.packCapacityUom || baseU).trim();
+    isPack = true;
+  }
+
+  const perUnitBase = isPack
+    ? effPackQty * uomMultiplier(effCapUom, baseU)
+    : uomMultiplier(reqU, baseU);
+  const totalBase =
+    line.baseQty !== undefined && Number(line.baseQty) > 0
+      ? Number(line.baseQty)
+      : Number((qty * perUnitBase).toFixed(4));
+
+  const measureText = isPack ? `1 ${reqU} = ${formatQty(effPackQty)} ${effCapUom}` : '';
+  const summaryText = isPack
+    ? `${formatQty(qty)} ${reqU} (${measureText} · Total: ${formatQty(totalBase)} ${baseU})`
+    : reqK !== baseK && Math.abs(perUnitBase - 1) > 1e-6
+    ? `${formatQty(qty)} ${reqU} (${formatQty(totalBase)} ${baseU})`
+    : `${formatQty(qty)} ${reqU}`;
+
+  return {
+    isPack,
+    packLabel: isPack ? reqU : 'LOOSE',
+    packQty: isPack ? effPackQty : 1,
+    packCapacityUom: isPack ? effCapUom : baseU,
+    perUnitBase,
+    totalBase,
+    baseUom: baseU,
+    measureText,
+    summaryText,
+  };
+}
+
 export interface FifoLot {
   type: 'opening' | 'purchase';
   docId: string;

@@ -3,6 +3,7 @@ import { CheckCircle2, ClipboardList, Plus, Printer, Search, Send, Trash2, Truck
 import type {
   DispatchDoc,
   IssueDoc,
+  ItemDoc,
   StockRequisitionDoc,
   WorkspaceData,
 } from '../types/inventory';
@@ -22,6 +23,7 @@ import {
   normKey,
   nowDateTimeStr,
   nowTimeHm,
+  resolveReqLineMeasure,
   todayStr,
 } from '../utils/fifo';
 import {
@@ -61,9 +63,35 @@ interface RequisitionIssueRow {
   alreadyIssued: number;
   balanceReqQty: number;
   reqUom: string;
+  packSize?: string;
+  packQty?: number;
+  packCapacityUom?: string;
   issueQty: string;
   issueUom: string;
   note: string;
+}
+
+function getEffectiveReqMaster(
+  itMaster: ItemDoc | undefined,
+  reqUom: string,
+  packSize?: string,
+  packQty?: number,
+  packCapacityUom?: string
+): ItemDoc | undefined {
+  if (!itMaster) return undefined;
+  const pq = Number(packQty || 0);
+  const hasPack =
+    pq > 0 &&
+    ((Boolean(packSize) && normKey(packSize) !== 'LOOSE') ||
+      (normKey(reqUom) !== 'LOOSE' && normKey(reqUom) !== normKey(itMaster.uom)));
+  if (!hasPack) return itMaster;
+  const effPack = packSize && normKey(packSize) !== 'LOOSE' ? packSize : reqUom;
+  return {
+    ...itMaster,
+    packSize: effPack,
+    packQty: pq,
+    packCapacityUom: packCapacityUom || itMaster.packCapacityUom || itMaster.uom,
+  };
 }
 
 export function DispatchView({
@@ -241,12 +269,20 @@ export function DispatchView({
       );
       const itMaster = sortedItems.find((x) => normKey(x.name) === normKey(ln.item));
       const reqUom = ln.uom || itMaster?.uom || 'NOS';
+      const res = resolveReqLineMeasure(ln, itMaster);
+      const effectiveMaster = getEffectiveReqMaster(
+        itMaster,
+        reqUom,
+        res.packLabel,
+        res.packQty,
+        res.packCapacityUom
+      );
       const ik = normKey(ln.item);
       const overallAvail = computeItemStockSummary(ln.item, data).closing;
       const dateAvail = dt ? computeItemStockSummary(ln.item, data, dt).closing : overallAvail;
       const alreadyTaken = consumedByItem.get(ik) || 0;
       const effectiveAvailBase = Math.max(0, Math.min(overallAvail, dateAvail) - alreadyTaken);
-      const perReqUnitBase = Math.max(1e-9, issueBaseQty(itMaster, 1, reqUom));
+      const perReqUnitBase = Math.max(1e-9, issueBaseQty(effectiveMaster, 1, reqUom));
       const maxInReqUom = Math.max(0, Number((effectiveAvailBase / perReqUnitBase).toFixed(3)));
 
       let defaultIssue = 0;
@@ -257,7 +293,7 @@ export function DispatchView({
       if (defaultIssue > 0) {
         consumedByItem.set(
           ik,
-          alreadyTaken + issueBaseQty(itMaster, defaultIssue, reqUom)
+          alreadyTaken + issueBaseQty(effectiveMaster, defaultIssue, reqUom)
         );
       }
 
@@ -271,6 +307,9 @@ export function DispatchView({
         alreadyIssued,
         balanceReqQty,
         reqUom,
+        packSize: res.packLabel,
+        packQty: res.packQty,
+        packCapacityUom: res.packCapacityUom,
         issueQty: defaultIssue > 0 ? String(defaultIssue) : '0',
         issueUom: reqUom,
         note: clampStr(ln.note || `Req ${activeRequisition.reqNo}`, 300),
@@ -343,23 +382,44 @@ export function DispatchView({
   const computedReqIssueRows = useMemo(() => {
     return reqIssueRows.map((row) => {
       const itMaster = sortedItems.find((x) => normKey(x.name) === normKey(row.item));
+      const effectiveMaster = getEffectiveReqMaster(
+        itMaster,
+        row.reqUom,
+        row.packSize,
+        row.packQty,
+        row.packCapacityUom
+      );
+      const res = resolveReqLineMeasure(
+        {
+          uom: row.reqUom,
+          requestedQty: row.reqQty,
+          packSize: row.packSize,
+          packQty: row.packQty,
+          packCapacityUom: row.packCapacityUom,
+        },
+        itMaster
+      );
       const overallAvail = computeItemStockSummary(row.item, data).closing;
       const dateAvail = dt ? computeItemStockSummary(row.item, data, dt).closing : overallAvail;
       const effectiveAvailBase = Math.max(0, Math.min(overallAvail, dateAvail));
       const qNum = Math.max(0, Number(row.issueQty || 0));
-      const baseQty = qNum > 0 ? issueBaseQty(itMaster, qNum, row.issueUom) : 0;
+      const baseQty = qNum > 0 ? issueBaseQty(effectiveMaster, qNum, row.issueUom) : 0;
       const prev =
         baseQty > 0
           ? fifoPreviewCost(row.item, baseQty, dt, data)
           : { cost: 0, avgRate: 0, breakup: '' };
-      const perReqUnitBase = Math.max(1e-9, issueBaseQty(itMaster, 1, row.reqUom));
+      const perReqUnitBase = Math.max(1e-9, issueBaseQty(effectiveMaster, 1, row.reqUom));
       const maxInReqUom = Math.max(0, Number((effectiveAvailBase / perReqUnitBase).toFixed(3)));
       const brandChoices = collectItemBrands(row.item, data);
       const exceedsStock = baseQty > effectiveAvailBase + 1e-6;
       return {
         ...row,
         itMaster,
+        effectiveMaster,
         baseUom: itMaster?.uom || row.reqUom,
+        reqIsPack: res.isPack,
+        reqMeasureText: res.measureText,
+        reqTotalBase: res.totalBase,
         overallAvail,
         effectiveAvailBase,
         maxInReqUom,
@@ -379,12 +439,19 @@ export function DispatchView({
       prev.map((row) => {
         if (row.balanceReqQty <= 0) return { ...row, issueQty: '0' };
         const itMaster = sortedItems.find((x) => normKey(x.name) === normKey(row.item));
+        const effectiveMaster = getEffectiveReqMaster(
+          itMaster,
+          row.reqUom,
+          row.packSize,
+          row.packQty,
+          row.packCapacityUom
+        );
         const overallAvail = computeItemStockSummary(row.item, data).closing;
         const dateAvail = dt ? computeItemStockSummary(row.item, data, dt).closing : overallAvail;
         const effectiveAvailBase = Math.max(0, Math.min(overallAvail, dateAvail));
-        const perIssueUnitBase = Math.max(1e-9, issueBaseQty(itMaster, 1, row.issueUom));
+        const perIssueUnitBase = Math.max(1e-9, issueBaseQty(effectiveMaster, 1, row.issueUom));
         const maxInIssueUom = Math.max(0, Number((effectiveAvailBase / perIssueUnitBase).toFixed(3)));
-        const reqBalBase = issueBaseQty(itMaster, row.balanceReqQty, row.reqUom);
+        const reqBalBase = issueBaseQty(effectiveMaster, row.balanceReqQty, row.reqUom);
         const targetInIssueUom = Number((reqBalBase / perIssueUnitBase).toFixed(3));
         const fill = Math.min(targetInIssueUom, maxInIssueUom);
         return {
@@ -407,6 +474,8 @@ export function DispatchView({
       brand: string;
       qty: number;
       issueUom: string;
+      packSize?: string;
+      packQty?: number;
       baseQty: number;
       cost: number;
       avgRate: number;
@@ -419,6 +488,8 @@ export function DispatchView({
         brand: clampStr(r.brand, 120),
         qty: r.qNum,
         issueUom: r.issueUom,
+        packSize: r.packSize,
+        packQty: r.packQty,
         baseQty: r.baseQty,
         cost: r.cost,
         avgRate: r.avgRate,
@@ -490,8 +561,8 @@ export function DispatchView({
             brand: ln.brand,
             qty: ln.qty,
             unit: itMaster?.uom || ln.issueUom,
-            packSize: itMaster?.packSize || 'LOOSE',
-            packQty: itMaster?.packQty || 1,
+            packSize: ln.packSize || itMaster?.packSize || 'LOOSE',
+            packQty: ln.packQty || itMaster?.packQty || 1,
             uom: itMaster?.uom || ln.issueUom,
             issueUom: ln.issueUom,
             issueQtyBase: ln.baseQty,
@@ -533,9 +604,16 @@ export function DispatchView({
           if (ln.lineIndex !== undefined) {
             const rl = activeRequisition.lines[ln.lineIndex];
             const targetUom = rl?.uom || itMaster?.uom || ln.issueUom;
+            const effectiveMaster = getEffectiveReqMaster(
+              itMaster,
+              targetUom,
+              rl?.packSize,
+              rl?.packQty,
+              rl?.packCapacityUom
+            );
             let addInReqUom = ln.qty;
             if (normKey(targetUom) !== normKey(ln.issueUom)) {
-              const perUnitBase = Math.max(1e-9, issueBaseQty(itMaster, 1, targetUom));
+              const perUnitBase = Math.max(1e-9, issueBaseQty(effectiveMaster, 1, targetUom));
               addInReqUom = ln.baseQty / perUnitBase;
             }
             issuedByIndex.set(
@@ -548,9 +626,16 @@ export function DispatchView({
               (rl) => normKey(rl.item) === ik
             );
             const targetUom = matchingReqLine?.uom || itMaster?.uom || ln.issueUom;
+            const effectiveMaster = getEffectiveReqMaster(
+              itMaster,
+              targetUom,
+              matchingReqLine?.packSize,
+              matchingReqLine?.packQty,
+              matchingReqLine?.packCapacityUom
+            );
             let addInReqUom = ln.qty;
             if (normKey(targetUom) !== normKey(ln.issueUom)) {
-              const perUnitBase = Math.max(1e-9, issueBaseQty(itMaster, 1, targetUom));
+              const perUnitBase = Math.max(1e-9, issueBaseQty(effectiveMaster, 1, targetUom));
               addInReqUom = ln.baseQty / perUnitBase;
             }
             issuedInCartByItem.set(ik, (issuedInCartByItem.get(ik) || 0) + addInReqUom);
@@ -874,7 +959,12 @@ export function DispatchView({
                               0,
                               Number(l.requestedQty || 0) - Number(l.issuedQty || 0)
                             );
-                            return `${l.item} (${formatQty(rem > 0 ? rem : l.requestedQty)} ${l.uom})`;
+                            const m = sortedItems.find((x) => normKey(x.name) === normKey(l.item));
+                            const res = resolveReqLineMeasure(
+                              { ...l, requestedQty: rem > 0 ? rem : l.requestedQty },
+                              m
+                            );
+                            return `${l.item} (${res.isPack ? `${formatQty(rem > 0 ? rem : l.requestedQty)} ${l.uom} · ${res.measureText}` : `${formatQty(rem > 0 ? rem : l.requestedQty)} ${l.uom}`})`;
                           })
                           .join(', ')}
                       </div>
@@ -1091,6 +1181,15 @@ export function DispatchView({
                             <div className="font-bold text-slate-900 num text-sm">
                               {formatQty(row.reqQty)} {row.reqUom}
                             </div>
+                            {row.reqIsPack ? (
+                              <div className="text-[11px] text-teal-800 font-medium num">
+                                {row.reqMeasureText} · Total: {formatQty(row.reqTotalBase)} {row.baseUom}
+                              </div>
+                            ) : Math.abs(row.reqTotalBase - row.reqQty) > 1e-6 ? (
+                              <div className="text-[11px] text-slate-600 num">
+                                Total: {formatQty(row.reqTotalBase)} {row.baseUom}
+                              </div>
+                            ) : null}
                             {row.alreadyIssued > 0 ? (
                               <div className="text-[11px] text-sky-700 num">
                                 Issued: {formatQty(row.alreadyIssued)} · Bal:{' '}
@@ -1173,6 +1272,11 @@ export function DispatchView({
                                 Full
                               </button>
                             </div>
+                            {row.qNum > 0 && (row.reqIsPack || normKey(row.issueUom) !== normKey(row.baseUom)) ? (
+                              <div className="text-[11px] font-medium text-teal-800 num mt-0.5">
+                                Issuing: {formatQty(row.baseQty)} {row.baseUom}
+                              </div>
+                            ) : null}
                             {row.exceedsStock ? (
                               <div className="text-[10px] font-semibold text-red-700 mt-0.5">
                                 Exceeds available stock!

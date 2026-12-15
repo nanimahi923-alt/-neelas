@@ -655,6 +655,11 @@ export interface StockRequisitionLine {
   category?: string;
   subCategory?: string;
   uom: string;
+  packSize?: string;
+  packQty?: number;
+  packCapacityUom?: string;
+  baseQty?: number;
+  baseUom?: string;
   requestedQty: number;
   chefOriginalQty?: number;
   issuedQty?: number;
@@ -667,6 +672,9 @@ export interface ConsolidatedRequisitionBreakdown {
   item: string;
   qty: number;
   uom: string;
+  packSize?: string;
+  packQty?: number;
+  packCapacityUom?: string;
 }
 
 export type RequisitionWorkflowStage =
