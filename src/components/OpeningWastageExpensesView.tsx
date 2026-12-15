@@ -518,7 +518,7 @@ export function OpeningWastageExpensesView({
     const selectedMaster = sortedItems.find((i) => normKey(i.name) === normKey(wItem));
     const overallSum = wItem ? computeItemStockSummary(wItem, data) : null;
     const asOfSum = wItem && wDt ? computeItemStockSummary(wItem, data, wDt) : overallSum;
-    const effectiveAvail = Math.min(overallSum?.closing || 0, asOfSum?.closing ?? overallSum?.closing ?? 0);
+    const effectiveAvail = Math.max(0, overallSum?.closing || 0);
     const estCost =
       wItem && Number(wQty || 0) > 0
         ? fifoPreviewCost(wItem, issueBaseQty(selectedMaster, Number(wQty), wUnit), wDt, data).cost
@@ -543,9 +543,7 @@ export function OpeningWastageExpensesView({
       if (baseNeed > effectiveAvail + 1e-6) {
         notify(
           'error',
-          `Insufficient stock for wastage of ${wItem}. Requested: ${formatQty(baseNeed)} ${uomLabel}, Available: ${formatQty(effectiveAvail)} ${uomLabel}${
-            asOfSum && overallSum && asOfSum.closing < overallSum.closing - 1e-6 ? ` as on ${wDt}` : ''
-          }.`
+          `Insufficient stock for wastage of ${wItem}. Requested: ${formatQty(baseNeed)} ${uomLabel}, Available Closing: ${formatQty(effectiveAvail)} ${uomLabel}.`
         );
         return;
       }
@@ -591,14 +589,22 @@ export function OpeningWastageExpensesView({
             </div>
             {overallSum ? (
               <div
-                className={`rounded-md border px-3 py-2 text-xs ${
+                className={`rounded-md border px-3 py-2 text-xs space-y-1 ${
                   effectiveAvail <= 0 ? 'bg-red-50 border-red-200 text-red-800' : 'bg-slate-50 border-slate-200 text-slate-700'
                 }`}
               >
-                Opening: <strong className="num">{formatQty(overallSum.opening)}</strong> · Purchase:{' '}
-                <strong className="num">+{formatQty(overallSum.purchased)}</strong> · Issued:{' '}
-                <strong className="num">-{formatQty(overallSum.issued + overallSum.wastage)}</strong> · Closing:{' '}
-                <strong className="num">{formatQty(overallSum.closing)} {selectedMaster?.uom}</strong>
+                <div>
+                  Opening: <strong className="num">{formatQty(overallSum.opening)}</strong> · Purchase:{' '}
+                  <strong className="num">+{formatQty(overallSum.purchased)}</strong> · Issued:{' '}
+                  <strong className="num">-{formatQty(overallSum.issued + overallSum.wastage)}</strong> · Closing:{' '}
+                  <strong className="num">{formatQty(overallSum.closing)} {selectedMaster?.uom}</strong>
+                </div>
+                {asOfSum && asOfSum.closing < overallSum.closing - 1e-6 ? (
+                  <div className="text-[11px] text-amber-800">
+                    Note: Stock as on <span className="num font-semibold">{wDt}</span> was{' '}
+                    <strong className="num">{formatQty(asOfSum.closing)} {selectedMaster?.uom}</strong> (remaining stock added after {wDt}).
+                  </div>
+                ) : null}
               </div>
             ) : null}
             <div className="grid grid-cols-2 gap-3">

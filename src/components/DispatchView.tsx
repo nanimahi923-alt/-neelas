@@ -194,6 +194,23 @@ export function DispatchView({
     [item, dt, data, liveStockSummary]
   );
 
+  const laterStockDates = useMemo(() => {
+    if (!item || !dt) return [] as string[];
+    const ik = normKey(item);
+    const dates = new Set<string>();
+    for (const p of data.purchases) {
+      if (normKey(p.item) === ik && String(p.dt || '').slice(0, 10) > dt) {
+        dates.add(String(p.dt).slice(0, 10));
+      }
+    }
+    for (const o of data.openingStock) {
+      if (normKey(o.item) === ik && String(o.dt || '').slice(0, 10) > dt) {
+        dates.add(String(o.dt).slice(0, 10));
+      }
+    }
+    return Array.from(dates).sort();
+  }, [item, dt, data.purchases, data.openingStock]);
+
   const livePreview = useMemo(() => {
     const q = Number(qty || 0);
     if (!item || q <= 0) return { baseQty: 0, cost: 0, avgRate: 0, breakup: '' };
@@ -279,9 +296,8 @@ export function DispatchView({
       );
       const ik = normKey(ln.item);
       const overallAvail = computeItemStockSummary(ln.item, data).closing;
-      const dateAvail = dt ? computeItemStockSummary(ln.item, data, dt).closing : overallAvail;
       const alreadyTaken = consumedByItem.get(ik) || 0;
-      const effectiveAvailBase = Math.max(0, Math.min(overallAvail, dateAvail) - alreadyTaken);
+      const effectiveAvailBase = Math.max(0, overallAvail - alreadyTaken);
       const perReqUnitBase = Math.max(1e-9, issueBaseQty(effectiveMaster, 1, reqUom));
       const maxInReqUom = Math.max(0, Number((effectiveAvailBase / perReqUnitBase).toFixed(3)));
 
@@ -337,15 +353,12 @@ export function DispatchView({
       .filter((c) => normKey(c.item) === normKey(item))
       .reduce((s, c) => s + c.baseQty, 0);
     const overallAvail = liveStockSummary?.closing || 0;
-    const dateAvail = asOfStockSummary?.closing ?? overallAvail;
-    const effectiveAvail = Math.min(overallAvail, dateAvail);
+    const effectiveAvail = Math.max(0, overallAvail);
     const uomLabel = selectedMaster?.uom || '';
     if (effectiveAvail <= 1e-6) {
       notify(
         'error',
-        `No available stock for ${item} (Closing: ${formatQty(overallAvail)} ${uomLabel}${
-          dateAvail < overallAvail - 1e-6 ? `, As on ${dt}: ${formatQty(dateAvail)} ${uomLabel}` : ''
-        }). Enter Opening Stock or Purchase GRN first.`
+        `No available stock for ${item} (Closing: ${formatQty(overallAvail)} ${uomLabel}). Enter Opening Stock or Purchase GRN first.`
       );
       return;
     }
@@ -353,9 +366,7 @@ export function DispatchView({
       const remainingAllow = Math.max(0, effectiveAvail - alreadyInCart);
       notify(
         'error',
-        `Insufficient stock for ${item}. Max allowed: ${formatQty(remainingAllow)} ${uomLabel} (Overall Closing: ${formatQty(overallAvail)}${
-          dateAvail < overallAvail - 1e-6 ? `, As on ${dt}: ${formatQty(dateAvail)}` : ''
-        }).`
+        `Insufficient stock for ${item}. Max allowed: ${formatQty(remainingAllow)} ${uomLabel} (Closing: ${formatQty(overallAvail)} ${uomLabel}).`
       );
       return;
     }
@@ -400,8 +411,7 @@ export function DispatchView({
         itMaster
       );
       const overallAvail = computeItemStockSummary(row.item, data).closing;
-      const dateAvail = dt ? computeItemStockSummary(row.item, data, dt).closing : overallAvail;
-      const effectiveAvailBase = Math.max(0, Math.min(overallAvail, dateAvail));
+      const effectiveAvailBase = Math.max(0, overallAvail);
       const qNum = Math.max(0, Number(row.issueQty || 0));
       const baseQty = qNum > 0 ? issueBaseQty(effectiveMaster, qNum, row.issueUom) : 0;
       const prev =
@@ -447,8 +457,7 @@ export function DispatchView({
           row.packCapacityUom
         );
         const overallAvail = computeItemStockSummary(row.item, data).closing;
-        const dateAvail = dt ? computeItemStockSummary(row.item, data, dt).closing : overallAvail;
-        const effectiveAvailBase = Math.max(0, Math.min(overallAvail, dateAvail));
+        const effectiveAvailBase = Math.max(0, overallAvail);
         const perIssueUnitBase = Math.max(1e-9, issueBaseQty(effectiveMaster, 1, row.issueUom));
         const maxInIssueUom = Math.max(0, Number((effectiveAvailBase / perIssueUnitBase).toFixed(3)));
         const reqBalBase = issueBaseQty(effectiveMaster, row.balanceReqQty, row.reqUom);
@@ -525,14 +534,10 @@ export function DispatchView({
     }
     for (const req of totalByItem.values()) {
       const overallAvail = computeItemStockSummary(req.itemName, data).closing;
-      const dateAvail = computeItemStockSummary(req.itemName, data, dt).closing;
-      const effectiveAvail = Math.min(overallAvail, dateAvail);
-      if (req.baseQty > effectiveAvail + 1e-6) {
+      if (req.baseQty > overallAvail + 1e-6) {
         notify(
           'error',
-          `Cannot save Stock Out: ${req.itemName} needs ${formatQty(req.baseQty)} ${req.uom}, but available stock is ${formatQty(Math.max(0, effectiveAvail))} ${req.uom}${
-            dateAvail < overallAvail - 1e-6 ? ` as on ${dt}` : ''
-          }.`
+          `Cannot save Stock Out: ${req.itemName} needs ${formatQty(req.baseQty)} ${req.uom}, but available Closing Stock is ${formatQty(Math.max(0, overallAvail))} ${req.uom}.`
         );
         return;
       }
@@ -1473,8 +1478,17 @@ export function DispatchView({
               ) : asOfStockSummary && asOfStockSummary.closing < liveStockSummary.closing - 1e-6 ? (
                 <div className="rounded-md bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
                   Stock as on <span className="num font-semibold">{dt}</span>:{' '}
-                  <strong className="num">{formatQty(asOfStockSummary.closing)} {selectedMaster?.uom}</strong>{' '}
-                  (remaining stock was added after {dt}).
+                  <strong className="num">{formatQty(asOfStockSummary.closing)} {selectedMaster?.uom}</strong>
+                  {laterStockDates.length > 0 ? (
+                    <>
+                      {' '}
+                      (remaining stock was added on{' '}
+                      <span className="num font-semibold">{laterStockDates.join(', ')}</span>).
+                    </>
+                  ) : (
+                    <> (remaining stock was added after {dt}).</>
+                  )}{' '}
+                  FIFO will issue from current Closing Qty ({formatQty(liveStockSummary.closing)} {selectedMaster?.uom}).
                 </div>
               ) : null}
 

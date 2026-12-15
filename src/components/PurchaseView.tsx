@@ -251,6 +251,28 @@ export function PurchaseView({
     originalDirectIssueIds: string[];
   } | null>(null);
 
+  const duplicateGrnMatch = useMemo(() => {
+    const supK = normKey(supplier);
+    const invK = String(invoice || '').trim().replace(/\s+/g, '').toUpperCase();
+    if (!supK || !invK) return null;
+    const origIdSet = new Set(editingGrn?.originalPurchaseIds || []);
+    const matches = data.purchases.filter(
+      (p) =>
+        !origIdSet.has(p.id) &&
+        normKey(p.supplier) === supK &&
+        String(p.invoice || '').trim().replace(/\s+/g, '').toUpperCase() === invK
+    );
+    if (matches.length === 0) return null;
+    const first = matches[0];
+    return {
+      grnNo: first.grnNo || '',
+      dt: first.dt || '',
+      invoice: first.invoice || invoice.trim(),
+      supplier: first.supplier || supplier,
+      lineCount: matches.length,
+    };
+  }, [supplier, invoice, data.purchases, editingGrn]);
+
   // ==================== IN-GRN MULTI-ITEM BULK ADD & REQUISITION LOADER ====================
   const [bulkAddOpen, setBulkAddOpen] = useState(false);
   const [bulkSearch, setBulkSearch] = useState('');
@@ -2325,12 +2347,20 @@ export function PurchaseView({
   };
 
   const handleSavePurchaseInvoice = async () => {
+    if (savingGrn) return;
     if (editingGrn && !isAdmin) {
       notify('error', 'Only ADMIN users can edit saved Purchase GRNs.');
       return;
     }
     if (!supplier || !invoice.trim() || !cart.length) {
       notify('error', 'Vendor, Invoice No, and at least one item line are required.');
+      return;
+    }
+    if (duplicateGrnMatch) {
+      notify(
+        'error',
+        `Duplicate GRN blocked: Invoice "${duplicateGrnMatch.invoice}" for ${duplicateGrnMatch.supplier} is already saved (${duplicateGrnMatch.grnNo || 'GRN'} on ${duplicateGrnMatch.dt}). Edit that GRN or use a different Invoice No.`
+      );
       return;
     }
     if (cart.some((l) => Number(l.qty || 0) <= 0)) {
@@ -3492,12 +3522,21 @@ export function PurchaseView({
             <label className={labelCls}>Invoice No *</label>
             <input
               type="text"
-              className={inputCls}
+              className={`${inputCls} ${
+                duplicateGrnMatch ? 'border-red-500 bg-red-50/40 text-red-900 focus:border-red-600' : ''
+              }`}
               value={invoice}
               onChange={(e) => setInvoice(e.target.value)}
               placeholder="INV-2026-01"
               maxLength={100}
             />
+            {duplicateGrnMatch ? (
+              <div className="mt-1 text-[11px] font-semibold text-red-700">
+                Duplicate GRN: Already saved as{' '}
+                <span className="num">{duplicateGrnMatch.grnNo || 'GRN'}</span> on{' '}
+                <span className="num">{duplicateGrnMatch.dt}</span> ({duplicateGrnMatch.lineCount} line(s)).
+              </div>
+            ) : null}
           </div>
           <div>
             <label className={labelCls}>Purchase Type</label>
