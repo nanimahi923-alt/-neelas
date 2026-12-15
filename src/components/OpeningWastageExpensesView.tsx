@@ -588,24 +588,36 @@ export function OpeningWastageExpensesView({
               />
             </div>
             {overallSum ? (
-              <div
-                className={`rounded-md border px-3 py-2 text-xs space-y-1 ${
-                  effectiveAvail <= 0 ? 'bg-red-50 border-red-200 text-red-800' : 'bg-slate-50 border-slate-200 text-slate-700'
-                }`}
-              >
-                <div>
-                  Opening: <strong className="num">{formatQty(overallSum.opening)}</strong> · Purchase:{' '}
-                  <strong className="num">+{formatQty(overallSum.purchased)}</strong> · Issued:{' '}
-                  <strong className="num">-{formatQty(overallSum.issued + overallSum.wastage)}</strong> · Closing:{' '}
-                  <strong className="num">{formatQty(overallSum.closing)} {selectedMaster?.uom}</strong>
-                </div>
-                {asOfSum && asOfSum.closing < overallSum.closing - 1e-6 ? (
-                  <div className="text-[11px] text-amber-800">
-                    Note: Stock as on <span className="num font-semibold">{wDt}</span> was{' '}
-                    <strong className="num">{formatQty(asOfSum.closing)} {selectedMaster?.uom}</strong> (remaining stock added after {wDt}).
+              (() => {
+                const dateSum = asOfSum || overallSum;
+                const differs =
+                  Math.abs(overallSum.closing - dateSum.closing) > 1e-6 ||
+                  Math.abs(overallSum.purchased - dateSum.purchased) > 1e-6;
+                return (
+                  <div
+                    className={`rounded-md border px-3 py-2 text-xs space-y-1 ${
+                      dateSum.closing <= 1e-6
+                        ? 'bg-red-50 border-red-200 text-red-800'
+                        : 'bg-slate-50 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    <div>
+                      On <strong className="num">{wDt}</strong> — Opening:{' '}
+                      <strong className="num">{formatQty(dateSum.opening)}</strong> · Purchase:{' '}
+                      <strong className="num">+{formatQty(dateSum.purchased)}</strong> · Issued:{' '}
+                      <strong className="num">-{formatQty(dateSum.issued + dateSum.wastage)}</strong> · Closing:{' '}
+                      <strong className="num">{formatQty(dateSum.closing)} {selectedMaster?.uom}</strong>
+                    </div>
+                    {differs ? (
+                      <div className="text-[11px] text-amber-800">
+                        Current Total Closing (All Dates):{' '}
+                        <strong className="num">{formatQty(overallSum.closing)} {selectedMaster?.uom}</strong>{' '}
+                        (includes purchases/entries after {wDt}).
+                      </div>
+                    ) : null}
                   </div>
-                ) : null}
-              </div>
+                );
+              })()
             ) : null}
             <div className="grid grid-cols-2 gap-3">
               <div>

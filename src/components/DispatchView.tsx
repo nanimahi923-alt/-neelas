@@ -411,6 +411,7 @@ export function DispatchView({
         itMaster
       );
       const overallAvail = computeItemStockSummary(row.item, data).closing;
+      const asOfAvail = dt ? computeItemStockSummary(row.item, data, dt).closing : overallAvail;
       const effectiveAvailBase = Math.max(0, overallAvail);
       const qNum = Math.max(0, Number(row.issueQty || 0));
       const baseQty = qNum > 0 ? issueBaseQty(effectiveMaster, qNum, row.issueUom) : 0;
@@ -431,6 +432,7 @@ export function DispatchView({
         reqMeasureText: res.measureText,
         reqTotalBase: res.totalBase,
         overallAvail,
+        asOfAvail,
         effectiveAvailBase,
         maxInReqUom,
         qNum,
@@ -1203,17 +1205,34 @@ export function DispatchView({
                             ) : null}
                           </td>
                           <td className="px-3 py-2.5 text-right whitespace-nowrap num">
-                            <span
-                              className={`font-semibold text-xs px-2 py-0.5 rounded border ${
-                                outOfStock
-                                  ? 'text-red-700 bg-red-50 border-red-200'
-                                  : row.maxInReqUom < row.balanceReqQty
-                                  ? 'text-amber-800 bg-amber-50 border-amber-200'
-                                  : 'text-emerald-800 bg-emerald-50 border-emerald-200'
-                              }`}
-                            >
-                              {formatQty(row.effectiveAvailBase)} {row.baseUom}
-                            </span>
+                            {(() => {
+                              const differsFromDate =
+                                Math.abs(row.overallAvail - row.asOfAvail) > 1e-6;
+                              const shownOnDate = differsFromDate
+                                ? Math.max(0, row.asOfAvail)
+                                : row.effectiveAvailBase;
+                              return (
+                                <div className="space-y-0.5">
+                                  <span
+                                    className={`inline-block font-semibold text-xs px-2 py-0.5 rounded border ${
+                                      shownOnDate <= 1e-6
+                                        ? 'text-red-700 bg-red-50 border-red-200'
+                                        : row.maxInReqUom < row.balanceReqQty
+                                        ? 'text-amber-800 bg-amber-50 border-amber-200'
+                                        : 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                                    }`}
+                                  >
+                                    {formatQty(shownOnDate)} {row.baseUom}
+                                    {differsFromDate ? ` (on ${dt})` : ''}
+                                  </span>
+                                  {differsFromDate ? (
+                                    <div className="text-[10px] font-medium text-teal-800">
+                                      Total Closing: {formatQty(row.effectiveAvailBase)} {row.baseUom}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="px-3 py-2.5 bg-teal-50/35 whitespace-nowrap">
                             <div className="flex items-center gap-1.5">
@@ -1405,67 +1424,103 @@ export function DispatchView({
             <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5">
               {(() => {
                 const uom = selectedMaster?.uom || '';
+                const dateSum = asOfStockSummary || liveStockSummary;
                 const inCartQty = cart
                   .filter((c) => normKey(c.item) === normKey(item))
                   .reduce((s, c) => s + c.baseQty, 0);
-                const netAvailable = liveStockSummary.closing - inCartQty;
+                const dateClosingNet = dateSum.closing - inCartQty;
+                const totalClosingNet = liveStockSummary.closing - inCartQty;
+                const hasLaterChange =
+                  Boolean(dt) &&
+                  (Math.abs(liveStockSummary.closing - dateSum.closing) > 1e-6 ||
+                    Math.abs(liveStockSummary.purchased - dateSum.purchased) > 1e-6 ||
+                    Math.abs(liveStockSummary.issued - dateSum.issued) > 1e-6 ||
+                    Math.abs(liveStockSummary.wastage - dateSum.wastage) > 1e-6);
+
                 return (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
                     <div className="bg-white border border-slate-200 rounded-md px-3 py-2">
                       <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wide">
-                        Opening Qty
+                        Opening{dt ? ` (till ${dt})` : ''}
                       </div>
                       <div className="text-sm font-semibold text-slate-900 num mt-0.5">
-                        {formatQty(liveStockSummary.opening)} {uom}
+                        {formatQty(dateSum.opening)} {uom}
                       </div>
                     </div>
                     <div className="bg-white border border-slate-200 rounded-md px-3 py-2">
                       <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wide">
-                        Purchase Qty
+                        Purchase{dt ? ` (till ${dt})` : ''}
                       </div>
                       <div className="text-sm font-semibold text-emerald-700 num mt-0.5">
-                        +{formatQty(liveStockSummary.purchased)} {uom}
+                        +{formatQty(dateSum.purchased)} {uom}
                       </div>
                     </div>
                     <div className="bg-white border border-slate-200 rounded-md px-3 py-2">
                       <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wide">
-                        Stock Out Qty
+                        Stock Out{dt ? ` (till ${dt})` : ''}
                       </div>
                       <div className="text-sm font-semibold text-amber-700 num mt-0.5">
-                        -{formatQty(liveStockSummary.issued)} {uom}
+                        -{formatQty(dateSum.issued)} {uom}
                       </div>
                     </div>
-                    {liveStockSummary.wastage > 0 ? (
+                    {dateSum.wastage > 0 ? (
                       <div className="bg-white border border-slate-200 rounded-md px-3 py-2">
                         <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wide">
-                          Wastage Qty
+                          Wastage{dt ? ` (till ${dt})` : ''}
                         </div>
                         <div className="text-sm font-semibold text-rose-700 num mt-0.5">
-                          -{formatQty(liveStockSummary.wastage)} {uom}
+                          -{formatQty(dateSum.wastage)} {uom}
                         </div>
                       </div>
                     ) : null}
                     <div
                       className={`bg-white border rounded-md px-3 py-2 ${
-                        netAvailable <= 0 ? 'border-red-300 bg-red-50/40' : 'border-teal-300 bg-teal-50/40'
+                        dateClosingNet <= 1e-6
+                          ? 'border-red-300 bg-red-50/40'
+                          : 'border-teal-300 bg-teal-50/40'
                       }`}
                     >
                       <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wide">
-                        Closing Qty
+                        Closing on {dt || 'Date'}
                       </div>
                       <div
                         className={`text-sm font-bold num mt-0.5 ${
-                          netAvailable <= 0 ? 'text-red-700' : 'text-teal-800'
+                          dateClosingNet <= 1e-6 ? 'text-red-700' : 'text-teal-800'
                         }`}
                       >
-                        {formatQty(liveStockSummary.closing)} {uom}
+                        {formatQty(dateSum.closing)} {uom}
                       </div>
                       {inCartQty > 0 ? (
                         <div className="text-[10px] text-slate-500 num">
-                          In Cart: -{formatQty(inCartQty)} · Bal: {formatQty(netAvailable)}
+                          In Cart: -{formatQty(inCartQty)} · Bal: {formatQty(dateClosingNet)}
                         </div>
                       ) : null}
                     </div>
+                    {hasLaterChange ? (
+                      <div
+                        className={`bg-white border rounded-md px-3 py-2 ${
+                          totalClosingNet <= 1e-6
+                            ? 'border-red-300 bg-red-50/40'
+                            : 'border-sky-300 bg-sky-50/50'
+                        }`}
+                      >
+                        <div className="text-[11px] font-medium text-sky-800 uppercase tracking-wide">
+                          Current Closing (All Dates)
+                        </div>
+                        <div
+                          className={`text-sm font-bold num mt-0.5 ${
+                            totalClosingNet <= 1e-6 ? 'text-red-700' : 'text-sky-900'
+                          }`}
+                        >
+                          {formatQty(liveStockSummary.closing)} {uom}
+                        </div>
+                        <div className="text-[10px] text-slate-600 num">
+                          {laterStockDates.length > 0
+                            ? `Later GRN: ${laterStockDates.join(', ')}`
+                            : `Incl. entries after ${dt}`}
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                 );
               })()}
@@ -1477,18 +1532,23 @@ export function DispatchView({
                 </div>
               ) : asOfStockSummary && asOfStockSummary.closing < liveStockSummary.closing - 1e-6 ? (
                 <div className="rounded-md bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
-                  Stock as on <span className="num font-semibold">{dt}</span>:{' '}
+                  <strong>Note for {dt}:</strong> Stock as on <span className="num font-semibold">{dt}</span> is{' '}
                   <strong className="num">{formatQty(asOfStockSummary.closing)} {selectedMaster?.uom}</strong>
                   {laterStockDates.length > 0 ? (
                     <>
                       {' '}
-                      (remaining stock was added on{' '}
-                      <span className="num font-semibold">{laterStockDates.join(', ')}</span>).
+                      — stock was purchased/added later on{' '}
+                      <span className="num font-semibold">{laterStockDates.join(', ')}</span> (Current Closing:{' '}
+                      <strong className="num">{formatQty(liveStockSummary.closing)} {selectedMaster?.uom}</strong>).
                     </>
                   ) : (
-                    <> (remaining stock was added after {dt}).</>
+                    <>
+                      {' '}
+                      — remaining stock was added after {dt} (Current Closing:{' '}
+                      <strong className="num">{formatQty(liveStockSummary.closing)} {selectedMaster?.uom}</strong>).
+                    </>
                   )}{' '}
-                  FIFO will issue from current Closing Qty ({formatQty(liveStockSummary.closing)} {selectedMaster?.uom}).
+                  Change Date above if issuing on the purchase date, or FIFO will issue from later stock.
                 </div>
               ) : null}
 
@@ -1532,19 +1592,33 @@ export function DispatchView({
                     Estimated FIFO Cost:{' '}
                     <strong className="num text-teal-800">{formatINR(livePreview.cost)}</strong>
                   </span>
-                  <span>
-                    Balance After Out:{' '}
-                    <strong className="num text-slate-900">
-                      {formatQty(
-                        liveStockSummary.closing -
-                          cart
-                            .filter((c) => normKey(c.item) === normKey(item))
-                            .reduce((s, c) => s + c.baseQty, 0) -
-                          livePreview.baseQty
-                      )}{' '}
-                      {selectedMaster?.uom}
-                    </strong>
-                  </span>
+                  {(() => {
+                    const inCartQty = cart
+                      .filter((c) => normKey(c.item) === normKey(item))
+                      .reduce((s, c) => s + c.baseQty, 0);
+                    const dateClosing = (asOfStockSummary || liveStockSummary).closing;
+                    const dateAfter = dateClosing - inCartQty - livePreview.baseQty;
+                    const totalAfter = liveStockSummary.closing - inCartQty - livePreview.baseQty;
+                    const differs = Math.abs(liveStockSummary.closing - dateClosing) > 1e-6;
+                    return (
+                      <>
+                        <span>
+                          Balance on {dt || 'Date'}:{' '}
+                          <strong className={`num ${dateAfter < -1e-6 ? 'text-red-700' : 'text-slate-900'}`}>
+                            {formatQty(dateAfter)} {selectedMaster?.uom}
+                          </strong>
+                        </span>
+                        {differs ? (
+                          <span>
+                            Current Total Balance:{' '}
+                            <strong className="num text-sky-900">
+                              {formatQty(totalAfter)} {selectedMaster?.uom}
+                            </strong>
+                          </span>
+                        ) : null}
+                      </>
+                    );
+                  })()}
                   {livePreview.breakup ? (
                     <span className="text-slate-500">Lots: {livePreview.breakup}</span>
                   ) : null}
