@@ -400,7 +400,7 @@ export function ReportsView({
     }
 
     if (reportType === 'PURCHASE_ITEM_WISE') {
-      const cols = ['Date', 'GRN No', 'Invoice', 'Vendor', 'Item', 'HSN', 'Category', 'Qty', 'UOM', 'Rate (₹)', 'GST %', 'Line Total (₹)'];
+      const cols = ['Date', 'GRN No', 'Invoice', 'Vendor', 'Mode', 'Item', 'HSN', 'Category', 'Qty', 'UOM', 'Rate (₹)', 'GST %', 'Line Total (₹)'];
       const rows = data.purchases
         .filter((p) => {
           if (!inRange(p.dt)) return false;
@@ -414,11 +414,13 @@ export function ReportsView({
         .map((p) => {
           const base = Number(p.qty || 0) * Number(p.rate || 0);
           const tot = base * (1 + Number(p.gst || 0) / 100);
+          const mode = (p.purchaseType || 'CREDIT').toUpperCase();
           return [
             p.dt,
             p.grnNo || '-',
             p.invoice,
             p.supplier,
+            mode,
             p.item,
             p.hsnCode || itemHsnMap.get(normKey(p.item)) || '-',
             p.category || itemCatMap.get(normKey(p.item)) || '-',
@@ -495,6 +497,7 @@ export function ReportsView({
             'Vendor',
             'Phone',
             'Overall Balance (₹)',
+            'Cash GRNs (₹)',
             'Credit GRNs (₹)',
             'Settled / Paid (₹)',
             'Period Outstanding (₹)',
@@ -503,6 +506,7 @@ export function ReportsView({
             'Vendor',
             'Phone',
             'Opening Balance (₹)',
+            'Cash GRNs (₹)',
             'Credit GRNs (₹)',
             'Settled / Paid (₹)',
             'Overall Outstanding (₹)',
@@ -519,6 +523,7 @@ export function ReportsView({
           ({ vk, summary }) =>
             (vendorFilter === 'ALL' || vk === normKey(vendorFilter)) &&
             (!hasRange ||
+              Math.abs(summary.cashGrns) > 0.005 ||
               Math.abs(summary.creditGrns) > 0.005 ||
               Math.abs(summary.settlements) > 0.005 ||
               vendorFilter !== 'ALL')
@@ -531,6 +536,7 @@ export function ReportsView({
               summary.vendorName,
               sup?.phone || '',
               Number(overall.toFixed(2)),
+              Number(summary.cashGrns.toFixed(2)),
               Number(summary.creditGrns.toFixed(2)),
               Number(summary.settlements.toFixed(2)),
               Number(summary.netOutstanding.toFixed(2)),
@@ -539,6 +545,7 @@ export function ReportsView({
               summary.vendorName,
               sup?.phone || '',
               Number(summary.opening.toFixed(2)),
+              Number(summary.cashGrns.toFixed(2)),
               Number(summary.creditGrns.toFixed(2)),
               Number(summary.settlements.toFixed(2)),
               Number(summary.netOutstanding.toFixed(2)),
@@ -832,6 +839,43 @@ export function ReportsView({
     return filteredRows.reduce((s, r) => s + Number(r[lastIdx] || 0), 0);
   }, [report.columns, filteredRows]);
 
+  const cashCreditSummary = useMemo(() => {
+    if (reportType === 'VENDOR_OUTSTANDING') {
+      let col2 = 0;
+      let cash = 0;
+      let credit = 0;
+      let paid = 0;
+      let outstanding = 0;
+      for (const r of filteredRows) {
+        col2 += Number(r[2] || 0);
+        cash += Number(r[3] || 0);
+        credit += Number(r[4] || 0);
+        paid += Number(r[5] || 0);
+        outstanding += Number(r[6] || 0);
+      }
+      return { kind: 'VENDOR' as const, col2, cash, credit, paid, outstanding, totalPurchase: cash + credit };
+    }
+    if (reportType === 'PURCHASE_REGISTER' || reportType === 'PURCHASE_ITEM_WISE') {
+      const totalIdx = report.columns.length - 1;
+      let cash = 0;
+      let credit = 0;
+      let taxable = 0;
+      let gst = 0;
+      for (const r of filteredRows) {
+        const mode = String(r[4] || '').toUpperCase();
+        const amt = Number(r[totalIdx] || 0);
+        if (mode.startsWith('CASH')) cash += amt;
+        else credit += amt;
+        if (reportType === 'PURCHASE_REGISTER') {
+          taxable += Number(r[6] || 0);
+          gst += Number(r[7] || 0);
+        }
+      }
+      return { kind: 'PURCHASE' as const, cash, credit, taxable, gst, total: cash + credit };
+    }
+    return null;
+  }, [reportType, filteredRows, report.columns.length]);
+
   const closingColIdx = useMemo(
     () => report.columns.findIndex((c) => c.toLowerCase().includes('closing')),
     [report.columns]
@@ -1000,6 +1044,16 @@ export function ReportsView({
                 </button>
               ) : null}
             </div>
+            {cashCreditSummary ? (
+              <>
+                <span className="text-emerald-700">
+                  Cash: <strong className="num">{formatINR(cashCreditSummary.cash)}</strong>
+                </span>
+                <span className="text-sky-700">
+                  Credit: <strong className="num">{formatINR(cashCreditSummary.credit)}</strong>
+                </span>
+              </>
+            ) : null}
             {reportType === 'VENDOR_OUTSTANDING' && Boolean(fromDt || toDt) ? (
               <span>
                 Overall:{' '}
@@ -1018,6 +1072,73 @@ export function ReportsView({
             ) : null}
           </div>
         </div>
+        {cashCreditSummary ? (
+          <div className="px-4 py-2.5 bg-slate-50/90 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2.5 text-xs">
+            <div className="bg-white border border-emerald-200 rounded-md px-3 py-2">
+              <div className="text-[11px] font-medium text-emerald-700">Cash Purchases (GRNs)</div>
+              <div className="text-sm font-bold text-emerald-900 num mt-0.5">
+                {formatINR(cashCreditSummary.cash)}
+              </div>
+            </div>
+            <div className="bg-white border border-sky-200 rounded-md px-3 py-2">
+              <div className="text-[11px] font-medium text-sky-700">Credit Purchases (GRNs)</div>
+              <div className="text-sm font-bold text-sky-900 num mt-0.5">
+                {formatINR(cashCreditSummary.credit)}
+              </div>
+            </div>
+            {cashCreditSummary.kind === 'VENDOR' ? (
+              <>
+                <div className="bg-white border border-teal-200 rounded-md px-3 py-2">
+                  <div className="text-[11px] font-medium text-teal-700">Settled / Paid</div>
+                  <div className="text-sm font-bold text-teal-900 num mt-0.5">
+                    {formatINR(cashCreditSummary.paid)}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-md px-3 py-2">
+                  <div className="text-[11px] font-medium text-slate-600">
+                    {Boolean(fromDt || toDt) ? 'Overall Vendor Balance' : 'Opening Balance'}
+                  </div>
+                  <div className="text-sm font-bold text-slate-900 num mt-0.5">
+                    {formatINR(cashCreditSummary.col2)}
+                  </div>
+                </div>
+                <div className="bg-white border border-amber-300 rounded-md px-3 py-2">
+                  <div className="text-[11px] font-medium text-amber-700">
+                    {Boolean(fromDt || toDt) ? 'Period Net Outstanding' : 'Overall Net Outstanding'}
+                  </div>
+                  <div className="text-sm font-bold text-amber-900 num mt-0.5">
+                    {formatINR(cashCreditSummary.outstanding)}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="bg-white border border-slate-200 rounded-md px-3 py-2">
+                  <div className="text-[11px] font-medium text-slate-600">Total (Cash + Credit)</div>
+                  <div className="text-sm font-bold text-slate-900 num mt-0.5">
+                    {formatINR(cashCreditSummary.total)}
+                  </div>
+                </div>
+                {reportType === 'PURCHASE_REGISTER' ? (
+                  <>
+                    <div className="bg-white border border-slate-200 rounded-md px-3 py-2">
+                      <div className="text-[11px] font-medium text-slate-600">Taxable Value</div>
+                      <div className="text-sm font-bold text-slate-900 num mt-0.5">
+                        {formatINR(cashCreditSummary.taxable)}
+                      </div>
+                    </div>
+                    <div className="bg-white border border-teal-200 rounded-md px-3 py-2">
+                      <div className="text-[11px] font-medium text-teal-700">GST Input</div>
+                      <div className="text-sm font-bold text-teal-900 num mt-0.5">
+                        {formatINR(cashCreditSummary.gst)}
+                      </div>
+                    </div>
+                  </>
+                ) : null}
+              </>
+            )}
+          </div>
+        ) : null}
         {negativeLedgerCount > 0 ? (
           <div className="px-4 py-2 bg-red-50 border-b border-red-200 text-xs text-red-900">
             <strong>

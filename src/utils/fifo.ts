@@ -831,6 +831,7 @@ export function computeAllVendorOutstandings(
 export interface VendorPeriodSummary {
   vendorName: string;
   opening: number;
+  cashGrns: number;
   creditGrns: number;
   settlements: number;
   netOutstanding: number;
@@ -847,8 +848,18 @@ export function computeAllVendorPeriodSummaries(
     return (!from || d >= from) && (!to || d <= to);
   };
 
+  const cashByVendor = new Map<string, number>();
   const creditByVendor = new Map<string, number>();
   const vendorDisplayNames = new Map<string, string>();
+
+  const cashGroups = vendorInvoiceGroups(data, undefined, 'CASH');
+  for (const g of cashGroups) {
+    const vk = normKey(g.supplier);
+    if (vk && !vendorDisplayNames.has(vk)) vendorDisplayNames.set(vk, g.supplier);
+    if (hasDateFilter && !inDateRange(g.dt)) continue;
+    cashByVendor.set(vk, (cashByVendor.get(vk) || 0) + g.total);
+  }
+
   const creditGroups = vendorInvoiceGroups(data, undefined, 'CREDIT');
   for (const g of creditGroups) {
     const vk = normKey(g.supplier);
@@ -874,6 +885,7 @@ export function computeAllVendorPeriodSummaries(
     supplierMap.set(vk, sup);
     vendorDisplayNames.set(vk, sup.name);
   }
+  for (const vk of cashByVendor.keys()) allKeys.add(vk);
   for (const vk of creditByVendor.keys()) allKeys.add(vk);
   for (const vk of paidByVendor.keys()) allKeys.add(vk);
 
@@ -881,11 +893,13 @@ export function computeAllVendorPeriodSummaries(
   for (const vk of allKeys) {
     const sup = supplierMap.get(vk);
     const opening = hasDateFilter ? 0 : Number(sup?.openingBalance || 0);
+    const cashGrns = cashByVendor.get(vk) || 0;
     const creditGrns = creditByVendor.get(vk) || 0;
     const settlements = paidByVendor.get(vk) || 0;
     out.set(vk, {
       vendorName: sup?.name || vendorDisplayNames.get(vk) || vk,
       opening,
+      cashGrns,
       creditGrns,
       settlements,
       netOutstanding: opening + creditGrns - settlements,
