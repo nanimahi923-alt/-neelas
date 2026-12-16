@@ -35,10 +35,39 @@ export function getWorkspaceNonMovingThreshold(data: Pick<WorkspaceData, 'worksp
   return Math.min(365, Math.round(raw));
 }
 
+const movementMapCache = new WeakMap<object, object>();
+const nonMovingCache = new WeakMap<object, object>();
+
+function getWeakBranch<K extends object, V extends object>(
+  wm: WeakMap<K, object>,
+  key: K,
+  create: () => V
+): V {
+  let next = wm.get(key) as V | undefined;
+  if (!next) {
+    next = create();
+    wm.set(key, next);
+  }
+  return next;
+}
+
 export function computeItemMovementMap(
   data: WorkspaceData
 ): Map<string, { lastIssueDate: string; firstInDate: string; daysIdle: number; neverIssued: boolean }> {
   const today = todayStr();
+  const c1 = getWeakBranch(movementMapCache, data.items, () => new WeakMap());
+  const c2 = getWeakBranch(c1 as WeakMap<object, object>, data.issues, () => new WeakMap());
+  const c3 = getWeakBranch(c2 as WeakMap<object, object>, data.wastage, () => new WeakMap());
+  const c4 = getWeakBranch(c3 as WeakMap<object, object>, data.openingStock, () => new WeakMap());
+  const c5 = getWeakBranch(c4 as WeakMap<object, object>, data.purchases, () => new WeakMap());
+  const byDay = getWeakBranch(
+    c5 as WeakMap<object, object>,
+    data.stockBaselines,
+    () => new Map<string, Map<string, { lastIssueDate: string; firstInDate: string; daysIdle: number; neverIssued: boolean }>>()
+  );
+  const existing = byDay.get(today);
+  if (existing) return existing;
+
   const lastOutByItem = new Map<string, string>();
   const firstInByItem = new Map<string, string>();
 
@@ -83,6 +112,7 @@ export function computeItemMovementMap(
     });
   }
 
+  byDay.set(today, out);
   return out;
 }
 
@@ -94,6 +124,21 @@ export function computeNonMovingItems(
     1,
     Math.round(Number(thresholdDaysOverride ?? getWorkspaceNonMovingThreshold(data)) || 15)
   );
+  const today = todayStr();
+  const n1 = getWeakBranch(nonMovingCache, data.items, () => new WeakMap());
+  const n2 = getWeakBranch(n1 as WeakMap<object, object>, data.openingStock, () => new WeakMap());
+  const n3 = getWeakBranch(n2 as WeakMap<object, object>, data.purchases, () => new WeakMap());
+  const n4 = getWeakBranch(n3 as WeakMap<object, object>, data.issues, () => new WeakMap());
+  const n5 = getWeakBranch(n4 as WeakMap<object, object>, data.wastage, () => new WeakMap());
+  const byKey = getWeakBranch(
+    n5 as WeakMap<object, object>,
+    data.stockBaselines,
+    () => new Map<string, NonMovingItemInfo[]>()
+  );
+  const cacheKey = `${threshold}__${today}`;
+  const cached = byKey.get(cacheKey);
+  if (cached) return cached;
+
   const summaries = computeAllStockSummaries(data);
   const movementMap = computeItemMovementMap(data);
 
@@ -126,7 +171,7 @@ export function computeNonMovingItems(
     });
   }
 
-  return list.sort((a, b) => {
+  list.sort((a, b) => {
     if (Math.abs(b.stockValue - a.stockValue) > 0.01) {
       return b.stockValue - a.stockValue;
     }
@@ -135,6 +180,8 @@ export function computeNonMovingItems(
     }
     return a.item.name.localeCompare(b.item.name);
   });
+  byKey.set(cacheKey, list);
+  return list;
 }
 
 export function normalizeWhatsappNumber(raw?: string): string {

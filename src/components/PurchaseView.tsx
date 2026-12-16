@@ -28,7 +28,7 @@ import type {
   WorkspaceData,
 } from '../types/inventory';
 import { PACK_TYPES, UOM_OPTIONS } from '../types/inventory';
-import { batchWriteSubdocs, clampStr, removeSubdoc, saveSubdoc } from '../services/firestoreService';
+import { batchDeleteSubdocs, batchWriteSubdocs, clampStr, removeSubdoc, saveSubdoc } from '../services/firestoreService';
 import {
   collectItemBrands,
   computeItemStockSummary,
@@ -871,7 +871,10 @@ export function PurchaseView({
         await batchWriteSubdocs(wsId, writeOps);
       }
       if (deleteIds.length > 0) {
-        await Promise.all(deleteIds.map((id) => removeSubdoc(wsId, 'itemVendors', id)));
+        await batchDeleteSubdocs(
+          wsId,
+          deleteIds.map((id) => ({ sub: 'itemVendors' as const, docId: id }))
+        );
         setLocalRemovedMappingIds((prev) => Array.from(new Set([...prev, ...deleteIds])));
       }
       if (newLocalMappings.length > 0) {
@@ -2941,17 +2944,16 @@ export function PurchaseView({
       }
 
       if (editingGrn) {
-        const removals: Promise<void>[] = [];
-        for (const pid of editingGrn.originalPurchaseIds) {
-          removals.push(removeSubdoc(wsId, 'purchases', pid));
+        const deleteOps: Array<{ sub: 'purchases' | 'purchaseCharges' | 'issues'; docId: string }> = [
+          ...editingGrn.originalPurchaseIds.map((pid) => ({ sub: 'purchases' as const, docId: pid })),
+          ...(editingGrn.originalChargeId
+            ? [{ sub: 'purchaseCharges' as const, docId: editingGrn.originalChargeId }]
+            : []),
+          ...editingGrn.originalDirectIssueIds.map((iid) => ({ sub: 'issues' as const, docId: iid })),
+        ];
+        if (deleteOps.length > 0) {
+          await batchDeleteSubdocs(wsId, deleteOps);
         }
-        if (editingGrn.originalChargeId) {
-          removals.push(removeSubdoc(wsId, 'purchaseCharges', editingGrn.originalChargeId));
-        }
-        for (const iid of editingGrn.originalDirectIssueIds) {
-          removals.push(removeSubdoc(wsId, 'issues', iid));
-        }
-        await Promise.all(removals);
         try {
           await saveSubdoc(wsId, 'auditLogs', generateId('edit'), {
             kind: 'APPROVAL',
@@ -4796,13 +4798,17 @@ export function PurchaseView({
                             }
                             const ok = await requireAdminApproval('Delete Purchase Invoice', `${g.invoice} · ${g.supplier}`);
                             if (!ok) return;
-                            for (const l of g.lines) {
-                              await removeSubdoc(wsId, 'purchases', l.id);
+                            const deleteOps: Array<{
+                              sub: 'purchases' | 'issues' | 'purchaseCharges';
+                              docId: string;
+                            }> = [
+                              ...g.lines.map((l) => ({ sub: 'purchases' as const, docId: l.id })),
+                              ...linkedDirectIssues.map((iss) => ({ sub: 'issues' as const, docId: iss.id })),
+                              ...(g.charge ? [{ sub: 'purchaseCharges' as const, docId: g.charge.id }] : []),
+                            ];
+                            if (deleteOps.length > 0) {
+                              await batchDeleteSubdocs(wsId, deleteOps);
                             }
-                            for (const iss of linkedDirectIssues) {
-                              await removeSubdoc(wsId, 'issues', iss.id);
-                            }
-                            if (g.charge) await removeSubdoc(wsId, 'purchaseCharges', g.charge.id);
                             notify('success', `Deleted invoice ${g.invoice}.`);
                             await onReload();
                           },

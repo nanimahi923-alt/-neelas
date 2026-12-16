@@ -122,13 +122,21 @@ export function OpeningWastageExpensesView({
     />
   );
 
-  // ==================== OPENING STOCK ====================
-  if (activeTab === 'opening_stock') {
-    const stockSummaryMap = computeAllStockSummaries(data);
-    const deficitItems = sortedItems
+  const stockSummaryMap = useMemo(
+    () => (activeTab === 'opening_stock' ? computeAllStockSummaries(data) : null),
+    [activeTab, data]
+  );
+
+  const deficitItems = useMemo(() => {
+    if (!stockSummaryMap) return [];
+    return sortedItems
       .map((it) => ({ item: it, sum: stockSummaryMap.get(normKey(it.name)) }))
       .filter((x) => x.sum && x.sum.closing < -1e-6)
       .map((x) => ({ item: x.item, closing: x.sum!.closing, deficit: Math.abs(x.sum!.closing) }));
+  }, [stockSummaryMap, sortedItems]);
+
+  // ==================== OPENING STOCK ====================
+  if (activeTab === 'opening_stock') {
 
     const handleSaveOpening = async (e: React.FormEvent) => {
       e.preventDefault();

@@ -118,7 +118,7 @@ const CACHE_READ_TIMEOUT_MS = 8000;
 
 async function runWithConcurrency<T>(
   tasks: (() => Promise<T>)[],
-  concurrency = 5
+  concurrency = 14
 ): Promise<T[]> {
   const results = new Array<T>(tasks.length);
   let nextIdx = 0;
@@ -130,6 +130,23 @@ async function runWithConcurrency<T>(
   });
   await Promise.all(workers);
   return results;
+}
+
+type DirtyKey = SubcollectionName | '__workspace';
+const dirtySubcollectionsMap = new Map<string, Set<DirtyKey>>();
+
+export function markWorkspaceDirty(workspaceId: string, key: DirtyKey): void {
+  if (!workspaceId) return;
+  let set = dirtySubcollectionsMap.get(workspaceId);
+  if (!set) {
+    set = new Set<DirtyKey>();
+    dirtySubcollectionsMap.set(workspaceId, set);
+  }
+  set.add(key);
+}
+
+export function clearWorkspaceDirty(workspaceId: string): void {
+  dirtySubcollectionsMap.delete(workspaceId);
 }
 
 function isOfflineError(err: unknown): boolean {
@@ -468,6 +485,7 @@ export async function updateWorkspaceMeta(
       clean.nonMovingLastSentDate = clampStr(updates.nonMovingLastSentDate, 20);
     }
     await updateDoc(doc(db, 'workspaces', workspaceId), clean);
+    markWorkspaceDirty(workspaceId, '__workspace');
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, wsPath);
   }
@@ -742,7 +760,7 @@ export async function loadWorkspaceData(
           () => fetchSubcollection<SalaryPaymentDoc>(workspaceId, 'salaryPayments', { ...listOpts, optional: true }),
           () => fetchSubcollection<DepartmentSaleDoc>(workspaceId, 'departmentSales', { ...listOpts, optional: true }),
         ],
-        6
+        14
       )) as unknown as [
         DepartmentDoc[],
         CategoryDoc[],
@@ -801,6 +819,7 @@ export async function loadWorkspaceData(
         salaryPayments,
         departmentSales,
       };
+      clearWorkspaceDirty(workspaceId);
       void idbSaveWorkspace(workspaceId, result);
       return result;
     } catch (error) {
@@ -847,6 +866,7 @@ export async function saveSubdoc<T extends Record<string, unknown>>(
       payload.workspaceId = workspaceId;
       await awaitOfflineSafe(setDoc(ref, payload));
     }
+    markWorkspaceDirty(workspaceId, sub);
   } catch (error) {
     handleFirestoreError(error, isUpdate ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -861,6 +881,7 @@ export async function removeSubdoc(
   const path = `workspaces/${workspaceId}/${sub}/${safeId}`;
   try {
     await awaitOfflineSafe(deleteDoc(doc(db, 'workspaces', workspaceId, sub, safeId)));
+    markWorkspaceDirty(workspaceId, sub);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -887,10 +908,100 @@ export async function batchWriteSubdocs(
     }
     try {
       await awaitOfflineSafe(batch.commit());
+      for (const op of slice) {
+        markWorkspaceDirty(workspaceId, op.sub);
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `workspaces/${workspaceId}/batch`);
     }
     if (onProgress) onProgress(Math.min(i + slice.length, ops.length), ops.length);
+  }
+}
+
+export async function batchDeleteSubdocs(
+  workspaceId: string,
+  ops: { sub: SubcollectionName; docId: string }[]
+): Promise<void> {
+  if (!ops.length) return;
+  const CHUNK = 320;
+  for (let i = 0; i < ops.length; i += CHUNK) {
+    const slice = ops.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    for (const op of slice) {
+      const safeId = sanitizeDocId(op.docId);
+      batch.delete(doc(db, 'workspaces', workspaceId, op.sub, safeId));
+    }
+    try {
+      await awaitOfflineSafe(batch.commit());
+      for (const op of slice) {
+        markWorkspaceDirty(workspaceId, op.sub);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `workspaces/${workspaceId}/batchDelete`);
+    }
+  }
+}
+
+const OPTIONAL_SUBS = new Set<SubcollectionName>([
+  'itemVendors',
+  'vendorContracts',
+  'recipes',
+  'purchaseOrders',
+  'purchaseCharges',
+  'dispatches',
+  'stockBaselines',
+  'auditLogs',
+  'partyEvents',
+  'posBills',
+  'stockRequisitions',
+  'employees',
+  'attendanceLogs',
+  'salaryPayments',
+  'departmentSales',
+]);
+
+export async function reloadDirtyWorkspaceData(
+  workspaceId: string,
+  currentData: WorkspaceData
+): Promise<WorkspaceData | null> {
+  const dirty = dirtySubcollectionsMap.get(workspaceId);
+  if (!dirty || dirty.size === 0) return null;
+  const keys = Array.from(dirty);
+  dirty.clear();
+
+  const listOpts = {
+    timeoutMs: WARM_READ_TIMEOUT_MS,
+    allowEmptyCacheFallback: true,
+    hasBackup: true,
+  };
+
+  try {
+    const next: WorkspaceData = { ...currentData };
+    await runWithConcurrency(
+      keys.map((key) => async () => {
+        if (key === '__workspace') {
+          const wsSnap = await getDocOfflineAware(
+            doc(db, 'workspaces', workspaceId),
+            WARM_DOC_TIMEOUT_MS
+          );
+          if (wsSnap.exists()) {
+            next.workspace = { id: wsSnap.id, ...(wsSnap.data() as Omit<WorkspaceDoc, 'id'>) };
+          }
+          return;
+        }
+        const rows = await fetchSubcollection(workspaceId, key, {
+          ...listOpts,
+          optional: OPTIONAL_SUBS.has(key),
+        });
+        (next as unknown as Record<string, unknown>)[key] = rows;
+      }),
+      10
+    );
+    void idbSaveWorkspace(workspaceId, next);
+    return next;
+  } catch (err) {
+    for (const k of keys) markWorkspaceDirty(workspaceId, k);
+    throw err;
   }
 }
 

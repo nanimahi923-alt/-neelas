@@ -87,7 +87,7 @@ export function SearchableItemSelect<T extends SearchableItemOption>({
   addedSet,
   getRightMeta,
   disabled = false,
-  maxResults = 1000,
+  maxResults = 120,
 }: {
   items: T[];
   value: string;
@@ -121,7 +121,7 @@ export function SearchableItemSelect<T extends SearchableItemOption>({
     return () => document.removeEventListener('mousedown', onDocDown);
   }, []);
 
-  const filtered = useMemo(() => {
+  const { visible: filtered, totalCount: totalMatchCount } = useMemo(() => {
     const activeQuery = isFiltering ? searchText : '';
     const ranked = rankItemMatches(items, activeQuery, (it) => [
       it.category,
@@ -139,9 +139,10 @@ export function SearchableItemSelect<T extends SearchableItemOption>({
         if (addedSet.has(normKey(it.name))) alreadyAdded.push(it);
         else notAdded.push(it);
       }
-      return [...notAdded, ...alreadyAdded].slice(0, maxResults);
+      const ordered = [...notAdded, ...alreadyAdded];
+      return { visible: ordered.slice(0, maxResults), totalCount: ordered.length };
     }
-    return ranked;
+    return { visible: ranked.slice(0, maxResults), totalCount: ranked.length };
   }, [items, searchText, isFiltering, addedSet, maxResults]);
 
   useEffect(() => {
@@ -297,9 +298,13 @@ export function SearchableItemSelect<T extends SearchableItemOption>({
           <div className="px-2.5 py-1 bg-slate-50 text-[10px] text-slate-500 flex items-center justify-between sticky top-0 z-10 border-b border-slate-100">
             <span>
               {isFiltering && searchText.trim()
-                ? `${filtered.length}${filtered.length === maxResults ? '+' : ''} match(es) for "${searchText.trim()}"`
+                ? totalMatchCount > filtered.length
+                  ? `Showing ${filtered.length} of ${totalMatchCount} match(es) — type more to narrow`
+                  : `${totalMatchCount} match(es) for "${searchText.trim()}"`
                 : addedSet && addedSet.size > 0
                 ? `${remainingCount} remaining (${items.length} total) — scroll or type to search`
+                : totalMatchCount > filtered.length
+                ? `Showing ${filtered.length} of ${totalMatchCount} item(s) — type to search`
                 : `${items.length} item(s) — scroll list or type to search`}
             </span>
             <span>↑↓ Enter</span>

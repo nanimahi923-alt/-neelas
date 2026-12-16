@@ -26,9 +26,7 @@
 }
 
 .tirumala-theme-active main .bg-white {
-  background-color: rgba(255, 253, 247, 0.80) !important;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background-color: rgba(255, 253, 247, 0.90) !important;
   border-color: rgba(217, 170, 82, 0.45);
 }
 

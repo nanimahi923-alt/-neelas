@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { motion } from 'motion/react';
 import {
   Activity,
   AlertTriangle,
@@ -1317,10 +1316,7 @@ export function DashboardView({
       {/* SLIDE 01: SIGNATURE DARK COMMAND STAGE + 4 SPARKLINE KPI CARDS */}
       {showSlide('CAPITAL') ? (
         <>
-          <motion.section
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.25 }}
+          <section
             className="relative overflow-hidden rounded-xl bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950 text-white border border-slate-800 p-6 print:[background:none] print:text-slate-900 print:border-slate-300"
           >
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
@@ -1557,13 +1553,10 @@ export function DashboardView({
                 )}
               </div>
             </div>
-          </motion.section>
+          </section>
 
           {/* 4 SPARKLINE KPI CARDS */}
-          <motion.div
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.28, delay: 0.04 }}
+          <div
             className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
           >
             <div className={`${cardCls} p-4 flex flex-col justify-between`}>
@@ -1683,7 +1676,7 @@ export function DashboardView({
                 </span>
               </div>
             </div>
-          </motion.div>
+          </div>
         </>
       ) : null}
 

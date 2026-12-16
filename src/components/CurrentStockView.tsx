@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -260,6 +260,16 @@ export function CurrentStockView({
   const totalValue = useMemo(
     () => rows.reduce((s, r) => s + r.sum.value, 0),
     [rows]
+  );
+
+  const [visibleLimit, setVisibleLimit] = useState(120);
+  useEffect(() => {
+    setVisibleLimit(120);
+  }, [search, catFilter, statusFilter, asof]);
+
+  const visibleRows = useMemo(
+    () => rows.slice(0, visibleLimit),
+    [rows, visibleLimit]
   );
 
   const auditData = useMemo(() => {
@@ -683,7 +693,11 @@ export function CurrentStockView({
 
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600 bg-slate-50/70">
-          <span>Showing {rows.length} items</span>
+          <span>
+            {visibleRows.length < rows.length
+              ? `Showing ${visibleRows.length} of ${rows.length} items`
+              : `Showing ${rows.length} items`}
+          </span>
           <span>
             Total Filtered Value: <strong className="num text-slate-900">{formatINR(totalValue)}</strong>
           </span>
@@ -705,7 +719,7 @@ export function CurrentStockView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {rows.map(({ item, sum, status, daysIdle, lastIssueDate, isNonMoving }) => (
+              {visibleRows.map(({ item, sum, status, daysIdle, lastIssueDate, isNonMoving }) => (
                 <tr
                   key={item.id}
                   className={
@@ -813,6 +827,27 @@ export function CurrentStockView({
                   </td>
                 </tr>
               ))}
+              {rows.length > visibleRows.length ? (
+                <tr className="bg-slate-50/90">
+                  <td colSpan={9} className="px-4 py-2.5 text-center text-xs text-slate-600">
+                    Showing <strong>{visibleRows.length}</strong> of <strong>{rows.length}</strong> items.{' '}
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit((n) => n + 120)}
+                      className="ml-2 px-2.5 py-1 rounded border border-teal-600 text-teal-700 font-semibold hover:bg-teal-50 cursor-pointer"
+                    >
+                      Show 120 More
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit(rows.length)}
+                      className="ml-2 px-2.5 py-1 rounded border border-slate-300 text-slate-700 font-medium hover:bg-slate-100 cursor-pointer"
+                    >
+                      Show All ({rows.length})
+                    </button>
+                  </td>
+                </tr>
+              ) : null}
               {!rows.length ? (
                 <tr>
                   <td colSpan={9} className="px-4 py-8 text-center text-slate-400">

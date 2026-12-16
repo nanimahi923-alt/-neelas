@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -334,6 +334,16 @@ export function MastersView({
       it.subCategory,
     ]);
   }, [sortedItems, itemSearch, itemCatFilter, itemNatureFilter, data]);
+
+  const [visibleItemLimit, setVisibleItemLimit] = useState(120);
+  useEffect(() => {
+    setVisibleItemLimit(120);
+  }, [itemSearch, itemCatFilter, itemNatureFilter]);
+
+  const visibleItems = useMemo(
+    () => filteredItems.slice(0, visibleItemLimit),
+    [filteredItems, visibleItemLimit]
+  );
 
   const misclassifiedItems: ItemAuditSuggestion[] = useMemo(
     () => detectMisclassifiedItems(sortedItems, data.categories),
@@ -3231,7 +3241,7 @@ export function MastersView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredItems.map((it) => (
+                  {visibleItems.map((it) => (
                     <tr key={it.id} className="hover:bg-slate-50/70">
                       <td className="px-3 py-2.5">
                         <input
@@ -3325,6 +3335,27 @@ export function MastersView({
                       </td>
                     </tr>
                   ))}
+                  {filteredItems.length > visibleItems.length ? (
+                    <tr className="bg-slate-50/90">
+                      <td colSpan={8} className="px-4 py-2.5 text-center text-xs text-slate-600">
+                        Showing <strong>{visibleItems.length}</strong> of <strong>{filteredItems.length}</strong> items.{' '}
+                        <button
+                          type="button"
+                          onClick={() => setVisibleItemLimit((n) => n + 120)}
+                          className="ml-2 px-2.5 py-1 rounded border border-teal-600 text-teal-700 font-semibold hover:bg-teal-50 cursor-pointer"
+                        >
+                          Show 120 More
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setVisibleItemLimit(filteredItems.length)}
+                          className="ml-2 px-2.5 py-1 rounded border border-slate-300 text-slate-700 font-medium hover:bg-slate-100 cursor-pointer"
+                        >
+                          Show All ({filteredItems.length})
+                        </button>
+                      </td>
+                    </tr>
+                  ) : null}
                 </tbody>
               </table>
             </div>

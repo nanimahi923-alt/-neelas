@@ -234,6 +234,7 @@ export interface FifoLot {
   docId: string;
   legacyId: number;
   dt: string;
+  dtDay?: string;
   base: number;
   left: number;
   rate: number;
@@ -241,9 +242,59 @@ export interface FifoLot {
   expiryDate?: string;
 }
 
+const itemMasterMapCache = new WeakMap<readonly ItemDoc[], Map<string, ItemDoc>>();
+const baselineMapCache = new WeakMap<readonly StockBaselineDoc[], Map<string, StockBaselineDoc>>();
+const openingByItemCache = new WeakMap<readonly OpeningStockDoc[], Map<string, OpeningStockDoc[]>>();
+const purchaseByItemCache = new WeakMap<readonly PurchaseDoc[], Map<string, PurchaseDoc[]>>();
+const issueByItemCache = new WeakMap<readonly IssueDoc[], Map<string, IssueDoc[]>>();
+const wastageByItemCache = new WeakMap<readonly WastageDoc[], Map<string, WastageDoc[]>>();
+
+function getItemMasterMap(items: readonly ItemDoc[]): Map<string, ItemDoc> {
+  let map = itemMasterMapCache.get(items);
+  if (!map) {
+    map = new Map<string, ItemDoc>();
+    for (const it of items) {
+      const k = normKey(it.name);
+      if (k && !map.has(k)) map.set(k, it);
+    }
+    itemMasterMapCache.set(items, map);
+  }
+  return map;
+}
+
+function getByItemMap<T>(
+  arr: readonly T[],
+  cache: WeakMap<readonly T[], Map<string, T[]>>,
+  getName: (row: T) => string | undefined
+): Map<string, T[]> {
+  let map = cache.get(arr);
+  if (!map) {
+    map = new Map<string, T[]>();
+    for (const row of arr) {
+      const k = normKey(getName(row));
+      let list = map.get(k);
+      if (!list) {
+        list = [];
+        map.set(k, list);
+      }
+      list.push(row);
+    }
+    cache.set(arr, map);
+  }
+  return map;
+}
+
 function getBaselineForItem(itemName: string, baselines: StockBaselineDoc[]): StockBaselineDoc | undefined {
-  const k = normKey(itemName);
-  return baselines.find((b) => normKey(b.item) === k);
+  let map = baselineMapCache.get(baselines);
+  if (!map) {
+    map = new Map<string, StockBaselineDoc>();
+    for (const b of baselines) {
+      const k = normKey(b.item);
+      if (k && !map.has(k)) map.set(k, b);
+    }
+    baselineMapCache.set(baselines, map);
+  }
+  return map.get(normKey(itemName));
 }
 
 function sortLotsChrono(a: FifoLot, b: FifoLot): number {
@@ -258,6 +309,39 @@ export function fifoOrder(lots: FifoLot[], dt: string): FifoLot[] {
   const onOrBefore = lots.filter((l) => l.left > 1e-9 && String(l.dt || '').slice(0, 10) <= d);
   const after = lots.filter((l) => l.left > 1e-9 && String(l.dt || '').slice(0, 10) > d);
   return [...onOrBefore, ...after];
+}
+
+function consumeLotsFifo(
+  lots: FifoLot[],
+  dt: string,
+  need0: number,
+  onTake?: (qty: number, rate: number) => void
+): void {
+  let need = need0;
+  if (need <= 1e-9) return;
+  const d = String(dt || '').slice(0, 10);
+  for (let i = 0; i < lots.length; i++) {
+    const lot = lots[i];
+    if (lot.left <= 1e-9) continue;
+    const lotDay = lot.dtDay ?? String(lot.dt || '').slice(0, 10);
+    if (lotDay > d) continue;
+    const take = Math.min(need, lot.left);
+    lot.left -= take;
+    need -= take;
+    if (onTake && take > 1e-9) onTake(take, lot.rate);
+    if (need <= 1e-9) return;
+  }
+  for (let i = 0; i < lots.length; i++) {
+    const lot = lots[i];
+    if (lot.left <= 1e-9) continue;
+    const lotDay = lot.dtDay ?? String(lot.dt || '').slice(0, 10);
+    if (lotDay <= d) continue;
+    const take = Math.min(need, lot.left);
+    lot.left -= take;
+    need -= take;
+    if (onTake && take > 1e-9) onTake(take, lot.rate);
+    if (need <= 1e-9) return;
+  }
 }
 
 function isBeforeBaseline(
@@ -281,17 +365,19 @@ export function buildFifoLots(
   data: Pick<WorkspaceData, 'items' | 'openingStock' | 'purchases' | 'stockBaselines'>
 ): FifoLot[] {
   const k = normKey(itemName);
-  const itemMaster = data.items.find((i) => normKey(i.name) === k);
+  const itemMaster = getItemMasterMap(data.items).get(k);
   const baseu = itemMaster?.uom || itemMaster?.unit || '';
   const bm = getBaselineForItem(itemName, data.stockBaselines);
   const baseDt = bm?.baselineDt || '';
   const openCut = Number(bm?.openingCutoffId || 0);
   const purchCut = Number(bm?.purchaseCutoffId || 0);
 
+  const opRows = getByItemMap(data.openingStock, openingByItemCache, (x) => x.item).get(k) || [];
+  const puRows = getByItemMap(data.purchases, purchaseByItemCache, (x) => x.item).get(k) || [];
+
   const lots: FifoLot[] = [];
 
-  for (const op of data.openingStock) {
-    if (normKey(op.item) !== k) continue;
+  for (const op of opRows) {
     if (isBeforeBaseline(op.dt, op.legacyId, baseDt, openCut, true)) continue;
     const { base, unitRate } = lotBaseAndRate(
       op.qty,
@@ -302,11 +388,13 @@ export function buildFifoLots(
       op.packSize || 'LOOSE',
       baseu
     );
+    const dtStr = String(op.dt || '');
     lots.push({
       type: 'opening',
       docId: op.id,
       legacyId: Number(op.legacyId || 0),
-      dt: String(op.dt || ''),
+      dt: dtStr,
+      dtDay: dtStr.slice(0, 10),
       base,
       left: base,
       rate: unitRate,
@@ -315,8 +403,7 @@ export function buildFifoLots(
     });
   }
 
-  for (const pu of data.purchases) {
-    if (normKey(pu.item) !== k) continue;
+  for (const pu of puRows) {
     if (isBeforeBaseline(pu.dt, pu.legacyId, baseDt, purchCut, false)) continue;
     const { base, unitRate } = lotBaseAndRate(
       pu.qty,
@@ -327,11 +414,13 @@ export function buildFifoLots(
       pu.packSize || 'LOOSE',
       baseu
     );
+    const dtStr = String(pu.dt || '');
     lots.push({
       type: 'purchase',
       docId: pu.id,
       legacyId: Number(pu.legacyId || 0),
-      dt: String(pu.dt || ''),
+      dt: dtStr,
+      dtDay: dtStr.slice(0, 10),
       base,
       left: base,
       rate: unitRate,
@@ -358,15 +447,17 @@ function collectOutflows(
   asof?: string
 ): OutflowTx[] {
   const k = normKey(itemName);
-  const itemMaster = data.items.find((i) => normKey(i.name) === k);
+  const itemMaster = getItemMasterMap(data.items).get(k);
   const bm = getBaselineForItem(itemName, data.stockBaselines);
   const baseDt = bm?.baselineDt || '';
   const issueCut = Number(bm?.issueCutoffId || 0);
   const wasteCut = Number(bm?.wastageCutoffId || 0);
 
+  const issRows = getByItemMap(data.issues, issueByItemCache, (x) => x.item).get(k) || [];
+  const wasteRows = getByItemMap(data.wastage, wastageByItemCache, (x) => x.item).get(k) || [];
+
   const tx: OutflowTx[] = [];
-  for (const iss of data.issues) {
-    if (normKey(iss.item) !== k) continue;
+  for (const iss of issRows) {
     if (isBeforeBaseline(iss.dt, iss.legacyId, baseDt, issueCut, false)) continue;
     if (asof && String(iss.dt || '').slice(0, 10) > asof) continue;
     const baseNeed =
@@ -382,8 +473,7 @@ function collectOutflows(
     });
   }
 
-  for (const w of data.wastage) {
-    if (normKey(w.item) !== k) continue;
+  for (const w of wasteRows) {
     if (isBeforeBaseline(w.dt, w.legacyId, baseDt, wasteCut, false)) continue;
     if (asof && String(w.dt || '').slice(0, 10) > asof) continue;
     tx.push({
@@ -423,7 +513,7 @@ export function computeItemStockSummary(
   asof?: string
 ): StockSummary {
   const k = normKey(itemName);
-  const itemMaster = data.items.find((i) => normKey(i.name) === k);
+  const itemMaster = getItemMasterMap(data.items).get(k);
   const baseu = itemMaster?.uom || itemMaster?.unit || '';
   const bm = getBaselineForItem(itemName, data.stockBaselines);
   const baseDt = bm?.baselineDt || '';
@@ -432,16 +522,24 @@ export function computeItemStockSummary(
   const issueCut = Number(bm?.issueCutoffId || 0);
   const wasteCut = Number(bm?.wastageCutoffId || 0);
 
+  const opRows = getByItemMap(data.openingStock, openingByItemCache, (x) => x.item).get(k) || [];
+  const puRows = getByItemMap(data.purchases, purchaseByItemCache, (x) => x.item).get(k) || [];
+  const issRows = getByItemMap(data.issues, issueByItemCache, (x) => x.item).get(k) || [];
+  const wasteRows = getByItemMap(data.wastage, wastageByItemCache, (x) => x.item).get(k) || [];
+
   let opening = 0;
   let purchased = 0;
   let issued = 0;
   let wastage = 0;
+  const lots: FifoLot[] = [];
+  const outflows: OutflowTx[] = [];
 
-  for (const op of data.openingStock) {
-    if (normKey(op.item) !== k) continue;
+  for (const op of opRows) {
     if (isBeforeBaseline(op.dt, op.legacyId, baseDt, openCut, true)) continue;
-    if (asof && String(op.dt || '').slice(0, 10) > asof) continue;
-    opening += lotBaseAndRate(
+    const dtStr = String(op.dt || '');
+    const dtDay = dtStr.slice(0, 10);
+    if (asof && dtDay > asof) continue;
+    const { base, unitRate } = lotBaseAndRate(
       op.qty,
       op.rate,
       op.packQty || 1,
@@ -449,14 +547,28 @@ export function computeItemStockSummary(
       op.uom || op.unit,
       op.packSize || 'LOOSE',
       baseu || op.uom || op.unit
-    ).base;
+    );
+    opening += base;
+    lots.push({
+      type: 'opening',
+      docId: op.id,
+      legacyId: Number(op.legacyId || 0),
+      dt: dtStr,
+      dtDay,
+      base,
+      left: base,
+      rate: unitRate,
+      packQty: Number(op.packQty || 1),
+      expiryDate: op.expiryDate,
+    });
   }
 
-  for (const pu of data.purchases) {
-    if (normKey(pu.item) !== k) continue;
+  for (const pu of puRows) {
     if (isBeforeBaseline(pu.dt, pu.legacyId, baseDt, purchCut, false)) continue;
-    if (asof && String(pu.dt || '').slice(0, 10) > asof) continue;
-    purchased += lotBaseAndRate(
+    const dtStr = String(pu.dt || '');
+    const dtDay = dtStr.slice(0, 10);
+    if (asof && dtDay > asof) continue;
+    const { base, unitRate } = lotBaseAndRate(
       pu.qty,
       pu.rate,
       pu.packQty || 1,
@@ -464,64 +576,107 @@ export function computeItemStockSummary(
       pu.uom,
       pu.packSize || 'LOOSE',
       baseu || pu.uom
-    ).base;
+    );
+    purchased += base;
+    lots.push({
+      type: 'purchase',
+      docId: pu.id,
+      legacyId: Number(pu.legacyId || 0),
+      dt: dtStr,
+      dtDay,
+      base,
+      left: base,
+      rate: unitRate,
+      packQty: Number(pu.packQty || 1),
+      expiryDate: pu.expiryDate,
+    });
   }
 
-  for (const iss of data.issues) {
-    if (normKey(iss.item) !== k) continue;
+  for (const iss of issRows) {
     if (isBeforeBaseline(iss.dt, iss.legacyId, baseDt, issueCut, false)) continue;
-    if (asof && String(iss.dt || '').slice(0, 10) > asof) continue;
+    const dtStr = String(iss.dt || '');
+    if (asof && dtStr.slice(0, 10) > asof) continue;
     const b =
       Number(iss.issueQtyBase || 0) > 1e-9
         ? Number(iss.issueQtyBase)
         : issueBaseQty(itemMaster, iss.qty, iss.issueUom || iss.uom || iss.unit || '');
     issued += b;
+    outflows.push({
+      dt: dtStr,
+      typ: 0,
+      legacyId: Number(iss.legacyId || 0),
+      docId: iss.id,
+      need: b,
+    });
   }
 
-  for (const w of data.wastage) {
-    if (normKey(w.item) !== k) continue;
+  for (const w of wasteRows) {
     if (isBeforeBaseline(w.dt, w.legacyId, baseDt, wasteCut, false)) continue;
-    if (asof && String(w.dt || '').slice(0, 10) > asof) continue;
-    wastage += issueBaseQty(itemMaster, w.qty, w.unit);
+    const dtStr = String(w.dt || '');
+    if (asof && dtStr.slice(0, 10) > asof) continue;
+    const b = issueBaseQty(itemMaster, w.qty, w.unit);
+    wastage += b;
+    outflows.push({
+      dt: dtStr,
+      typ: 1,
+      legacyId: Number(w.legacyId || 0),
+      docId: w.id,
+      need: b,
+    });
   }
 
   const closing = opening + purchased - issued - wastage;
 
-  let lots = buildFifoLots(itemName, data);
-  if (asof) lots = lots.filter((l) => String(l.dt || '').slice(0, 10) <= asof);
-  const outflows = collectOutflows(itemName, data, asof);
-  for (const tx of outflows) {
-    let need = tx.need;
-    for (const lot of fifoOrder(lots, tx.dt)) {
-      if (need <= 1e-9) break;
-      const take = Math.min(need, lot.left);
-      lot.left -= take;
-      need -= take;
+  if (lots.length > 1) lots.sort(sortLotsChrono);
+  if (outflows.length > 1) {
+    outflows.sort((a, b) => {
+      if (a.dt !== b.dt) return a.dt < b.dt ? -1 : 1;
+      if (a.typ !== b.typ) return a.typ - b.typ;
+      if (a.legacyId !== b.legacyId) return a.legacyId - b.legacyId;
+      return a.docId < b.docId ? -1 : 1;
+    });
+  }
+
+  for (let i = 0; i < outflows.length; i++) {
+    consumeLotsFifo(lots, outflows[i].dt, outflows[i].need);
+  }
+
+  let value = 0;
+  let ratedBaseTotal = 0;
+  let remainingCount = 0;
+  let ratedCount = 0;
+  let unratedCount = 0;
+  let earliestExpiry = '';
+  const today = todayStr();
+
+  for (let i = 0; i < lots.length; i++) {
+    const l = lots[i];
+    if (l.left <= 1e-9) continue;
+    remainingCount++;
+    const r = Number(l.rate || 0);
+    if (r > 0) {
+      ratedCount++;
+      value += l.left * r;
+      ratedBaseTotal += l.left;
+    } else {
+      unratedCount++;
+    }
+    const exp = String(l.expiryDate || '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(exp) && exp >= today) {
+      if (!earliestExpiry || exp < earliestExpiry) earliestExpiry = exp;
     }
   }
 
-  const remaining = lots.filter((l) => l.left > 1e-9);
-  const rated = remaining.filter((l) => Number(l.rate || 0) > 0);
-  const unrated = remaining.filter((l) => Number(l.rate || 0) <= 0);
-  const value = rated.reduce((sum, l) => sum + l.left * l.rate, 0);
-
   let ratePerPack: number | null = 0;
-  if (remaining.length === 0) {
+  if (remainingCount === 0) {
     ratePerPack = 0;
-  } else if (rated.length === 0) {
+  } else if (ratedCount === 0) {
     ratePerPack = null;
   } else {
-    const baseTotal = rated.reduce((s, l) => s + l.left, 0);
     const cap = Number(itemMaster?.packQty || 1) > 0 ? Number(itemMaster?.packQty || 1) : 1;
-    const avgBaseRate = baseTotal > 0 ? value / baseTotal : 0;
+    const avgBaseRate = ratedBaseTotal > 0 ? value / ratedBaseTotal : 0;
     ratePerPack = avgBaseRate * cap;
   }
-
-  const today = todayStr();
-  const futureExpiries = remaining
-    .map((l) => String(l.expiryDate || '').slice(0, 10))
-    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today)
-    .sort();
 
   return {
     opening,
@@ -531,8 +686,8 @@ export function computeItemStockSummary(
     closing,
     value,
     ratePerPack,
-    earliestExpiry: futureExpiries[0] || '',
-    hasMissingRate: unrated.length > 0 && remaining.length > 0,
+    earliestExpiry,
+    hasMissingRate: unratedCount > 0 && remainingCount > 0,
   };
 }
 
@@ -544,32 +699,19 @@ export function fifoPreviewCost(
 ): { cost: number; avgRate: number; breakup: string } {
   const need0 = Number(baseQty || 0);
   if (need0 <= 1e-9 || !itemName) return { cost: 0, avgRate: 0, breakup: '' };
-  const itemMaster = data.items.find((i) => normKey(i.name) === normKey(itemName));
+  const itemMaster = getItemMasterMap(data.items).get(normKey(itemName));
   const baseu = itemMaster?.uom || itemMaster?.unit || 'unit';
 
   const lots = buildFifoLots(itemName, data);
   const outflows = collectOutflows(itemName, data);
-  for (const tx of outflows) {
-    let need = tx.need;
-    for (const lot of fifoOrder(lots, tx.dt)) {
-      if (need <= 1e-9) break;
-      const take = Math.min(need, lot.left);
-      lot.left -= take;
-      need -= take;
-    }
+  for (let i = 0; i < outflows.length; i++) {
+    consumeLotsFifo(lots, outflows[i].dt, outflows[i].need);
   }
 
-  let need = need0;
   const used: { qty: number; rate: number }[] = [];
-  for (const lot of fifoOrder(lots, dt)) {
-    if (need <= 1e-9) break;
-    const take = Math.min(need, lot.left);
-    if (take > 1e-9) {
-      used.push({ qty: take, rate: lot.rate });
-      lot.left -= take;
-      need -= take;
-    }
-  }
+  consumeLotsFifo(lots, dt, need0, (take, rate) => {
+    used.push({ qty: take, rate });
+  });
   const cost = used.reduce((s, u) => s + u.qty * u.rate, 0);
   const consumed = used.reduce((s, u) => s + u.qty, 0);
   const avgRate = consumed > 0 ? cost / consumed : 0;
@@ -683,71 +825,54 @@ export function vendorOutstanding(
   return opening + credit - payments;
 }
 
+type SummaryAsofMap = Map<string, Map<string, StockSummary>>;
+const allStockSummariesCache = new WeakMap<object, object>();
+
+function getOrCreateWeakBranch<K extends object, V extends object>(
+  wm: WeakMap<K, object>,
+  key: K,
+  create: () => V
+): V {
+  let next = wm.get(key) as V | undefined;
+  if (!next) {
+    next = create();
+    wm.set(key, next);
+  }
+  return next;
+}
+
 export function computeAllStockSummaries(
   data: WorkspaceData,
   asof?: string
 ): Map<string, StockSummary> {
-  const opByItem = new Map<string, OpeningStockDoc[]>();
-  const puByItem = new Map<string, PurchaseDoc[]>();
-  const issByItem = new Map<string, IssueDoc[]>();
-  const wasteByItem = new Map<string, WastageDoc[]>();
-  const baseByItem = new Map<string, StockBaselineDoc>();
+  // Warm WeakMap indexes upfront so every item reads its slice in O(1)
+  getItemMasterMap(data.items);
+  getByItemMap(data.openingStock, openingByItemCache, (x) => x.item);
+  getByItemMap(data.purchases, purchaseByItemCache, (x) => x.item);
+  getByItemMap(data.issues, issueByItemCache, (x) => x.item);
+  getByItemMap(data.wastage, wastageByItemCache, (x) => x.item);
 
-  for (const op of data.openingStock) {
-    const k = normKey(op.item);
-    let arr = opByItem.get(k);
-    if (!arr) {
-      arr = [];
-      opByItem.set(k, arr);
-    }
-    arr.push(op);
-  }
-  for (const pu of data.purchases) {
-    const k = normKey(pu.item);
-    let arr = puByItem.get(k);
-    if (!arr) {
-      arr = [];
-      puByItem.set(k, arr);
-    }
-    arr.push(pu);
-  }
-  for (const iss of data.issues) {
-    const k = normKey(iss.item);
-    let arr = issByItem.get(k);
-    if (!arr) {
-      arr = [];
-      issByItem.set(k, arr);
-    }
-    arr.push(iss);
-  }
-  for (const w of data.wastage) {
-    const k = normKey(w.item);
-    let arr = wasteByItem.get(k);
-    if (!arr) {
-      arr = [];
-      wasteByItem.set(k, arr);
-    }
-    arr.push(w);
-  }
-  for (const b of data.stockBaselines) {
-    baseByItem.set(normKey(b.item), b);
-  }
+  const w1 = getOrCreateWeakBranch(allStockSummariesCache, data.items, () => new WeakMap());
+  const w2 = getOrCreateWeakBranch(w1 as WeakMap<object, object>, data.openingStock, () => new WeakMap());
+  const w3 = getOrCreateWeakBranch(w2 as WeakMap<object, object>, data.purchases, () => new WeakMap());
+  const w4 = getOrCreateWeakBranch(w3 as WeakMap<object, object>, data.issues, () => new WeakMap());
+  const w5 = getOrCreateWeakBranch(w4 as WeakMap<object, object>, data.wastage, () => new WeakMap());
+  const byAsof = getOrCreateWeakBranch(
+    w5 as WeakMap<object, object>,
+    data.stockBaselines,
+    () => new Map<string, Map<string, StockSummary>>() as unknown as SummaryAsofMap
+  ) as SummaryAsofMap;
+
+  const cacheKey = `${asof || '__LIVE__'}__${todayStr()}`;
+  const cached = byAsof.get(cacheKey);
+  if (cached) return cached;
 
   const out = new Map<string, StockSummary>();
   for (const it of data.items) {
     const k = normKey(it.name);
-    const bm = baseByItem.get(k);
-    const slicedData: WorkspaceData = {
-      ...data,
-      items: [it],
-      openingStock: opByItem.get(k) || [],
-      purchases: puByItem.get(k) || [],
-      issues: issByItem.get(k) || [],
-      wastage: wasteByItem.get(k) || [],
-      stockBaselines: bm ? [bm] : [],
-    };
-    out.set(k, computeItemStockSummary(it.name, slicedData, asof));
+    out.set(k, computeItemStockSummary(it.name, data, asof));
   }
+  byAsof.set(cacheKey, out);
   return out;
 }
 
@@ -1303,42 +1428,59 @@ export function parseBrandTokens(brandStr?: string, brandsArr?: string[]): strin
   return out;
 }
 
-export function collectItemBrands(
-  itemName: string,
+const itemBrandsMapCache = new WeakMap<object, object>();
+
+function buildAllItemBrandsMap(
   data: Pick<WorkspaceData, 'items' | 'itemVendors' | 'purchases' | 'openingStock' | 'issues'>
-): string[] {
-  const k = normKey(itemName);
-  if (!k) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  const add = (raw?: string) => {
-    const clean = String(raw || '').trim();
-    if (!clean) return;
+): Map<string, string[]> {
+  const b1 = getOrCreateWeakBranch(itemBrandsMapCache, data.items, () => new WeakMap());
+  const b2 = getOrCreateWeakBranch(b1 as WeakMap<object, object>, data.itemVendors, () => new WeakMap());
+  const b3 = getOrCreateWeakBranch(b2 as WeakMap<object, object>, data.purchases, () => new WeakMap());
+  const b4 = getOrCreateWeakBranch(b3 as WeakMap<object, object>, data.openingStock, () => new WeakMap());
+  const cached = (b4 as WeakMap<object, Map<string, string[]>>).get(data.issues);
+  if (cached) return cached;
+
+  const seenMap = new Map<string, Set<string>>();
+  const outMap = new Map<string, string[]>();
+  const addFor = (rawItem?: string, rawBrand?: string) => {
+    const k = normKey(rawItem);
+    const clean = String(rawBrand || '').trim();
+    if (!k || !clean) return;
+    let seen = seenMap.get(k);
+    let out = outMap.get(k);
+    if (!seen || !out) {
+      seen = new Set<string>();
+      out = [];
+      seenMap.set(k, seen);
+      outMap.set(k, out);
+    }
     const bk = normKey(clean);
     if (seen.has(bk)) return;
     seen.add(bk);
     out.push(clean);
   };
 
-  const master = data.items.find((i) => normKey(i.name) === k);
-  if (master) {
-    for (const b of parseBrandTokens(master.brand, master.brands)) add(b);
+  for (const master of data.items) {
+    for (const b of parseBrandTokens(master.brand, master.brands)) addFor(master.name, b);
   }
   for (const iv of data.itemVendors) {
-    if (normKey(iv.item) === k) {
-      for (const b of parseBrandTokens(iv.brand)) add(b);
-    }
+    for (const b of parseBrandTokens(iv.brand)) addFor(iv.item, b);
   }
-  for (const pu of data.purchases) {
-    if (normKey(pu.item) === k) add(pu.brand);
-  }
-  for (const op of data.openingStock) {
-    if (normKey(op.item) === k) add(op.brand);
-  }
-  for (const iss of data.issues) {
-    if (normKey(iss.item) === k) add(iss.brand);
-  }
-  return out;
+  for (const pu of data.purchases) addFor(pu.item, pu.brand);
+  for (const op of data.openingStock) addFor(op.item, op.brand);
+  for (const iss of data.issues) addFor(iss.item, iss.brand);
+
+  (b4 as WeakMap<object, Map<string, string[]>>).set(data.issues, outMap);
+  return outMap;
+}
+
+export function collectItemBrands(
+  itemName: string,
+  data: Pick<WorkspaceData, 'items' | 'itemVendors' | 'purchases' | 'openingStock' | 'issues'>
+): string[] {
+  const k = normKey(itemName);
+  if (!k) return [];
+  return buildAllItemBrandsMap(data).get(k) || [];
 }
 
 export interface BrandStockRow {
@@ -1356,7 +1498,7 @@ export function computeItemBrandBreakdown(
 ): BrandStockRow[] {
   const k = normKey(itemName);
   if (!k) return [];
-  const itemMaster = data.items.find((i) => normKey(i.name) === k);
+  const itemMaster = getItemMasterMap(data.items).get(k);
   const baseu = itemMaster?.uom || itemMaster?.unit || '';
   const bm = getBaselineForItem(itemName, data.stockBaselines);
   const baseDt = bm?.baselineDt || '';
@@ -1364,6 +1506,10 @@ export function computeItemBrandBreakdown(
   const purchCut = Number(bm?.purchaseCutoffId || 0);
   const issueCut = Number(bm?.issueCutoffId || 0);
   const asof = (asOfDate || '').slice(0, 10);
+
+  const opRows = getByItemMap(data.openingStock, openingByItemCache, (x) => x.item).get(k) || [];
+  const puRows = getByItemMap(data.purchases, purchaseByItemCache, (x) => x.item).get(k) || [];
+  const issRows = getByItemMap(data.issues, issueByItemCache, (x) => x.item).get(k) || [];
 
   const map = new Map<string, BrandStockRow>();
   const ensure = (rawBrand?: string): BrandStockRow => {
@@ -1377,8 +1523,7 @@ export function computeItemBrandBreakdown(
     return row;
   };
 
-  for (const op of data.openingStock) {
-    if (normKey(op.item) !== k) continue;
+  for (const op of opRows) {
     if (isBeforeBaseline(op.dt, op.legacyId, baseDt, openCut, true)) continue;
     if (asof && String(op.dt || '').slice(0, 10) > asof) continue;
     const { base } = lotBaseAndRate(
@@ -1393,8 +1538,7 @@ export function computeItemBrandBreakdown(
     ensure(op.brand).opening += base;
   }
 
-  for (const pu of data.purchases) {
-    if (normKey(pu.item) !== k) continue;
+  for (const pu of puRows) {
     if (isBeforeBaseline(pu.dt, pu.legacyId, baseDt, purchCut, false)) continue;
     if (asof && String(pu.dt || '').slice(0, 10) > asof) continue;
     const { base } = lotBaseAndRate(
@@ -1409,8 +1553,7 @@ export function computeItemBrandBreakdown(
     ensure(pu.brand).purchased += base;
   }
 
-  for (const iss of data.issues) {
-    if (normKey(iss.item) !== k) continue;
+  for (const iss of issRows) {
     if (isBeforeBaseline(iss.dt, iss.legacyId, baseDt, issueCut, false)) continue;
     if (asof && String(iss.dt || '').slice(0, 10) > asof) continue;
     const baseNeed =

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Printer, Search, X } from 'lucide-react';
 import { resolveStaffDepartments, type StaffSession, type WorkspaceData } from '../types/inventory';
 import {
@@ -49,6 +49,17 @@ export function ReportsView({
   const [catFilter, setCatFilter] = useState('ALL');
   const [vendorFilter, setVendorFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(150);
+
+  useEffect(() => {
+    setVisibleLimit(150);
+  }, [reportType, fromDt, toDt, deptFilter, catFilter, vendorFilter, searchQuery]);
+
+  useEffect(() => {
+    const onBeforePrint = () => setVisibleLimit(Number.MAX_SAFE_INTEGER);
+    window.addEventListener('beforeprint', onBeforePrint);
+    return () => window.removeEventListener('beforeprint', onBeforePrint);
+  }, []);
 
   const assignedDepts = useMemo(
     () => resolveStaffDepartments(staffSession),
@@ -842,6 +853,11 @@ export function ReportsView({
     });
   }, [report.rows, searchQuery]);
 
+  const visibleRows = useMemo(
+    () => filteredRows.slice(0, visibleLimit),
+    [filteredRows, visibleLimit]
+  );
+
   const numericTotal = useMemo(() => {
     const lastIdx = report.columns.length - 1;
     if (!report.columns[lastIdx]?.includes('₹')) return null;
@@ -909,7 +925,18 @@ export function ReportsView({
             >
               <Download className="w-4 h-4" /> Export Excel
             </button>
-            <button type="button" onClick={() => window.print()} className={btnPrimaryCls}>
+            <button
+              type="button"
+              onClick={() => {
+                if (visibleRows.length < filteredRows.length) {
+                  setVisibleLimit(filteredRows.length);
+                  requestAnimationFrame(() => requestAnimationFrame(() => window.print()));
+                } else {
+                  window.print();
+                }
+              }}
+              className={btnPrimaryCls}
+            >
               <Printer className="w-4 h-4" /> Print Report
             </button>
           </div>
@@ -1185,7 +1212,7 @@ export function ReportsView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredRows.map((r, ridx) => (
+              {visibleRows.map((r, ridx) => (
                 <tr key={ridx} className="hover:bg-slate-50/70">
                   {r.map((cell, cidx) => {
                     const isNegClosing =
@@ -1211,6 +1238,27 @@ export function ReportsView({
                   })}
                 </tr>
               ))}
+              {filteredRows.length > visibleRows.length ? (
+                <tr className="bg-slate-50/90 no-print">
+                  <td colSpan={report.columns.length} className="px-4 py-2.5 text-center text-xs text-slate-600">
+                    Showing <strong>{visibleRows.length}</strong> of <strong>{filteredRows.length}</strong> rows.{' '}
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit((n) => n + 150)}
+                      className="ml-2 px-2.5 py-1 rounded border border-teal-600 text-teal-700 font-semibold hover:bg-teal-50 cursor-pointer"
+                    >
+                      Show 150 More
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit(filteredRows.length)}
+                      className="ml-2 px-2.5 py-1 rounded border border-slate-300 text-slate-700 font-medium hover:bg-slate-100 cursor-pointer"
+                    >
+                      Show All ({filteredRows.length})
+                    </button>
+                  </td>
+                </tr>
+              ) : null}
               {!filteredRows.length ? (
                 <tr>
                   <td colSpan={report.columns.length} className="px-4 py-8 text-center text-slate-400">

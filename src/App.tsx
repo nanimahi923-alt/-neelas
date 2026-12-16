@@ -34,6 +34,7 @@ import {
   loadWorkspaceBootHeader,
   loadWorkspaceData,
   loadWorkspaceFromFirestoreCacheOnly,
+  reloadDirtyWorkspaceData,
   saveSubdoc,
   updateWorkspaceMeta,
 } from './services/firestoreService';
@@ -219,6 +220,10 @@ function InventoryAppInner() {
   }, []);
 
   const [wsData, setWsData] = useState<WorkspaceData | null>(null);
+  const wsDataRef = useRef<WorkspaceData | null>(null);
+  useEffect(() => {
+    wsDataRef.current = wsData;
+  }, [wsData]);
   const [bootHeader, setBootHeader] = useState<{
     workspace: WorkspaceDoc;
     staffUsers: StaffUserDoc[];
@@ -499,7 +504,7 @@ function InventoryAppInner() {
     []
   );
 
-  const reloadWorkspaceData = useCallback(async () => {
+  const reloadWorkspaceData = useCallback(async (forceFull = false) => {
     if (!selectedWsId || !firebaseUser) return;
     const targetWsId = selectedWsId;
     const isDirectStaff = (firebaseUser.email || '')
@@ -507,7 +512,39 @@ function InventoryAppInner() {
       .toLowerCase()
       .endsWith(`@${STAFF_AUTH_EMAIL_DOMAIN}`);
 
-    let hasHydratedLocal = false;
+    // Fast path: after a save/edit/delete, only reload subcollections that changed
+    const currentSnapshot = wsDataRef.current;
+    if (!forceFull && currentSnapshot && currentSnapshot.workspace.workspaceId === targetWsId) {
+      setLoadingData(true);
+      setSyncError('');
+      try {
+        const partial = await reloadDirtyWorkspaceData(targetWsId, currentSnapshot);
+        if (partial && selectedWsIdRef.current === targetWsId) {
+          setWsData(partial);
+          if (
+            partial.workspace !== currentSnapshot.workspace ||
+            partial.staffUsers !== currentSnapshot.staffUsers
+          ) {
+            setBootHeader({ workspace: partial.workspace, staffUsers: partial.staffUsers });
+          }
+          setLoadingData(false);
+          return;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to sync changes.';
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          notify('info', 'Offline Mode — saved locally in device cache.');
+        } else {
+          notify('error', `Sync delayed: ${msg}`);
+        }
+        setLoadingData(false);
+        return;
+      }
+    }
+
+    let hasHydratedLocal = Boolean(
+      currentSnapshot && currentSnapshot.workspace.workspaceId === targetWsId
+    );
 
     // 1. Synchronous instant boot hydration (<5ms) so Stage 3 Login & legacy cache appear immediately
     if (hydratedWsRef.current !== targetWsId) {
@@ -692,7 +729,7 @@ function InventoryAppInner() {
       wasOfflineRef.current = false;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
-        void reloadWorkspaceData().then(() => {
+        void reloadWorkspaceData(true).then(() => {
           notify('success', 'Internet restored — offline entries synced to Cloud.');
         });
       }, 1500);
@@ -1429,7 +1466,7 @@ function InventoryAppInner() {
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void reloadWorkspaceData()}
+                    onClick={() => void reloadWorkspaceData(true)}
                     className="px-3 py-1.5 rounded-md bg-teal-700 text-white text-xs font-medium hover:bg-teal-800 cursor-pointer"
                   >
                     Retry Sync
@@ -1937,7 +1974,7 @@ function InventoryAppInner() {
         canSwitchWorkspace={canSwitchWorkspace}
         canSwitchStaff={!isDirectStaffAccount}
         onSelectTab={setActiveTab}
-        onRefresh={() => void reloadWorkspaceData()}
+        onRefresh={() => void reloadWorkspaceData(true)}
         onSwitchWorkspace={() => {
           clearLockedSiteUrl();
           hydratedWsRef.current = null;
