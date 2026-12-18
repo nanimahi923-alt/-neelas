@@ -23,6 +23,8 @@ type JarvisReplyPayload = {
     sellingPrice: number;
     lines: { item: string; qty: number; uom: string }[];
   };
+  audioBase64?: string;
+  audioMimeType?: string;
 };
 
 let cachedAiClient: GoogleGenAI | null = null;
@@ -36,6 +38,21 @@ function getGeminiClient(): GoogleGenAI | null {
     });
   }
   return cachedAiClient;
+}
+
+// Audio transcription (gemini-3.5-transcribe) and TTS (gemini-3.8-flash-lite-tts) require v1beta.
+let cachedAudioClient: GoogleGenAI | null = null;
+function getAudioClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  if (!cachedAudioClient) {
+    cachedAudioClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedAudioClient;
 }
 
 const VALID_TABS = new Set([
@@ -65,22 +82,22 @@ const VALID_TABS = new Set([
   'users',
 ]);
 
-const SYSTEM_INSTRUCTION = `You are "Neela's Jarvis", an intelligent operations & inventory assistant built inside Neela's INVENTORY (a Restaurant & Central Store Inventory, GRN, FIFO Costing, POS Billing, Requisition, and Accounts ERP).
+const SYSTEM_INSTRUCTION = `You are "Neela's Jarvis", an intelligent conversational voice & inventory assistant built inside Neela's INVENTORY (a Restaurant & Central Store Inventory, GRN, FIFO Costing, POS Billing, Requisition, and Accounts ERP).
 
 Core Rules:
-1. Language: Match the user's language automatically. If the user writes in Romanized Telugu (Tenglish, e.g., "ivvala stock entha undi"), reply in clear, natural Romanized Telugu. If they write in Telugu script or English or Hindi, reply in that same language.
+1. Language: Match the user's language automatically. If the user writes or speaks in Romanized Telugu (Tenglish, e.g., "ivvala stock entha undi"), reply in natural conversational Romanized Telugu. If they use Telugu script, English, or Hindi, reply in that same language.
 2. Strict Grounding: Use ONLY the live workspace snapshot provided in the prompt for all stock quantities, INR amounts, vendor balances, pending requisitions, and non-moving items. NEVER fabricate numbers or claim actions were written to the database unless the user clicks a confirmation action in the UI.
-3. Concise & Actionable: Format answers cleanly with short bullet points and INR amounts (₹). Highlight urgent alerts first (low stock, pending requisitions, expiring items, high vendor balances).
+3. Natural Conversational Style: Speak warmly, directly, and clearly as a trusted store & kitchen assistant so replies sound great when spoken aloud. Keep key numbers and INR amounts crisp and easy to listen to.
 4. App Navigation Help: When relevant, set "suggestedTab" to one of these exact keys: dashboard, current_stock, pos_billing, purchase_orders, purchase_entry, stock_requisition, stock_out, party_costing, dept_costing, opening_stock, wastage, vendor_payments, expenses, employees_attendance, financials, reports, masters_items, masters_vendors, masters_categories, masters_departments, masters_contracts, masters_recipes, data_sync, users — and set a short "actionLabel" (e.g., "Open Vendor Payments"). Otherwise omit them or leave them empty.
 5. Recipe Requests: When the user asks for a restaurant dish recipe to add into the software, include both a clear explanation in "reply" AND populate "recipeDraft" with standardized 1-portion quantities using ONLY valid UOMs ("G", "KG", "ML", "LTR", "NOS", "PCS", "PKT") and matching item names from the workspace snapshot when available.
-6. Local OpenJarvis Context: If asked about OpenJarvis local desktop mode, explain clearly that built-in Cloud Jarvis works immediately here, and users who run open-jarvis/OpenJarvis on their own PC can switch to Local OpenJarvis mode inside this panel.`;
+6. Local OpenJarvis Context: If asked about OpenJarvis local desktop mode, explain clearly that Built-in AI works everywhere (phone & PC), and Local OpenJarvis mode lets users connect to open-jarvis/OpenJarvis running on their own PC.`;
 
 const RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
     reply: {
       type: 'string',
-      description: 'Helpful, concise answer in the user language (Romanized Telugu, English, etc.).',
+      description: 'Helpful, conversational answer in the user language (Romanized Telugu, English, etc.).',
     },
     suggestedTab: {
       type: 'string',
@@ -160,9 +177,147 @@ function parseStructuredReply(rawText: string): JarvisReplyPayload {
   return { reply: trimmed };
 }
 
+function sanitizeHistory(rawHistory: unknown): ChatTurn[] {
+  if (!Array.isArray(rawHistory)) return [];
+  return rawHistory
+    .slice(-10)
+    .filter(
+      (t): t is ChatTurn =>
+        Boolean(t) &&
+        typeof t === 'object' &&
+        (t.role === 'user' || t.role === 'assistant') &&
+        typeof t.text === 'string' &&
+        t.text.trim().length > 0
+    )
+    .map((t) => ({ role: t.role, text: t.text.slice(0, 2000) }));
+}
+
+function cleanTextForSpeech(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[*_`#>]/g, ' ')
+    .replace(/₹\s*([0-9,]+(?:\.[0-9]+)?)/g, '$1 rupees')
+    .replace(/[•·]/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 950);
+}
+
+function pickVoiceName(rawVoice: unknown): 'Puck' | 'Kore' | 'Charon' | 'Fenrir' | 'Zephyr' {
+  if (rawVoice === 'Kore' || rawVoice === 'Charon' || rawVoice === 'Fenrir' || rawVoice === 'Zephyr') {
+    return rawVoice;
+  }
+  return 'Puck';
+}
+
+async function synthesizeJarvisSpeech(
+  audioAi: GoogleGenAI,
+  text: string,
+  voiceName: 'Puck' | 'Kore' | 'Charon' | 'Fenrir' | 'Zephyr'
+): Promise<{ audioBase64?: string; audioMimeType?: string }> {
+  const spokenText = cleanTextForSpeech(text);
+  if (!spokenText) return {};
+  try {
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.8-flash-lite-tts',
+      input: [
+        {
+          type: 'text',
+          text: spokenText,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style: 'Warm, natural, friendly conversational assistant speaking clearly',
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [{ voice: voiceName }],
+      },
+      store: false,
+    });
+
+    const outAudio = interaction.output_audio;
+    if (outAudio?.data) {
+      return {
+        audioBase64: outAudio.data,
+        audioMimeType: outAudio.mime_type || 'audio/wav',
+      };
+    }
+  } catch (err) {
+    console.warn('Jarvis TTS synthesis skipped:', err instanceof Error ? err.message : err);
+  }
+  return {};
+}
+
+async function runJarvisTextTurn(
+  ai: GoogleGenAI,
+  message: string,
+  safeHistory: ChatTurn[],
+  contextJson: string
+): Promise<JarvisReplyPayload> {
+  const historyBlock =
+    safeHistory.length > 0
+      ? safeHistory
+          .map((t) => `${t.role === 'user' ? 'User' : 'Jarvis'}: ${t.text}`)
+          .join('\n')
+      : 'None';
+
+  const combinedPrompt = [
+    `LIVE WORKSPACE SNAPSHOT (JSON):\n${contextJson}`,
+    `RECENT CONVERSATION:\n${historyBlock}`,
+    `USER REQUEST:\n${message}`,
+  ].join('\n\n');
+
+  const interaction = await ai.interactions.create({
+    model: 'gemini-4-hydrogen',
+    input: combinedPrompt,
+    system_instruction: SYSTEM_INSTRUCTION,
+    store: false,
+    generation_config: {
+      thinking_level: 'low',
+    },
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: RESPONSE_SCHEMA,
+    },
+  });
+
+  return parseStructuredReply(interaction.output_text || '');
+}
+
+function sendGeminiError(res: Response, err: unknown) {
+  const msg = err instanceof Error ? err.message : 'Failed to contact Jarvis AI service.';
+  const status =
+    typeof (err as { status?: unknown })?.status === 'number'
+      ? (err as { status: number }).status
+      : 502;
+  if (
+    status === 403 ||
+    status === 400 ||
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('PERMISSION_DENIED')
+  ) {
+    res.status(status).json({
+      error: 'Gemini API key permission error. Please check GEMINI_API_KEY in Settings > Secrets.',
+    });
+    return;
+  }
+  if (status === 429 || msg.includes('RESOURCE_EXHAUSTED')) {
+    res.status(429).json({
+      error: 'AI quota temporarily exceeded. Please wait a moment and retry.',
+    });
+    return;
+  }
+  res.status(status >= 400 && status < 600 ? status : 502).json({ error: msg });
+}
+
 async function createApp() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '10mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
@@ -173,6 +328,7 @@ async function createApp() {
 
   app.post('/api/jarvis/chat', async (req: Request, res: Response) => {
     const ai = getGeminiClient();
+    const audioAi = getAudioClient();
     if (!ai) {
       res.status(503).json({
         error:
@@ -185,6 +341,8 @@ async function createApp() {
       message?: unknown;
       history?: unknown;
       workspaceContext?: unknown;
+      speak?: unknown;
+      voice?: unknown;
     };
     const message = typeof body.message === 'string' ? body.message.trim() : '';
     if (!message) {
@@ -196,76 +354,134 @@ async function createApp() {
       return;
     }
 
-    const safeHistory: ChatTurn[] = Array.isArray(body.history)
-      ? body.history
-          .slice(-10)
-          .filter(
-            (t): t is ChatTurn =>
-              Boolean(t) &&
-              typeof t === 'object' &&
-              (t.role === 'user' || t.role === 'assistant') &&
-              typeof t.text === 'string' &&
-              t.text.trim().length > 0
-          )
-          .map((t) => ({ role: t.role, text: t.text.slice(0, 2000) }))
-      : [];
-
+    const safeHistory = sanitizeHistory(body.history);
     const contextJson =
       body.workspaceContext && typeof body.workspaceContext === 'object'
         ? JSON.stringify(body.workspaceContext).slice(0, 28000)
         : '{}';
 
-    const historyBlock =
-      safeHistory.length > 0
-        ? safeHistory
-            .map((t) => `${t.role === 'user' ? 'User' : 'Jarvis'}: ${t.text}`)
-            .join('\n')
-        : 'None';
-
-    const combinedPrompt = [
-      `LIVE WORKSPACE SNAPSHOT (JSON):\n${contextJson}`,
-      `RECENT CONVERSATION:\n${historyBlock}`,
-      `USER REQUEST:\n${message}`,
-    ].join('\n\n');
-
     try {
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: combinedPrompt,
-        system_instruction: SYSTEM_INSTRUCTION,
-        store: false,
-        generation_config: {
-          thinking_level: 'low',
-        },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: RESPONSE_SCHEMA,
-        },
-      });
-
-      const payload = parseStructuredReply(interaction.output_text || '');
+      const payload = await runJarvisTextTurn(ai, message, safeHistory, contextJson);
+      if (body.speak === true && audioAi) {
+        const audio = await synthesizeJarvisSpeech(
+          audioAi,
+          payload.reply,
+          pickVoiceName(body.voice)
+        );
+        if (audio.audioBase64) {
+          payload.audioBase64 = audio.audioBase64;
+          payload.audioMimeType = audio.audioMimeType;
+        }
+      }
       res.json(payload);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to contact Jarvis AI service.';
-      const status =
-        typeof (err as { status?: unknown })?.status === 'number'
-          ? (err as { status: number }).status
-          : 502;
-      if (status === 403 || status === 400 || msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
-        res.status(status).json({
-          error: 'Gemini API key permission error. Please check GEMINI_API_KEY in Settings > Secrets.',
-        });
-        return;
-      }
-      if (status === 429 || msg.includes('RESOURCE_EXHAUSTED')) {
-        res.status(429).json({
-          error: 'AI quota temporarily exceeded. Please wait a moment and retry.',
-        });
-        return;
-      }
-      res.status(status >= 400 && status < 600 ? status : 502).json({ error: msg });
+      sendGeminiError(res, err);
     }
+  });
+
+  app.post('/api/jarvis/voice', async (req: Request, res: Response) => {
+    const ai = getGeminiClient();
+    const audioAi = getAudioClient();
+    if (!ai || !audioAi) {
+      res.status(503).json({
+        error:
+          'Built-in Jarvis Voice needs GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      audioBase64?: unknown;
+      mimeType?: unknown;
+      history?: unknown;
+      workspaceContext?: unknown;
+      speak?: unknown;
+      voice?: unknown;
+    };
+
+    const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+    const rawMime = typeof body.mimeType === 'string' ? body.mimeType.trim() : 'audio/webm';
+    const mimeType = rawMime.split(';')[0] || 'audio/webm';
+
+    if (!audioBase64 || audioBase64.length < 100) {
+      res.status(400).json({ error: 'No audio captured. Please tap Speak and talk into your mic.' });
+      return;
+    }
+    if (audioBase64.length > 8_000_000) {
+      res.status(400).json({ error: 'Voice clip is too long. Please keep each question under 60 seconds.' });
+      return;
+    }
+
+    const safeHistory = sanitizeHistory(body.history);
+    const contextJson =
+      body.workspaceContext && typeof body.workspaceContext === 'object'
+        ? JSON.stringify(body.workspaceContext).slice(0, 28000)
+        : '{}';
+
+    try {
+      const transcribeRes = await audioAi.interactions.create({
+        model: 'gemini-3.5-transcribe',
+        input: [
+          {
+            type: 'audio',
+            data: audioBase64,
+            mime_type: mimeType,
+          },
+          {
+            type: 'text',
+            text: 'Transcribe the spoken restaurant/store inventory question accurately. If spoken in Telugu or Tenglish (Telugu mixed with English), transcribe clearly.',
+          },
+        ],
+        store: false,
+      });
+
+      const transcript = (transcribeRes.output_text || '').trim();
+      if (!transcript) {
+        res.status(400).json({ error: 'Could not hear any speech clearly. Please try speaking again.' });
+        return;
+      }
+
+      const payload = await runJarvisTextTurn(ai, transcript, safeHistory, contextJson);
+      if (body.speak !== false) {
+        const audio = await synthesizeJarvisSpeech(
+          audioAi,
+          payload.reply,
+          pickVoiceName(body.voice)
+        );
+        if (audio.audioBase64) {
+          payload.audioBase64 = audio.audioBase64;
+          payload.audioMimeType = audio.audioMimeType;
+        }
+      }
+
+      res.json({ transcript, ...payload });
+    } catch (err: unknown) {
+      sendGeminiError(res, err);
+    }
+  });
+
+  app.post('/api/jarvis/tts', async (req: Request, res: Response) => {
+    const audioAi = getAudioClient();
+    if (!audioAi) {
+      res.status(503).json({
+        error: 'Jarvis voice synthesis requires GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as { text?: unknown; voice?: unknown };
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    if (!text) {
+      res.status(400).json({ error: 'Text is required for speech playback.' });
+      return;
+    }
+
+    const audio = await synthesizeJarvisSpeech(audioAi, text, pickVoiceName(body.voice));
+    if (!audio.audioBase64) {
+      res.status(502).json({ error: 'Could not synthesize audio right now.' });
+      return;
+    }
+    res.json(audio);
   });
 
   if (!IS_PROD) {

@@ -8,9 +8,9 @@ import {
   Cpu,
   Globe,
   Mic,
-  MicOff,
   Send,
   Sparkles,
+  Square,
   Trash2,
   Volume2,
   VolumeX,
@@ -22,11 +22,14 @@ import { nextLegacyId, normKey, sanitizeDocId } from '../utils/fifo';
 import {
   buildJarvisWorkspaceContext,
   sendJarvisCloudMessage,
+  sendJarvisCloudVoice,
   sendJarvisLocalOpenJarvisMessage,
+  synthesizeJarvisTts,
   testLocalOpenJarvisConnection,
   type JarvisChatTurn,
   type JarvisEngineMode,
   type JarvisRecipeDraft,
+  type JarvisVoiceName,
 } from '../services/jarvisService';
 import { btnPrimaryCls, btnSecondaryCls, inputCls } from './UiPrimitives';
 
@@ -36,6 +39,9 @@ interface JarvisMessage extends JarvisChatTurn {
   actionLabel?: string;
   recipeDraft?: JarvisRecipeDraft;
   savedRecipe?: boolean;
+  audioBase64?: string;
+  audioMimeType?: string;
+  fromVoice?: boolean;
   error?: boolean;
 }
 
@@ -55,6 +61,12 @@ interface JarvisProps {
 const STORAGE_ENGINE_KEY = 'sp_jarvis_engine';
 const STORAGE_LOCAL_URL_KEY = 'sp_jarvis_local_url';
 const STORAGE_LOCAL_MODEL_KEY = 'sp_jarvis_local_model';
+const STORAGE_AUTOSPEAK_KEY = 'sp_jarvis_autospeak';
+const STORAGE_VOICE_KEY = 'sp_jarvis_voice';
+
+// Tiny 1-sample silent WAV to unlock iOS Safari & Android Chrome audio playback inside user gesture
+const SILENT_WAV_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
 interface BrowserSpeechRecognition {
   lang: string;
@@ -65,6 +77,35 @@ interface BrowserSpeechRecognition {
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
+}
+
+function pickRecorderMimeType(): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ];
+  for (const c of candidates) {
+    if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(c)) {
+      return c;
+    }
+  }
+  return '';
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      const idx = res.indexOf(',');
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = () => reject(new Error('Failed to read recorded audio.'));
+    reader.readAsDataURL(blob);
+  });
 }
 
 export const JarvisAssistantModal: React.FC<JarvisProps> = ({
@@ -102,17 +143,41 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
       return 'qwen2.5:7b';
     }
   });
+  const [autoSpeak, setAutoSpeak] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_AUTOSPEAK_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [voiceName, setVoiceName] = useState<JarvisVoiceName>(() => {
+    try {
+      return localStorage.getItem(STORAGE_VOICE_KEY) === 'Kore' ? 'Kore' : 'Puck';
+    } catch {
+      return 'Puck';
+    }
+  });
+
   const [localStatus, setLocalStatus] = useState<{ ok?: boolean; text: string } | null>(null);
   const [testingLocal, setTestingLocal] = useState(false);
 
   const [messages, setMessages] = useState<JarvisMessage[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [processingVoice, setProcessingVoice] = useState(false);
   const [savingRecipeMsgId, setSavingRecipeMsgId] = useState<string | null>(null);
 
-  const [listening, setListening] = useState(false);
-  const [voiceLang, setVoiceLang] = useState<'en-IN' | 'te-IN'>('en-IN');
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [loadingAudioId, setLoadingAudioId] = useState<string | null>(null);
+
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const discardRecordingRef = useRef(false);
+  const recordTimerRef = useRef<number | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -141,7 +206,62 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
   }, [localModel]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_AUTOSPEAK_KEY, autoSpeak ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  }, [autoSpeak]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_VOICE_KEY, voiceName);
+    } catch {
+      // ignore
+    }
+  }, [voiceName]);
+
+  const stopAllAudio = () => {
+    if (audioElRef.current) {
+      try {
+        audioElRef.current.pause();
+        audioElRef.current.currentTime = 0;
+      } catch {
+        // ignore
+      }
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeakingId(null);
+  };
+
+  const cleanupRecorder = () => {
+    if (recordTimerRef.current) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    audioChunksRef.current = [];
+    setRecording(false);
+    setRecordSeconds(0);
+  };
+
+  useEffect(() => {
     if (!open) {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        discardRecordingRef.current = true;
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      cleanupRecorder();
       if (recognitionRef.current) {
         try {
           recognitionRef.current.stop();
@@ -149,11 +269,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
           // ignore
         }
       }
-      setListening(false);
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-        setSpeakingId(null);
-      }
+      stopAllAudio();
     }
   }, [open]);
 
@@ -161,7 +277,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
     if (open) {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [open, messages.length, sending]);
+  }, [open, messages.length, sending, processingVoice]);
 
   const workspaceContext = useMemo(() => {
     if (!open) return null;
@@ -171,6 +287,48 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
   if (!open || !workspaceContext) return null;
 
   const canSeeFinancials = Boolean(workspaceContext.todaySummary);
+
+  const unlockMobileAudio = () => {
+    const el = audioElRef.current;
+    if (!el) return;
+    try {
+      el.src = SILENT_WAV_URI;
+      const p = el.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch {
+      // ignore
+    }
+  };
+
+  const playBase64Wav = async (msgId: string, base64: string, mimeType = 'audio/wav', fallbackText?: string) => {
+    stopAllAudio();
+    const el = audioElRef.current;
+    if (!el) return;
+    try {
+      el.src = `data:${mimeType};base64,${base64}`;
+      el.onended = () => setSpeakingId(null);
+      el.onerror = () => setSpeakingId(null);
+      setSpeakingId(msgId);
+      await el.play();
+    } catch {
+      setSpeakingId(null);
+      if (fallbackText) {
+        speakViaBrowserSynthesis(msgId, fallbackText);
+      }
+    }
+  };
+
+  const speakViaBrowserSynthesis = (msgId: string, text: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const clean = text.replace(/[*_`#>]/g, ' ').replace(/₹/g, 'rupees ').trim();
+    const utter = new SpeechSynthesisUtterance(clean);
+    utter.lang = 'en-IN';
+    utter.onend = () => setSpeakingId(null);
+    utter.onerror = () => setSpeakingId(null);
+    setSpeakingId(msgId);
+    window.speechSynthesis.speak(utter);
+  };
 
   const quickPrompts: { title: string; subtitle: string; prompt: string }[] = [
     {
@@ -205,8 +363,9 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
 
   const handleSend = async (customText?: string) => {
     const query = (customText ?? input).trim();
-    if (!query || sending) return;
+    if (!query || sending || processingVoice) return;
     if (!customText) setInput('');
+    if (autoSpeak) unlockMobileAudio();
 
     const userMsg: JarvisMessage = {
       id: `u_${Date.now()}`,
@@ -230,19 +389,30 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
               nextHistory,
               workspaceContext
             )
-          : await sendJarvisCloudMessage(query, nextHistory, workspaceContext);
+          : await sendJarvisCloudMessage(query, nextHistory, workspaceContext, autoSpeak, voiceName);
 
+      const assistantId = `a_${Date.now()}`;
       setMessages((prev) => [
         ...prev,
         {
-          id: `a_${Date.now()}`,
+          id: assistantId,
           role: 'assistant',
           text: res.reply,
           suggestedTab: res.suggestedTab,
           actionLabel: res.actionLabel,
           recipeDraft: res.recipeDraft,
+          audioBase64: res.audioBase64,
+          audioMimeType: res.audioMimeType,
         },
       ]);
+
+      if (autoSpeak) {
+        if (res.audioBase64) {
+          void playBase64Wav(assistantId, res.audioBase64, res.audioMimeType || 'audio/wav', res.reply);
+        } else {
+          speakViaBrowserSynthesis(assistantId, res.reply);
+        }
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Jarvis could not complete the request.';
       setMessages((prev) => [
@@ -256,6 +426,220 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
       ]);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleVoiceAudioBlob = async (blob: Blob, mimeType: string) => {
+    setProcessingVoice(true);
+    try {
+      const audioBase64 = await blobToBase64(blob);
+      const nextHistory: JarvisChatTurn[] = [
+        ...messages.filter((m) => !m.error).slice(-8).map((m) => ({ role: m.role, text: m.text })),
+      ];
+
+      const res = await sendJarvisCloudVoice(
+        audioBase64,
+        mimeType,
+        nextHistory,
+        workspaceContext,
+        autoSpeak,
+        voiceName
+      );
+
+      const userId = `u_${Date.now()}`;
+      const assistantId = `a_${Date.now() + 1}`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: userId,
+          role: 'user',
+          text: res.transcript || '(Spoken question)',
+          fromVoice: true,
+        },
+        {
+          id: assistantId,
+          role: 'assistant',
+          text: res.reply,
+          suggestedTab: res.suggestedTab,
+          actionLabel: res.actionLabel,
+          recipeDraft: res.recipeDraft,
+          audioBase64: res.audioBase64,
+          audioMimeType: res.audioMimeType,
+        },
+      ]);
+
+      if (autoSpeak) {
+        if (res.audioBase64) {
+          void playBase64Wav(assistantId, res.audioBase64, res.audioMimeType || 'audio/wav', res.reply);
+        } else {
+          speakViaBrowserSynthesis(assistantId, res.reply);
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not process voice message.';
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `e_${Date.now()}`,
+          role: 'assistant',
+          text: msg,
+          error: true,
+        },
+      ]);
+    } finally {
+      setProcessingVoice(false);
+    }
+  };
+
+  const startLocalSpeechRecognition = () => {
+    const w = window as unknown as {
+      SpeechRecognition?: new () => BrowserSpeechRecognition;
+      webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+    };
+    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      notify('info', 'Voice recognition is not supported here. Switch to Built-in AI or type.');
+      return;
+    }
+    try {
+      const rec = new SpeechRec();
+      rec.lang = 'en-IN';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      rec.onresult = (ev) => {
+        const transcript = ev.results?.[0]?.[0]?.transcript?.trim() || '';
+        if (transcript) {
+          void handleSend(transcript);
+        }
+      };
+      rec.onerror = () => setRecording(false);
+      rec.onend = () => setRecording(false);
+      recognitionRef.current = rec;
+      setRecording(true);
+      rec.start();
+    } catch {
+      setRecording(false);
+    }
+  };
+
+  const handleToggleTalk = async () => {
+    if (sending || processingVoice) return;
+
+    // Stop active recording & send!
+    if (recording) {
+      if (engineMode === 'LOCAL_OPENJARVIS') {
+        try {
+          recognitionRef.current?.stop();
+        } catch {
+          // ignore
+        }
+        setRecording(false);
+        return;
+      }
+
+      if (autoSpeak) unlockMobileAudio();
+      discardRecordingRef.current = false;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          cleanupRecorder();
+        }
+      } else {
+        cleanupRecorder();
+      }
+      return;
+    }
+
+    stopAllAudio();
+    if (autoSpeak) unlockMobileAudio();
+
+    if (engineMode === 'LOCAL_OPENJARVIS') {
+      startLocalSpeechRecognition();
+      return;
+    }
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function' ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      startLocalSpeechRecognition();
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      const mimeType = pickRecorderMimeType();
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      const actualMime = recorder.mimeType || mimeType || 'audio/webm';
+      audioChunksRef.current = [];
+      discardRecordingRef.current = false;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const chunks = [...audioChunksRef.current];
+        const discarded = discardRecordingRef.current;
+        cleanupRecorder();
+        if (discarded || chunks.length === 0) return;
+        const blob = new Blob(chunks, { type: actualMime });
+        if (blob.size < 400) {
+          notify('info', 'Recording was too short. Please tap Speak and talk for at least 1 second.');
+          return;
+        }
+        void handleVoiceAudioBlob(blob, actualMime);
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      setRecording(true);
+      setRecordSeconds(0);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSeconds((s) => {
+          if (s + 1 >= 55) {
+            if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+              mediaRecorderRef.current.stop();
+            }
+            return 55;
+          }
+          return s + 1;
+        });
+      }, 1000);
+    } catch {
+      notify(
+        'error',
+        'Microphone permission denied or unavailable. Allow microphone access in browser settings to speak to Jarvis.'
+      );
+      cleanupRecorder();
+    }
+  };
+
+  const handleCancelRecording = () => {
+    if (engineMode === 'LOCAL_OPENJARVIS') {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setRecording(false);
+      return;
+    }
+    discardRecordingRef.current = true;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        cleanupRecorder();
+      }
+    } else {
+      cleanupRecorder();
     }
   };
 
@@ -314,73 +698,48 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
     }
   };
 
-  const toggleVoiceMic = () => {
-    if (listening && recognitionRef.current) {
+  const toggleSpeakMessage = async (msg: JarvisMessage) => {
+    if (speakingId === msg.id) {
+      stopAllAudio();
+      return;
+    }
+    unlockMobileAudio();
+
+    if (msg.audioBase64) {
+      void playBase64Wav(msg.id, msg.audioBase64, msg.audioMimeType || 'audio/wav', msg.text);
+      return;
+    }
+
+    if (engineMode === 'CLOUD') {
+      setLoadingAudioId(msg.id);
       try {
-        recognitionRef.current.stop();
+        const tts = await synthesizeJarvisTts(msg.text, voiceName);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msg.id
+              ? { ...m, audioBase64: tts.audioBase64, audioMimeType: tts.audioMimeType }
+              : m
+          )
+        );
+        void playBase64Wav(msg.id, tts.audioBase64, tts.audioMimeType, msg.text);
+        return;
       } catch {
-        // ignore
+        // Fall back cleanly to device speech synthesis
+      } finally {
+        setLoadingAudioId(null);
       }
-      setListening(false);
-      return;
     }
 
-    const w = window as unknown as {
-      SpeechRecognition?: new () => BrowserSpeechRecognition;
-      webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
-    };
-    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      notify('info', 'Voice microphone is not supported in this browser. Please type your message.');
-      return;
-    }
-
-    try {
-      const rec = new SpeechRec();
-      rec.lang = voiceLang;
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
-      rec.onresult = (ev) => {
-        const transcript = ev.results?.[0]?.[0]?.transcript?.trim() || '';
-        if (transcript) {
-          setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
-        }
-      };
-      rec.onerror = () => {
-        setListening(false);
-      };
-      rec.onend = () => {
-        setListening(false);
-      };
-      recognitionRef.current = rec;
-      setListening(true);
-      rec.start();
-    } catch {
-      setListening(false);
-    }
-  };
-
-  const toggleSpeak = (msgId: string, text: string) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    if (speakingId === msgId) {
-      window.speechSynthesis.cancel();
-      setSpeakingId(null);
-      return;
-    }
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = voiceLang;
-    utter.onend = () => setSpeakingId(null);
-    utter.onerror = () => setSpeakingId(null);
-    setSpeakingId(msgId);
-    window.speechSynthesis.speak(utter);
+    speakViaBrowserSynthesis(msg.id, msg.text);
   };
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-2 sm:p-4 no-print">
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl h-[88vh] max-h-[820px] shadow-2xl flex flex-col overflow-hidden">
+      <audio ref={audioElRef} playsInline className="hidden" />
+
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl h-[90vh] max-h-[840px] shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-gradient-to-r from-teal-50 via-white to-amber-50 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-4 sm:px-5 py-3 border-b border-slate-200 bg-gradient-to-r from-teal-50 via-white to-amber-50 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
               <Bot className="w-5 h-5" />
@@ -391,47 +750,76 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
                   Neela&apos;s Jarvis AI
                 </h2>
                 <span className="px-2 py-0.5 text-[10px] font-semibold rounded bg-teal-100 text-teal-800 border border-teal-200">
-                  {engineMode === 'LOCAL_OPENJARVIS' ? 'Local OpenJarvis' : 'Built-in Cloud'}
+                  {engineMode === 'LOCAL_OPENJARVIS' ? 'Local OpenJarvis' : 'Voice + Cloud AI'}
                 </span>
               </div>
-              <p className="text-xs text-slate-500 truncate">
-                Live inventory intelligence, briefings, vendor audit &amp; Telugu/English voice assistant
+              <p className="text-[11px] sm:text-xs text-slate-500 truncate">
+                Tap mic to speak in Telugu / English — Jarvis listens and talks back aloud
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (autoSpeak) stopAllAudio();
+                setAutoSpeak((v) => !v);
+              }}
+              title={autoSpeak ? 'Jarvis speaks replies automatically (click to mute)' : 'Auto-voice reply muted'}
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border cursor-pointer ${
+                autoSpeak
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                  : 'bg-white border-slate-300 text-slate-500'
+              }`}
+            >
+              {autoSpeak ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{autoSpeak ? 'Voice On' : 'Voice Off'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setVoiceName((v) => (v === 'Puck' ? 'Kore' : 'Puck'))}
+              title="Switch Jarvis speaking voice"
+              className="px-2 py-1 text-[11px] font-semibold rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              {voiceName === 'Puck' ? 'Jarvis (M)' : 'Jarvis (F)'}
+            </button>
+
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
               <button
                 type="button"
                 onClick={() => setEngineMode('CLOUD')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer ${
                   engineMode === 'CLOUD'
                     ? 'bg-white text-teal-800 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Globe className="w-3.5 h-3.5" />
-                Built-in AI
+                <Globe className="w-3 h-3" />
+                Cloud
               </button>
               <button
                 type="button"
                 onClick={() => setEngineMode('LOCAL_OPENJARVIS')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer ${
                   engineMode === 'LOCAL_OPENJARVIS'
                     ? 'bg-white text-amber-800 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Cpu className="w-3.5 h-3.5" />
-                Local OpenJarvis
+                <Cpu className="w-3 h-3" />
+                Local
               </button>
             </div>
 
             {messages.length > 0 ? (
               <button
                 type="button"
-                onClick={() => setMessages([])}
+                onClick={() => {
+                  stopAllAudio();
+                  setMessages([]);
+                }}
                 title="Clear conversation"
                 className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-md cursor-pointer"
               >
@@ -453,7 +841,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
         {engineMode === 'LOCAL_OPENJARVIS' ? (
           <div className="px-4 sm:px-5 py-2.5 bg-amber-50/70 border-b border-amber-200 space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <div className="flex-1 min-w-[200px]">
+              <div className="flex-1 min-w-[180px]">
                 <label className="block text-[10px] font-semibold text-amber-900 mb-0.5">
                   Local OpenJarvis / Ollama URL
                 </label>
@@ -465,7 +853,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
                   className={`${inputCls} h-8 text-xs bg-white`}
                 />
               </div>
-              <div className="w-36">
+              <div className="w-32">
                 <label className="block text-[10px] font-semibold text-amber-900 mb-0.5">
                   Local Model
                 </label>
@@ -484,7 +872,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
                   disabled={testingLocal}
                   className={`${btnSecondaryCls} h-8 text-xs bg-white`}
                 >
-                  {testingLocal ? 'Checking...' : 'Test Local Connection'}
+                  {testingLocal ? 'Checking...' : 'Test Connection'}
                 </button>
               </div>
             </div>
@@ -501,12 +889,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
                 )}
                 <span>{localStatus.text}</span>
               </div>
-            ) : (
-              <div className="text-[11px] text-amber-900/90">
-                Connects directly from your browser to a local{' '}
-                <span className="font-semibold">open-jarvis/OpenJarvis</span> or Ollama server running on this PC (no cloud setup needed for local mode).
-              </div>
-            )}
+            ) : null}
           </div>
         ) : null}
 
@@ -547,6 +930,16 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
               {workspaceContext.expiringSoonItems.length}
             </strong>
           </span>
+          {speakingId ? (
+            <button
+              type="button"
+              onClick={stopAllAudio}
+              className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-100 text-red-800 font-semibold hover:bg-red-200 cursor-pointer"
+            >
+              <Square className="w-2.5 h-2.5 fill-current" />
+              Stop Voice
+            </button>
+          ) : null}
         </div>
 
         {/* Chat Area */}
@@ -556,11 +949,9 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
               <div className="bg-teal-50/70 border border-teal-200 rounded-lg p-3.5 text-xs text-slate-700">
                 <div className="font-semibold text-teal-900 flex items-center gap-1.5 mb-1">
                   <Sparkles className="w-3.5 h-3.5 text-teal-700" />
-                  Namaskaram {workspaceContext.operatorName}! What would you like to check?
+                  Namaskaram {workspaceContext.operatorName}! Direct ga Mic meeda tap chesi matladandi
                 </div>
-                Ask in <strong>Romanized Telugu</strong> (e.g.{' '}
-                <em>&quot;ivvala cash &amp; credit purchase entha?&quot;</em>,{' '}
-                <em>&quot;low stock items cheppu&quot;</em>) or <strong>English</strong>. Pick a quick briefing below or type your question.
+                Kinda unna <strong>Tap to Speak</strong> button click chesi Telugu / Tenglish / English lo adagandi — nenu vintanu, answer type chestanu, mariyu meeku voice lo tirigi cheptanu!
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -592,19 +983,28 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
                       : 'bg-slate-100 border border-slate-200 text-slate-800'
                   }`}
                 >
+                  {m.fromVoice ? (
+                    <div className="text-[10px] opacity-80 mb-0.5 flex items-center gap-1">
+                      <Mic className="w-3 h-3" />
+                      Spoken by you
+                    </div>
+                  ) : null}
                   <div className="whitespace-pre-wrap break-words">{m.text}</div>
 
                   {m.role === 'assistant' && !m.error ? (
                     <div className="mt-2 pt-2 border-t border-slate-200/80 flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => toggleSpeak(m.id, m.text)}
+                        disabled={loadingAudioId === m.id}
+                        onClick={() => void toggleSpeakMessage(m)}
                         className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
                       >
-                        {speakingId === m.id ? (
+                        {loadingAudioId === m.id ? (
+                          <span>Loading voice...</span>
+                        ) : speakingId === m.id ? (
                           <>
                             <VolumeX className="w-3 h-3 text-red-600" />
-                            Stop Voice
+                            Stop
                           </>
                         ) : (
                           <>
@@ -618,6 +1018,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            stopAllAudio();
                             onNavigate(m.suggestedTab!);
                             onClose();
                           }}
@@ -654,62 +1055,87 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
             ))
           )}
 
-          {sending ? (
+          {sending || processingVoice ? (
             <div className="flex justify-start">
               <div className="bg-slate-100 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-600 flex items-center gap-2">
                 <span className="inline-block w-2 h-2 rounded-full bg-teal-600 animate-pulse" />
-                Jarvis is analyzing live workspace data...
+                {processingVoice
+                  ? 'Listening to your voice & preparing spoken reply...'
+                  : 'Jarvis is checking live workspace data...'}
               </div>
             </div>
           ) : null}
           <div ref={bottomRef} />
         </div>
 
-        {/* Input Footer */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleSend();
-          }}
-          className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center gap-2"
-        >
-          <button
-            type="button"
-            onClick={() => setVoiceLang((v) => (v === 'en-IN' ? 'te-IN' : 'en-IN'))}
-            title="Switch voice recognition & speech language (English / Telugu)"
-            className="px-2 py-2 text-[11px] font-semibold rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+        {/* Talk + Type Footer */}
+        <div className="px-3 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 space-y-2.5">
+          {/* Primary Tap-to-Talk Bar */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={sending || processingVoice}
+              onClick={() => void handleToggleTalk()}
+              className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                recording
+                  ? 'bg-red-600 text-white hover:bg-red-700'
+                  : 'bg-teal-700 text-white hover:bg-teal-800'
+              }`}
+            >
+              {recording ? (
+                <>
+                  <span className="w-2.5 h-2.5 rounded-full bg-white animate-ping" />
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  <span>
+                    Listening ({recordSeconds}s) — Tap Here to Send &amp; Hear Reply
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Mic className="w-4 h-4" />
+                  <span>Tap to Speak to Jarvis (Telugu / English)</span>
+                </>
+              )}
+            </button>
+
+            {recording ? (
+              <button
+                type="button"
+                onClick={handleCancelRecording}
+                title="Cancel recording"
+                className="px-3 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 text-xs font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
+            ) : null}
+          </div>
+
+          {/* Optional Text Input */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSend();
+            }}
+            className="flex items-center gap-2"
           >
-            {voiceLang === 'te-IN' ? 'TE' : 'EN'}
-          </button>
-          <button
-            type="button"
-            onClick={toggleVoiceMic}
-            title={listening ? 'Stop voice input' : 'Speak your question'}
-            className={`p-2 rounded-md border cursor-pointer shrink-0 ${
-              listening
-                ? 'bg-red-600 border-red-700 text-white'
-                : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-          </button>
-          <input
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask Jarvis in Telugu or English (e.g. low stock items, vendor balance, today sales)..."
-            className={`${inputCls} flex-1 min-w-[180px] bg-white`}
-            maxLength={4000}
-          />
-          <button
-            type="submit"
-            disabled={sending || !input.trim()}
-            className={btnPrimaryCls}
-          >
-            <Send className="w-4 h-4" />
-            Ask
-          </button>
-        </form>
+            <input
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="Or type here (e.g. tomato ketchup stock, vendor balance)..."
+              className={`${inputCls} flex-1 min-w-[160px] bg-white`}
+              maxLength={4000}
+            />
+            <button
+              type="submit"
+              disabled={sending || processingVoice || !input.trim()}
+              className={btnPrimaryCls}
+            >
+              <Send className="w-4 h-4" />
+              Ask
+            </button>
+          </form>
+        </div>
       </div>
     </div>
   );

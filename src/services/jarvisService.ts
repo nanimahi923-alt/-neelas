@@ -9,6 +9,7 @@ import {
 import { computeNonMovingItems, getWorkspaceNonMovingThreshold } from '../utils/nonMovingAlerts';
 
 export type JarvisEngineMode = 'CLOUD' | 'LOCAL_OPENJARVIS';
+export type JarvisVoiceName = 'Puck' | 'Kore';
 
 export interface JarvisChatTurn {
   role: 'user' | 'assistant';
@@ -24,9 +25,12 @@ export interface JarvisRecipeDraft {
 
 export interface JarvisResponse {
   reply: string;
+  transcript?: string;
   suggestedTab?: TabKey;
   actionLabel?: string;
   recipeDraft?: JarvisRecipeDraft;
+  audioBase64?: string;
+  audioMimeType?: string;
 }
 
 export interface JarvisWorkspaceContext {
@@ -305,12 +309,14 @@ export function buildJarvisWorkspaceContext(
 export async function sendJarvisCloudMessage(
   message: string,
   history: JarvisChatTurn[],
-  workspaceContext: JarvisWorkspaceContext
+  workspaceContext: JarvisWorkspaceContext,
+  speak = false,
+  voice: JarvisVoiceName = 'Puck'
 ): Promise<JarvisResponse> {
   const res = await fetch('/api/jarvis/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message, history, workspaceContext }),
+    body: JSON.stringify({ message, history, workspaceContext, speak, voice }),
   });
 
   const data = (await res.json().catch(() => ({}))) as Partial<JarvisResponse> & { error?: string };
@@ -325,6 +331,63 @@ export async function sendJarvisCloudMessage(
     suggestedTab: data.suggestedTab,
     actionLabel: data.actionLabel,
     recipeDraft: data.recipeDraft,
+    audioBase64: data.audioBase64,
+    audioMimeType: data.audioMimeType,
+  };
+}
+
+export async function sendJarvisCloudVoice(
+  audioBase64: string,
+  mimeType: string,
+  history: JarvisChatTurn[],
+  workspaceContext: JarvisWorkspaceContext,
+  speak = true,
+  voice: JarvisVoiceName = 'Puck'
+): Promise<JarvisResponse> {
+  const res = await fetch('/api/jarvis/voice', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ audioBase64, mimeType, history, workspaceContext, speak, voice }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as Partial<JarvisResponse> & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Jarvis voice error (${res.status})`);
+  }
+  if (!data.reply) {
+    throw new Error('Empty response from Jarvis AI.');
+  }
+  return {
+    transcript: data.transcript,
+    reply: data.reply,
+    suggestedTab: data.suggestedTab,
+    actionLabel: data.actionLabel,
+    recipeDraft: data.recipeDraft,
+    audioBase64: data.audioBase64,
+    audioMimeType: data.audioMimeType,
+  };
+}
+
+export async function synthesizeJarvisTts(
+  text: string,
+  voice: JarvisVoiceName = 'Puck'
+): Promise<{ audioBase64: string; audioMimeType: string }> {
+  const res = await fetch('/api/jarvis/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, voice }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    audioBase64?: string;
+    audioMimeType?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.audioBase64) {
+    throw new Error(data.error || 'Could not generate voice audio.');
+  }
+  return {
+    audioBase64: data.audioBase64,
+    audioMimeType: data.audioMimeType || 'audio/wav',
   };
 }
 
