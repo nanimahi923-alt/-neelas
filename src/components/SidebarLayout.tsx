@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   BarChart3,
   BookOpen,
+  Bot,
   Boxes,
   Building2,
   Calculator,
@@ -108,6 +109,7 @@ export function SidebarLayout({
   onOpenNonMovingAlert,
   onToggleSoundMute,
   onToggleTheme,
+  onOpenJarvis,
   canSwitchWorkspace = true,
   canSwitchStaff = true,
   onSelectTab,
@@ -128,6 +130,7 @@ export function SidebarLayout({
   onOpenNonMovingAlert?: () => void;
   onToggleSoundMute?: () => void;
   onToggleTheme?: (nextTheme: WorkspaceTheme) => void;
+  onOpenJarvis?: () => void;
   canSwitchWorkspace?: boolean;
   canSwitchStaff?: boolean;
   onSelectTab: (tab: TabKey) => void;
@@ -342,6 +345,17 @@ export function SidebarLayout({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenJarvis ? (
+              <button
+                type="button"
+                onClick={onOpenJarvis}
+                title="Open Neela's Jarvis AI (Built-in Cloud AI & Local OpenJarvis)"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md bg-teal-700 text-white hover:bg-teal-800 cursor-pointer"
+              >
+                <Bot className="w-3.5 h-3.5" />
+                <span>Jarvis AI</span>
+              </button>
+            ) : null}
             {canHearAlerts && nonMovingCount > 0 && onOpenNonMovingAlert ? (
               <button
                 type="button"

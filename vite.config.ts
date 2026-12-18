@@ -60,13 +60,14 @@ export default defineConfig(() => {
           clientsClaim: true,
           skipWaiting: true,
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/__/, /^\/_/],
+          navigateFallbackDenylist: [/^\/__/, /^\/_/, /^\/api\//],
           runtimeCaching: [
             {
               urlPattern: ({ request, url }) =>
                 request.mode === 'navigate' &&
                 !url.pathname.startsWith('/__') &&
-                !url.pathname.startsWith('/_'),
+                !url.pathname.startsWith('/_') &&
+                !url.pathname.startsWith('/api/'),
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'app-shell-nav-cache',
