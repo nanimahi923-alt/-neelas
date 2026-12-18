@@ -14,6 +14,7 @@ type ChatTurn = {
 };
 
 type JarvisReplyPayload = {
+  transcript?: string;
   reply: string;
   suggestedTab?: string;
   actionLabel?: string;
@@ -92,7 +93,7 @@ Core Rules:
 5. Recipe Requests: When the user asks for a restaurant dish recipe to add into the software, include both a clear explanation in "reply" AND populate "recipeDraft" with standardized 1-portion quantities using ONLY valid UOMs ("G", "KG", "ML", "LTR", "NOS", "PCS", "PKT") and matching item names from the workspace snapshot when available.
 6. Local OpenJarvis Context: If asked about OpenJarvis local desktop mode, explain clearly that Built-in AI works everywhere (phone & PC), and Local OpenJarvis mode lets users connect to open-jarvis/OpenJarvis running on their own PC.`;
 
-const RESPONSE_SCHEMA = {
+const TEXT_RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
     reply: {
@@ -133,6 +134,100 @@ const RESPONSE_SCHEMA = {
   required: ['reply'],
 };
 
+const VOICE_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    transcript: {
+      type: 'string',
+      description: 'Exact transcription of what the user spoke in the audio.',
+    },
+    reply: TEXT_RESPONSE_SCHEMA.properties.reply,
+    suggestedTab: TEXT_RESPONSE_SCHEMA.properties.suggestedTab,
+    actionLabel: TEXT_RESPONSE_SCHEMA.properties.actionLabel,
+    recipeDraft: TEXT_RESPONSE_SCHEMA.properties.recipeDraft,
+  },
+  required: ['transcript', 'reply'],
+};
+
+// Circuit-breaker for temporary demand spikes on gemini-4-hydrogen so requests stay fast (<6s)
+let hydrogenCooldownUntil = 0;
+
+function isTransientHighDemandError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const status = (err as { status?: unknown })?.status;
+  return (
+    status === 503 ||
+    status === 429 ||
+    status === 504 ||
+    msg.includes('503') ||
+    msg.includes('high demand') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('timeout')
+  );
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timeout`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function createFastInteraction(
+  ai: GoogleGenAI,
+  params: {
+    input: Parameters<GoogleGenAI['interactions']['create']>[0]['input'];
+    system_instruction: string;
+    response_format: Parameters<GoogleGenAI['interactions']['create']>[0]['response_format'];
+  }
+) {
+  const tryHydrogenFirst = Date.now() > hydrogenCooldownUntil;
+  const attempts: { model: 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite'; timeoutMs: number; thinking?: 'low' }[] =
+    tryHydrogenFirst
+      ? [
+          { model: 'gemini-4-hydrogen', timeoutMs: 7500, thinking: 'low' },
+          { model: 'gemini-3.5-flash-lite', timeoutMs: 14000 },
+        ]
+      : [
+          { model: 'gemini-3.5-flash-lite', timeoutMs: 14000 },
+          { model: 'gemini-4-hydrogen', timeoutMs: 14000, thinking: 'low' },
+        ];
+
+  let lastErr: unknown;
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    try {
+      const req = ai.interactions.create({
+        model: attempt.model,
+        input: params.input,
+        system_instruction: params.system_instruction,
+        store: false,
+        ...(attempt.thinking ? { generation_config: { thinking_level: attempt.thinking } } : {}),
+        response_format: params.response_format,
+      });
+      return await withTimeout(req, attempt.timeoutMs, attempt.model);
+    } catch (err) {
+      lastErr = err;
+      if (attempt.model === 'gemini-4-hydrogen' && isTransientHighDemandError(err)) {
+        hydrogenCooldownUntil = Date.now() + 180_000;
+      }
+      if (i < attempts.length - 1 && isTransientHighDemandError(err)) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
 function parseStructuredReply(rawText: string): JarvisReplyPayload {
   const trimmed = rawText.trim();
   if (!trimmed) {
@@ -142,6 +237,9 @@ function parseStructuredReply(rawText: string): JarvisReplyPayload {
     const parsed = JSON.parse(trimmed) as Partial<JarvisReplyPayload>;
     if (parsed && typeof parsed.reply === 'string' && parsed.reply.trim()) {
       const out: JarvisReplyPayload = { reply: parsed.reply.trim() };
+      if (typeof parsed.transcript === 'string' && parsed.transcript.trim()) {
+        out.transcript = parsed.transcript.trim();
+      }
       if (parsed.suggestedTab && VALID_TABS.has(parsed.suggestedTab)) {
         out.suggestedTab = parsed.suggestedTab;
         out.actionLabel =
@@ -218,26 +316,30 @@ async function synthesizeJarvisSpeech(
   const spokenText = cleanTextForSpeech(text);
   if (!spokenText) return {};
   try {
-    const interaction = await audioAi.interactions.create({
-      model: 'gemini-3.8-flash-lite-tts',
-      input: [
-        {
-          type: 'text',
-          text: spokenText,
-          annotations: [
-            {
-              type: 'speech_metadata',
-              style: 'Warm, natural, friendly conversational assistant speaking clearly',
-            },
-          ],
+    const interaction = await withTimeout(
+      audioAi.interactions.create({
+        model: 'gemini-3.8-flash-lite-tts',
+        input: [
+          {
+            type: 'text',
+            text: spokenText,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style: 'Warm, natural, friendly conversational assistant speaking clearly',
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [{ voice: voiceName }],
         },
-      ],
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: [{ voice: voiceName }],
-      },
-      store: false,
-    });
+        store: false,
+      }),
+      12000,
+      'tts'
+    );
 
     const outAudio = interaction.output_audio;
     if (outAudio?.data) {
@@ -271,22 +373,76 @@ async function runJarvisTextTurn(
     `USER REQUEST:\n${message}`,
   ].join('\n\n');
 
-  const interaction = await ai.interactions.create({
-    model: 'gemini-4-hydrogen',
+  const interaction = await createFastInteraction(ai, {
     input: combinedPrompt,
     system_instruction: SYSTEM_INSTRUCTION,
-    store: false,
-    generation_config: {
-      thinking_level: 'low',
-    },
     response_format: {
       type: 'text',
       mime_type: 'application/json',
-      schema: RESPONSE_SCHEMA,
+      schema: TEXT_RESPONSE_SCHEMA,
     },
   });
 
   return parseStructuredReply(interaction.output_text || '');
+}
+
+async function runJarvisDirectAudioTurn(
+  ai: GoogleGenAI,
+  audioAi: GoogleGenAI,
+  audioBase64: string,
+  mimeType: string,
+  safeHistory: ChatTurn[],
+  contextJson: string
+): Promise<JarvisReplyPayload> {
+  const historyBlock =
+    safeHistory.length > 0
+      ? safeHistory
+          .map((t) => `${t.role === 'user' ? 'User' : 'Jarvis'}: ${t.text}`)
+          .join('\n')
+      : 'None';
+
+  const textPrompt = [
+    `LIVE WORKSPACE SNAPSHOT (JSON):\n${contextJson}`,
+    `RECENT CONVERSATION:\n${historyBlock}`,
+    'Listen carefully to the attached audio (which may be in Telugu, Tenglish, Hindi, or English). First transcribe what the user said into "transcript", then answer accurately in the same language in "reply".',
+  ].join('\n\n');
+
+  try {
+    const interaction = await createFastInteraction(ai, {
+      input: [
+        { type: 'audio', data: audioBase64, mime_type: mimeType },
+        { type: 'text', text: textPrompt },
+      ],
+      system_instruction: SYSTEM_INSTRUCTION,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: VOICE_RESPONSE_SCHEMA,
+      },
+    });
+    return parseStructuredReply(interaction.output_text || '');
+  } catch (directErr) {
+    // Fallback: dedicated transcription via gemini-3.5-transcribe + text turn
+    const transcribeRes = await withTimeout(
+      audioAi.interactions.create({
+        model: 'gemini-3.5-transcribe',
+        input: [
+          { type: 'audio', data: audioBase64, mime_type: mimeType },
+          {
+            type: 'text',
+            text: 'Transcribe the spoken question clearly (Telugu, Tenglish, Hindi, or English).',
+          },
+        ],
+        store: false,
+      }),
+      12000,
+      'transcribe'
+    );
+    const transcript = (transcribeRes.output_text || '').trim();
+    if (!transcript) throw directErr;
+    const textReply = await runJarvisTextTurn(ai, transcript, safeHistory, contextJson);
+    return { transcript, ...textReply };
+  }
 }
 
 function sendGeminiError(res: Response, err: unknown) {
@@ -309,6 +465,12 @@ function sendGeminiError(res: Response, err: unknown) {
   if (status === 429 || msg.includes('RESOURCE_EXHAUSTED')) {
     res.status(429).json({
       error: 'AI quota temporarily exceeded. Please wait a moment and retry.',
+    });
+    return;
+  }
+  if (status === 503 || msg.includes('high demand')) {
+    res.status(503).json({
+      error: 'AI server is busy right now. Please tap retry in a few seconds.',
     });
     return;
   }
@@ -384,8 +546,7 @@ async function createApp() {
     const audioAi = getAudioClient();
     if (!ai || !audioAi) {
       res.status(503).json({
-        error:
-          'Built-in Jarvis Voice needs GEMINI_API_KEY in Settings > Secrets.',
+        error: 'Built-in Jarvis Voice needs GEMINI_API_KEY in Settings > Secrets.',
       });
       return;
     }
@@ -419,29 +580,18 @@ async function createApp() {
         : '{}';
 
     try {
-      const transcribeRes = await audioAi.interactions.create({
-        model: 'gemini-3.5-transcribe',
-        input: [
-          {
-            type: 'audio',
-            data: audioBase64,
-            mime_type: mimeType,
-          },
-          {
-            type: 'text',
-            text: 'Transcribe the spoken restaurant/store inventory question accurately. If spoken in Telugu or Tenglish (Telugu mixed with English), transcribe clearly.',
-          },
-        ],
-        store: false,
-      });
-
-      const transcript = (transcribeRes.output_text || '').trim();
-      if (!transcript) {
-        res.status(400).json({ error: 'Could not hear any speech clearly. Please try speaking again.' });
-        return;
+      const payload = await runJarvisDirectAudioTurn(
+        ai,
+        audioAi,
+        audioBase64,
+        mimeType,
+        safeHistory,
+        contextJson
+      );
+      if (!payload.transcript) {
+        payload.transcript = '(Voice message)';
       }
 
-      const payload = await runJarvisTextTurn(ai, transcript, safeHistory, contextJson);
       if (body.speak !== false) {
         const audio = await synthesizeJarvisSpeech(
           audioAi,
@@ -454,7 +604,7 @@ async function createApp() {
         }
       }
 
-      res.json({ transcript, ...payload });
+      res.json(payload);
     } catch (err: unknown) {
       sendGeminiError(res, err);
     }

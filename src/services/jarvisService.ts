@@ -306,6 +306,46 @@ export function buildJarvisWorkspaceContext(
   return ctx;
 }
 
+async function postJsonWithRetry<T>(url: string, body: unknown): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Internet offline. Please connect to WiFi or mobile data to use Jarvis AI.');
+  }
+
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+      if (!res.ok) {
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 600));
+          continue;
+        }
+        throw new Error(data.error || `Jarvis server error (${res.status})`);
+      }
+      return data;
+    } catch (err) {
+      lastErr = err;
+      const isNetworkErr =
+        err instanceof TypeError ||
+        (err instanceof Error && /failed to fetch|networkerror|load failed/i.test(err.message));
+      if (isNetworkErr && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 650));
+        continue;
+      }
+      if (isNetworkErr) {
+        throw new Error('Network connection interrupted. Please check internet and tap Ask again.');
+      }
+      throw err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Jarvis request failed.');
+}
+
 export async function sendJarvisCloudMessage(
   message: string,
   history: JarvisChatTurn[],
@@ -313,16 +353,13 @@ export async function sendJarvisCloudMessage(
   speak = false,
   voice: JarvisVoiceName = 'Puck'
 ): Promise<JarvisResponse> {
-  const res = await fetch('/api/jarvis/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message, history, workspaceContext, speak, voice }),
+  const data = await postJsonWithRetry<Partial<JarvisResponse>>('/api/jarvis/chat', {
+    message,
+    history,
+    workspaceContext,
+    speak,
+    voice,
   });
-
-  const data = (await res.json().catch(() => ({}))) as Partial<JarvisResponse> & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || `Jarvis server error (${res.status})`);
-  }
   if (!data.reply) {
     throw new Error('Empty response from Jarvis AI.');
   }
@@ -344,16 +381,14 @@ export async function sendJarvisCloudVoice(
   speak = true,
   voice: JarvisVoiceName = 'Puck'
 ): Promise<JarvisResponse> {
-  const res = await fetch('/api/jarvis/voice', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ audioBase64, mimeType, history, workspaceContext, speak, voice }),
+  const data = await postJsonWithRetry<Partial<JarvisResponse>>('/api/jarvis/voice', {
+    audioBase64,
+    mimeType,
+    history,
+    workspaceContext,
+    speak,
+    voice,
   });
-
-  const data = (await res.json().catch(() => ({}))) as Partial<JarvisResponse> & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || `Jarvis voice error (${res.status})`);
-  }
   if (!data.reply) {
     throw new Error('Empty response from Jarvis AI.');
   }
@@ -372,18 +407,12 @@ export async function synthesizeJarvisTts(
   text: string,
   voice: JarvisVoiceName = 'Puck'
 ): Promise<{ audioBase64: string; audioMimeType: string }> {
-  const res = await fetch('/api/jarvis/tts', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, voice }),
-  });
-  const data = (await res.json().catch(() => ({}))) as {
+  const data = await postJsonWithRetry<{
     audioBase64?: string;
     audioMimeType?: string;
-    error?: string;
-  };
-  if (!res.ok || !data.audioBase64) {
-    throw new Error(data.error || 'Could not generate voice audio.');
+  }>('/api/jarvis/tts', { text, voice });
+  if (!data.audioBase64) {
+    throw new Error('Could not generate voice audio.');
   }
   return {
     audioBase64: data.audioBase64,

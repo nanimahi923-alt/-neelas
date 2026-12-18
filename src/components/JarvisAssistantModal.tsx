@@ -95,6 +95,17 @@ function pickRecorderMimeType(): string {
   return '';
 }
 
+function base64ToBlobUrl(base64: string, mimeType = 'audio/wav'): string {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: mimeType });
+  return URL.createObjectURL(blob);
+}
+
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -169,12 +180,21 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
 
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
+  const [micLevel, setMicLevel] = useState(0);
+  const [speechDetected, setSpeechDetected] = useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [loadingAudioId, setLoadingAudioId] = useState<string | null>(null);
+  const [autoplayBlockedMsgId, setAutoplayBlockedMsgId] = useState<string | null>(null);
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const activeBlobUrlRef = useRef<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const levelTimerRef = useRef<number | null>(null);
+  const speechActiveRef = useRef(false);
+  const silenceSinceRef = useRef<number | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const discardRecordingRef = useRef(false);
   const recordTimerRef = useRef<number | null>(null);
@@ -221,6 +241,17 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
     }
   }, [voiceName]);
 
+  const revokeActiveBlobUrl = () => {
+    if (activeBlobUrlRef.current) {
+      try {
+        URL.revokeObjectURL(activeBlobUrlRef.current);
+      } catch {
+        // ignore
+      }
+      activeBlobUrlRef.current = null;
+    }
+  };
+
   const stopAllAudio = () => {
     if (audioElRef.current) {
       try {
@@ -230,6 +261,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
         // ignore
       }
     }
+    revokeActiveBlobUrl();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -241,14 +273,30 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
       window.clearInterval(recordTimerRef.current);
       recordTimerRef.current = null;
     }
+    if (levelTimerRef.current) {
+      window.clearInterval(levelTimerRef.current);
+      levelTimerRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      try {
+        void audioCtxRef.current.close();
+      } catch {
+        // ignore
+      }
+      audioCtxRef.current = null;
+    }
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((t) => t.stop());
       mediaStreamRef.current = null;
     }
     mediaRecorderRef.current = null;
     audioChunksRef.current = [];
+    speechActiveRef.current = false;
+    silenceSinceRef.current = null;
     setRecording(false);
     setRecordSeconds(0);
+    setMicLevel(0);
+    setSpeechDetected(false);
   };
 
   useEffect(() => {
@@ -270,8 +318,16 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
         }
       }
       stopAllAudio();
+      setAutoplayBlockedMsgId(null);
+      setMicError(null);
     }
   }, [open]);
+
+  useEffect(() => {
+    return () => {
+      revokeActiveBlobUrl();
+    };
+  }, []);
 
   useEffect(() => {
     if (open) {
@@ -292,6 +348,8 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
     const el = audioElRef.current;
     if (!el) return;
     try {
+      el.muted = false;
+      el.volume = 1;
       el.src = SILENT_WAV_URI;
       const p = el.play();
       if (p && typeof p.catch === 'function') p.catch(() => {});
@@ -300,18 +358,37 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
     }
   };
 
-  const playBase64Wav = async (msgId: string, base64: string, mimeType = 'audio/wav', fallbackText?: string) => {
+  const playBase64Wav = async (
+    msgId: string,
+    base64: string,
+    mimeType = 'audio/wav',
+    fallbackText?: string
+  ) => {
     stopAllAudio();
+    setAutoplayBlockedMsgId(null);
     const el = audioElRef.current;
     if (!el) return;
     try {
-      el.src = `data:${mimeType};base64,${base64}`;
-      el.onended = () => setSpeakingId(null);
-      el.onerror = () => setSpeakingId(null);
+      const blobUrl = base64ToBlobUrl(base64, mimeType);
+      activeBlobUrlRef.current = blobUrl;
+      el.muted = false;
+      el.volume = 1;
+      el.src = blobUrl;
+      el.load();
+      el.onended = () => {
+        setSpeakingId(null);
+        revokeActiveBlobUrl();
+      };
+      el.onerror = () => {
+        setSpeakingId(null);
+        revokeActiveBlobUrl();
+      };
       setSpeakingId(msgId);
       await el.play();
     } catch {
       setSpeakingId(null);
+      revokeActiveBlobUrl();
+      setAutoplayBlockedMsgId(msgId);
       if (fallbackText) {
         speakViaBrowserSynthesis(msgId, fallbackText);
       }
@@ -324,6 +401,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
     const clean = text.replace(/[*_`#>]/g, ' ').replace(/₹/g, 'rupees ').trim();
     const utter = new SpeechSynthesisUtterance(clean);
     utter.lang = 'en-IN';
+    utter.onstart = () => setAutoplayBlockedMsgId(null);
     utter.onend = () => setSpeakingId(null);
     utter.onerror = () => setSpeakingId(null);
     setSpeakingId(msgId);
@@ -524,6 +602,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
 
   const handleToggleTalk = async () => {
     if (sending || processingVoice) return;
+    setMicError(null);
 
     // Stop active recording & send!
     if (recording) {
@@ -565,18 +644,35 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
       typeof navigator.mediaDevices.getUserMedia !== 'function' ||
       typeof MediaRecorder === 'undefined'
     ) {
+      setMicError(
+        'Voice recording requires Microphone permission over HTTPS. Trying browser speech or please type below.'
+      );
       startLocalSpeechRecognition();
       return;
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
       mediaStreamRef.current = stream;
+
       const mimeType = pickRecorderMimeType();
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       const actualMime = recorder.mimeType || mimeType || 'audio/webm';
       audioChunksRef.current = [];
       discardRecordingRef.current = false;
+      speechActiveRef.current = false;
+      silenceSinceRef.current = null;
 
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
@@ -587,36 +683,105 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
       recorder.onstop = () => {
         const chunks = [...audioChunksRef.current];
         const discarded = discardRecordingRef.current;
+        const heardSpeech = speechActiveRef.current;
         cleanupRecorder();
         if (discarded || chunks.length === 0) return;
         const blob = new Blob(chunks, { type: actualMime });
-        if (blob.size < 400) {
-          notify('info', 'Recording was too short. Please tap Speak and talk for at least 1 second.');
+        if (blob.size < 450) {
+          setMicError('Recording chala short ga undi. Speak tap chesi 1–2 seconds matladandi.');
+          return;
+        }
+        if (!heardSpeech && blob.size < 2500) {
+          setMicError(
+            'Mic lo voice vinapadaledu. Phone mic permission Allow chesi, clear ga matladandi.'
+          );
           return;
         }
         void handleVoiceAudioBlob(blob, actualMime);
       };
 
       mediaRecorderRef.current = recorder;
-      recorder.start(250);
+      try {
+        recorder.start(250);
+      } catch {
+        recorder.start();
+      }
       setRecording(true);
       setRecordSeconds(0);
+      setSpeechDetected(false);
+      setMicLevel(0);
+
+      // Web Audio live RMS level meter + smart auto-stop after 1.7s of silence once user finishes speaking
+      const recordingStartedAt = Date.now();
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          audioCtxRef.current = ctx;
+          if (ctx.state === 'suspended') {
+            void ctx.resume();
+          }
+          const src = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 1024;
+          src.connect(analyser);
+          const buf = new Uint8Array(analyser.fftSize);
+
+          levelTimerRef.current = window.setInterval(() => {
+            if (!audioCtxRef.current || !mediaRecorderRef.current) return;
+            analyser.getByteTimeDomainData(buf);
+            let sumSq = 0;
+            for (let i = 0; i < buf.length; i++) {
+              const v = (buf[i] - 128) / 128;
+              sumSq += v * v;
+            }
+            const rms = Math.sqrt(sumSq / buf.length);
+            const pct = Math.min(100, Math.round(rms * 380));
+            setMicLevel(pct);
+
+            const elapsed = Date.now() - recordingStartedAt;
+            if (rms > 0.022) {
+              if (!speechActiveRef.current) {
+                speechActiveRef.current = true;
+                setSpeechDetected(true);
+              }
+              silenceSinceRef.current = null;
+            } else if (speechActiveRef.current && elapsed > 1200) {
+              if (silenceSinceRef.current === null) {
+                silenceSinceRef.current = Date.now();
+              } else if (Date.now() - silenceSinceRef.current >= 1700) {
+                if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+                  mediaRecorderRef.current.stop();
+                }
+              }
+            }
+          }, 90);
+        }
+      } catch {
+        // Fallback smoothly to manual tap-to-stop if AudioContext is restricted
+      }
+
       recordTimerRef.current = window.setInterval(() => {
         setRecordSeconds((s) => {
-          if (s + 1 >= 55) {
+          if (s + 1 >= 45) {
             if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
               mediaRecorderRef.current.stop();
             }
-            return 55;
+            return 45;
           }
           return s + 1;
         });
       }, 1000);
-    } catch {
-      notify(
-        'error',
-        'Microphone permission denied or unavailable. Allow microphone access in browser settings to speak to Jarvis.'
-      );
+    } catch (err) {
+      const errName = err instanceof Error ? err.name : '';
+      const msg =
+        errName === 'NotAllowedError' || errName === 'PermissionDeniedError'
+          ? 'Microphone permission blocked! Phone browser lo site settings / address bar lock icon tap chesi Microphone Allow cheyandi.'
+          : 'Phone microphone start avvaledu. Browser permissions check cheyandi leda kinda type cheyandi.';
+      setMicError(msg);
+      notify('error', msg);
       cleanupRecorder();
     }
   };
@@ -997,7 +1162,11 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
                         type="button"
                         disabled={loadingAudioId === m.id}
                         onClick={() => void toggleSpeakMessage(m)}
-                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded border cursor-pointer ${
+                          autoplayBlockedMsgId === m.id
+                            ? 'border-amber-400 bg-amber-100 text-amber-900 animate-pulse'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
                       >
                         {loadingAudioId === m.id ? (
                           <span>Loading voice...</span>
@@ -1005,6 +1174,11 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
                           <>
                             <VolumeX className="w-3 h-3 text-red-600" />
                             Stop
+                          </>
+                        ) : autoplayBlockedMsgId === m.id ? (
+                          <>
+                            <Volume2 className="w-3 h-3 text-amber-800" />
+                            Tap to Hear Voice Reply
                           </>
                         ) : (
                           <>
@@ -1070,6 +1244,37 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
 
         {/* Talk + Type Footer */}
         <div className="px-3 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 space-y-2.5">
+          {micError ? (
+            <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-800">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+              <span className="flex-1">{micError}</span>
+              <button
+                type="button"
+                onClick={() => setMicError(null)}
+                className="text-red-600 hover:text-red-800 font-semibold cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          ) : null}
+
+          {recording ? (
+            <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-lg bg-red-50 border border-red-200">
+              <span className="text-[11px] font-semibold text-red-800 shrink-0">
+                {speechDetected ? 'Voice detected — pause 1.5s to auto-send' : 'Speak now...'}
+              </span>
+              <div className="flex-1 h-2 rounded-full bg-red-100 overflow-hidden">
+                <div
+                  className="h-full bg-red-600 transition-all duration-100"
+                  style={{ width: `${Math.max(6, micLevel)}%` }}
+                />
+              </div>
+              <span className="text-[11px] font-mono text-red-700 num shrink-0">
+                {recordSeconds}s
+              </span>
+            </div>
+          ) : null}
+
           {/* Primary Tap-to-Talk Bar */}
           <div className="flex items-center gap-2">
             <button
@@ -1087,7 +1292,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
                   <span className="w-2.5 h-2.5 rounded-full bg-white animate-ping" />
                   <Square className="w-3.5 h-3.5 fill-current" />
                   <span>
-                    Listening ({recordSeconds}s) — Tap Here to Send &amp; Hear Reply
+                    Send Voice Now ({recordSeconds}s)
                   </span>
                 </>
               ) : (
