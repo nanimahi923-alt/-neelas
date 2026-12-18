@@ -173,10 +173,11 @@ export function AuthGate({
   }, [workspaces, siteSearch]);
 
   const tirumalaBackdrop = (
-    <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden tirumala-bg-layer">
+    <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden tirumala-bg-layer transform-gpu">
       <img
         src={tirumalaBg}
         alt=""
+        decoding="async"
         className="w-full h-full object-cover object-[center_45%] opacity-100"
       />
       <div className="absolute inset-0 bg-gradient-to-b from-amber-950/15 via-transparent to-amber-950/25" />
@@ -199,7 +200,7 @@ export function AuthGate({
         <div
           className={`relative z-10 rounded-xl px-6 py-5 shadow-md flex items-center gap-3 ${
             lockedOutletHasTirumala
-              ? 'bg-white/86 backdrop-blur-md border border-amber-300/80'
+              ? 'bg-[#fffdf7]/95 border border-amber-300/80'
               : 'bg-white border border-slate-200'
           }`}
         >
@@ -225,7 +226,7 @@ export function AuthGate({
         <header
           className={`relative z-10 border-b px-6 py-3.5 ${
             showStage1Tirumala
-              ? 'bg-white/85 backdrop-blur-md border-amber-300/70'
+              ? 'bg-[#fffdf7]/95 border-amber-300/75'
               : 'bg-white border-slate-200'
           }`}
         >
@@ -263,7 +264,7 @@ export function AuthGate({
             <div
               className={`lg:col-span-7 space-y-6 ${
                 showStage1Tirumala
-                  ? 'bg-white/75 backdrop-blur-md border border-amber-300/70 rounded-xl p-6 shadow-xl'
+                  ? 'bg-[#fffdf7]/92 border border-amber-300/75 rounded-xl p-6 shadow-xl'
                   : ''
               }`}
             >
@@ -318,7 +319,7 @@ export function AuthGate({
               <div
                 className={`rounded-lg p-7 ${
                   showStage1Tirumala
-                    ? 'bg-white/88 backdrop-blur-md border border-amber-300/80 shadow-2xl'
+                    ? 'bg-[#fffdf7]/95 border border-amber-300/80 shadow-2xl'
                     : 'bg-white border border-slate-200 shadow-sm'
                 }`}
               >
@@ -579,7 +580,7 @@ export function AuthGate({
         <div
           className={`relative z-10 max-w-md w-full rounded-lg p-7 ${
             outletHasTirumala
-              ? 'bg-white/86 backdrop-blur-md border border-amber-300/80 shadow-2xl'
+              ? 'bg-[#fffdf7]/95 border border-amber-300/80 shadow-2xl'
               : 'bg-white border border-slate-200 shadow-sm'
           }`}
         >

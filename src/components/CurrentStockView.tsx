@@ -123,14 +123,17 @@ export function CurrentStockView({
 
   const allSummaries = useMemo(
     () => computeAllStockSummaries(data, asof || undefined),
-    [data, asof]
+    [data.items, data.openingStock, data.purchases, data.issues, data.wastage, data.stockBaselines, asof]
   );
 
-  const movementMap = useMemo(() => computeItemMovementMap(data), [data]);
+  const movementMap = useMemo(
+    () => computeItemMovementMap(data),
+    [data.items, data.openingStock, data.purchases, data.issues, data.wastage, data.stockBaselines]
+  );
 
   const nonMovingList = useMemo(
     () => computeNonMovingItems(data, nonMovingThreshold),
-    [data, nonMovingThreshold]
+    [data.items, data.openingStock, data.purchases, data.issues, data.wastage, data.stockBaselines, nonMovingThreshold]
   );
 
   const allRows = useMemo(() => {

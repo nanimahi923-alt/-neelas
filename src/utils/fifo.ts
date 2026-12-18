@@ -752,20 +752,27 @@ export function computeInvoiceTotal(
   return Math.max(0, lineSub - discount) + transport + itemGst + tGstAmt + roundOff;
 }
 
-export function vendorInvoiceGroups(
-  data: Pick<WorkspaceData, 'purchases' | 'purchaseCharges'>,
-  vendorName?: string,
-  purchaseType?: 'CREDIT' | 'CASH'
+interface InvoiceGroupIndex {
+  all: ReturnType<typeof computeInvoiceGroupsRaw>;
+  byVendor: Map<string, ReturnType<typeof computeInvoiceGroupsRaw>>;
+  byCredit: ReturnType<typeof computeInvoiceGroupsRaw>;
+  byCash: ReturnType<typeof computeInvoiceGroupsRaw>;
+  byVendorCredit: Map<string, ReturnType<typeof computeInvoiceGroupsRaw>>;
+  byVendorCash: Map<string, ReturnType<typeof computeInvoiceGroupsRaw>>;
+}
+
+const invoiceGroupIndexCache = new WeakMap<object, WeakMap<object, InvoiceGroupIndex>>();
+
+function computeInvoiceGroupsRaw(
+  purchases: PurchaseDoc[],
+  purchaseCharges: PurchaseChargeDoc[]
 ) {
-  const vk = vendorName ? normKey(vendorName) : '';
   const map = new Map<
     string,
     { dt: string; supplier: string; invoice: string; grnNo: string; purchaseType: 'CREDIT' | 'CASH'; lines: PurchaseDoc[] }
   >();
-  for (const p of data.purchases) {
-    if (vk && normKey(p.supplier) !== vk) continue;
+  for (const p of purchases) {
     const pt = (p.purchaseType || 'CREDIT').toUpperCase() as 'CREDIT' | 'CASH';
-    if (purchaseType && pt !== purchaseType) continue;
     const key = `${p.dt}__${normKey(p.supplier)}__${normKey(p.invoice)}__${pt}`;
     let g = map.get(key);
     if (!g) {
@@ -784,7 +791,7 @@ export function vendorInvoiceGroups(
   }
 
   const chargesByKey = new Map<string, PurchaseChargeDoc>();
-  for (const c of data.purchaseCharges) {
+  for (const c of purchaseCharges) {
     const ck = `${c.dt}__${normKey(c.supplier)}__${normKey(c.invoice)}`;
     if (!chargesByKey.has(ck)) chargesByKey.set(ck, c);
   }
@@ -799,17 +806,84 @@ export function vendorInvoiceGroups(
   });
 }
 
+function getInvoiceGroupIndex(
+  data: Pick<WorkspaceData, 'purchases' | 'purchaseCharges'>
+): InvoiceGroupIndex {
+  let byCharges = invoiceGroupIndexCache.get(data.purchases);
+  if (!byCharges) {
+    byCharges = new WeakMap();
+    invoiceGroupIndexCache.set(data.purchases, byCharges);
+  }
+  let idx = byCharges.get(data.purchaseCharges);
+  if (idx) return idx;
+
+  const all = computeInvoiceGroupsRaw(data.purchases, data.purchaseCharges);
+  const byVendor = new Map<string, typeof all>();
+  const byCredit: typeof all = [];
+  const byCash: typeof all = [];
+  const byVendorCredit = new Map<string, typeof all>();
+  const byVendorCash = new Map<string, typeof all>();
+
+  for (const g of all) {
+    const vk = normKey(g.supplier);
+    let vList = byVendor.get(vk);
+    if (!vList) {
+      vList = [];
+      byVendor.set(vk, vList);
+    }
+    vList.push(g);
+
+    if (g.purchaseType === 'CREDIT') {
+      byCredit.push(g);
+      let vcList = byVendorCredit.get(vk);
+      if (!vcList) {
+        vcList = [];
+        byVendorCredit.set(vk, vcList);
+      }
+      vcList.push(g);
+    } else {
+      byCash.push(g);
+      let vcaList = byVendorCash.get(vk);
+      if (!vcaList) {
+        vcaList = [];
+        byVendorCash.set(vk, vcaList);
+      }
+      vcaList.push(g);
+    }
+  }
+
+  idx = { all, byVendor, byCredit, byCash, byVendorCredit, byVendorCash };
+  byCharges.set(data.purchaseCharges, idx);
+  return idx;
+}
+
+export function vendorInvoiceGroups(
+  data: Pick<WorkspaceData, 'purchases' | 'purchaseCharges'>,
+  vendorName?: string,
+  purchaseType?: 'CREDIT' | 'CASH'
+) {
+  const idx = getInvoiceGroupIndex(data);
+  const vk = vendorName ? normKey(vendorName) : '';
+  if (vk) {
+    if (purchaseType === 'CREDIT') return idx.byVendorCredit.get(vk) || [];
+    if (purchaseType === 'CASH') return idx.byVendorCash.get(vk) || [];
+    return idx.byVendor.get(vk) || [];
+  }
+  if (purchaseType === 'CREDIT') return idx.byCredit;
+  if (purchaseType === 'CASH') return idx.byCash;
+  return idx.all;
+}
+
 export function vendorOutstanding(
   vendorName: string,
   data: Pick<WorkspaceData, 'suppliers' | 'purchases' | 'purchaseCharges' | 'vendorTransactions'>,
   asof?: string
 ): number {
+  const outMap = computeAllVendorOutstandings(data, asof);
   const vk = normKey(vendorName);
-  const sup = data.suppliers.find((s) => normKey(s.name) === vk);
-  const opening =
-    !asof || !sup?.openingDate || String(sup.openingDate).slice(0, 10) <= asof
-      ? Number(sup?.openingBalance || 0)
-      : 0;
+  const cached = outMap.get(vk);
+  if (cached !== undefined) return cached;
+  // Fallback in case vendorName appears in invoices/transactions without a suppliers master doc
   const creditInvoices = vendorInvoiceGroups(data, vendorName, 'CREDIT').filter(
     (g) => !asof || String(g.dt || '').slice(0, 10) <= asof
   );
@@ -822,7 +896,7 @@ export function vendorOutstanding(
         (!asof || String(t.dt || '').slice(0, 10) <= asof)
     )
     .reduce((s, t) => s + Number(t.amount || 0), 0);
-  return opening + credit - payments;
+  return credit - payments;
 }
 
 type SummaryAsofMap = Map<string, Map<string, StockSummary>>;
@@ -920,10 +994,25 @@ export function computeAllStockLedgersForPeriod(
   return out;
 }
 
+const allVendorOutstandingsCache = new WeakMap<object, object>();
+
 export function computeAllVendorOutstandings(
   data: Pick<WorkspaceData, 'suppliers' | 'purchases' | 'purchaseCharges' | 'vendorTransactions'>,
   asof?: string
 ): Map<string, number> {
+  const w1 = getOrCreateWeakBranch(allVendorOutstandingsCache, data.suppliers, () => new WeakMap());
+  const w2 = getOrCreateWeakBranch(w1 as WeakMap<object, object>, data.purchases, () => new WeakMap());
+  const w3 = getOrCreateWeakBranch(w2 as WeakMap<object, object>, data.purchaseCharges, () => new WeakMap());
+  const byAsof = getOrCreateWeakBranch(
+    w3 as WeakMap<object, object>,
+    data.vendorTransactions,
+    () => new Map<string, Map<string, number>>()
+  ) as Map<string, Map<string, number>>;
+
+  const cacheKey = asof || '__LIVE__';
+  const hit = byAsof.get(cacheKey);
+  if (hit) return hit;
+
   const creditByVendor = new Map<string, number>();
   const creditGroups = vendorInvoiceGroups(data, undefined, 'CREDIT');
   for (const g of creditGroups) {
@@ -950,6 +1039,7 @@ export function computeAllVendorOutstandings(
     const bal = opening + (creditByVendor.get(vk) || 0) - (paidByVendor.get(vk) || 0);
     out.set(vk, bal);
   }
+  byAsof.set(cacheKey, out);
   return out;
 }
 
@@ -1086,23 +1176,33 @@ export function generateId(prefix = 'id'): string {
   return `${prefix}_${Date.now()}_${rand}`.slice(0, 120);
 }
 
-export function getLatestItemBaseRate(
-  itemName: string,
-  data: WorkspaceData
-): { ratePerBase: number; source: 'LAST PURCHASE' | 'OPENING STOCK' | 'CONTRACT' | 'NO RATE' } {
-  const k = normKey(itemName);
-  const itemMaster = data.items.find((i) => normKey(i.name) === k);
-  const baseu = itemMaster?.uom || itemMaster?.unit || '';
+type LatestRateEntry = {
+  ratePerBase: number;
+  source: 'LAST PURCHASE' | 'OPENING STOCK' | 'CONTRACT' | 'NO RATE';
+};
+const latestRateCache = new WeakMap<object, object>();
 
-  const matchingPurchases = data.purchases
-    .filter((p) => normKey(p.item) === k && Number(p.rate || 0) > 0)
-    .sort((a, b) => {
-      if (a.dt !== b.dt) return a.dt > b.dt ? -1 : 1;
-      return Number(b.legacyId || 0) - Number(a.legacyId || 0);
-    });
+function buildLatestItemRateMap(data: WorkspaceData): Map<string, LatestRateEntry> {
+  const w1 = getOrCreateWeakBranch(latestRateCache, data.items, () => new WeakMap());
+  const w2 = getOrCreateWeakBranch(w1 as WeakMap<object, object>, data.purchases, () => new WeakMap());
+  const w3 = getOrCreateWeakBranch(w2 as WeakMap<object, object>, data.openingStock, () => new WeakMap());
+  const cached = (w3 as WeakMap<object, Map<string, LatestRateEntry>>).get(data.vendorContracts);
+  if (cached) return cached;
 
-  if (matchingPurchases.length > 0) {
-    const p = matchingPurchases[0];
+  const itemMap = getItemMasterMap(data.items);
+  const out = new Map<string, LatestRateEntry>();
+
+  const bestPurchase = new Map<string, { dt: string; legacyId: number; ratePerBase: number }>();
+  for (const p of data.purchases) {
+    if (!(Number(p.rate || 0) > 0)) continue;
+    const k = normKey(p.item);
+    if (!k) continue;
+    const cur = bestPurchase.get(k);
+    const dtStr = String(p.dt || '');
+    const leg = Number(p.legacyId || 0);
+    if (cur && (cur.dt > dtStr || (cur.dt === dtStr && cur.legacyId >= leg))) continue;
+    const itemMaster = itemMap.get(k);
+    const baseu = itemMaster?.uom || itemMaster?.unit || '';
     const { unitRate } = lotBaseAndRate(
       p.qty,
       p.rate,
@@ -1112,15 +1212,22 @@ export function getLatestItemBaseRate(
       p.packSize || 'LOOSE',
       baseu
     );
-    if (unitRate > 0) return { ratePerBase: unitRate, source: 'LAST PURCHASE' };
+    if (unitRate > 0) bestPurchase.set(k, { dt: dtStr, legacyId: leg, ratePerBase: unitRate });
+  }
+  for (const [k, v] of bestPurchase.entries()) {
+    out.set(k, { ratePerBase: v.ratePerBase, source: 'LAST PURCHASE' });
   }
 
-  const matchingOpenings = data.openingStock
-    .filter((o) => normKey(o.item) === k && Number(o.rate || 0) > 0)
-    .sort((a, b) => (a.dt > b.dt ? -1 : 1));
-
-  if (matchingOpenings.length > 0) {
-    const op = matchingOpenings[0];
+  const bestOpening = new Map<string, { dt: string; ratePerBase: number }>();
+  for (const op of data.openingStock) {
+    if (!(Number(op.rate || 0) > 0)) continue;
+    const k = normKey(op.item);
+    if (!k || out.has(k)) continue;
+    const cur = bestOpening.get(k);
+    const dtStr = String(op.dt || '');
+    if (cur && cur.dt >= dtStr) continue;
+    const itemMaster = itemMap.get(k);
+    const baseu = itemMaster?.uom || itemMaster?.unit || '';
     const { unitRate } = lotBaseAndRate(
       op.qty,
       op.rate,
@@ -1130,23 +1237,39 @@ export function getLatestItemBaseRate(
       op.packSize || 'LOOSE',
       baseu
     );
-    if (unitRate > 0) return { ratePerBase: unitRate, source: 'OPENING STOCK' };
+    if (unitRate > 0) bestOpening.set(k, { dt: dtStr, ratePerBase: unitRate });
+  }
+  for (const [k, v] of bestOpening.entries()) {
+    out.set(k, { ratePerBase: v.ratePerBase, source: 'OPENING STOCK' });
   }
 
-  const activeContract = data.vendorContracts.find(
-    (c) => normKey(c.item) === k && c.active && Number(c.rate || 0) > 0
-  );
-  if (activeContract) {
+  for (const c of data.vendorContracts) {
+    if (!c.active || !(Number(c.rate || 0) > 0)) continue;
+    const k = normKey(c.item);
+    if (!k || out.has(k)) continue;
+    const itemMaster = itemMap.get(k);
+    const baseu = itemMaster?.uom || itemMaster?.unit || '';
     const unitRate = purchaseRatePerBase(
       itemMaster?.packQty || 1,
       itemMaster?.packCapacityUom || baseu,
       baseu,
-      activeContract.rate
+      c.rate
     );
-    if (unitRate > 0) return { ratePerBase: unitRate, source: 'CONTRACT' };
+    if (unitRate > 0) out.set(k, { ratePerBase: unitRate, source: 'CONTRACT' });
   }
 
-  return { ratePerBase: 0, source: 'NO RATE' };
+  (w3 as WeakMap<object, Map<string, LatestRateEntry>>).set(data.vendorContracts, out);
+  return out;
+}
+
+export function getLatestItemBaseRate(
+  itemName: string,
+  data: WorkspaceData
+): LatestRateEntry {
+  const k = normKey(itemName);
+  if (!k) return { ratePerBase: 0, source: 'NO RATE' };
+  const map = buildLatestItemRateMap(data);
+  return map.get(k) || { ratePerBase: 0, source: 'NO RATE' };
 }
 
 export interface PartyIngredientSummaryRow {
@@ -1430,7 +1553,7 @@ export function parseBrandTokens(brandStr?: string, brandsArr?: string[]): strin
 
 const itemBrandsMapCache = new WeakMap<object, object>();
 
-function buildAllItemBrandsMap(
+export function buildAllItemBrandsMap(
   data: Pick<WorkspaceData, 'items' | 'itemVendors' | 'purchases' | 'openingStock' | 'issues'>
 ): Map<string, string[]> {
   const b1 = getOrCreateWeakBranch(itemBrandsMapCache, data.items, () => new WeakMap());

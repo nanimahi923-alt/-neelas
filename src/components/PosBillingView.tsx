@@ -1182,6 +1182,8 @@ export function PosBillingView({
       });
   }, [data.posBills, histDateMode, histStatus, histSearch, today]);
 
+  const [histLimit, setHistLimit] = useState(100);
+
   // Comprehensive POS Reports Data (NC, Discount, Item Cancelled, Summary)
   const posReports = useMemo(() => {
     const inRepRange = (dStr?: string) => {
@@ -2984,7 +2986,7 @@ export function PosBillingView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredHistory.map((b) => (
+                  {filteredHistory.slice(0, histLimit).map((b) => (
                     <tr key={b.id} className="hover:bg-slate-50/70">
                       <td className="px-4 py-2.5">
                         <div className="font-semibold text-slate-900">{b.billNo}</div>
@@ -3145,6 +3147,29 @@ export function PosBillingView({
                 </tbody>
               </table>
             </div>
+            {filteredHistory.length > histLimit ? (
+              <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+                <span>
+                  Showing {Math.min(histLimit, filteredHistory.length)} of {filteredHistory.length} bills
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setHistLimit((n) => n + 100)}
+                    className="font-semibold text-teal-700 hover:underline cursor-pointer"
+                  >
+                    Show More (+100)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHistLimit(filteredHistory.length)}
+                    className="font-medium text-slate-600 hover:underline cursor-pointer"
+                  >
+                    Show All
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </div>
         ) : (
           /* POS REPORTS SUB-VIEW: NC, DISCOUNT, ITEM CANCELLED, SUMMARY */

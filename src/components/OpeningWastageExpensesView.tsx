@@ -122,9 +122,14 @@ export function OpeningWastageExpensesView({
     />
   );
 
+  const [opLimit, setOpLimit] = useState(100);
+  const [wstLimit, setWstLimit] = useState(100);
+  const [vpLimit, setVpLimit] = useState(100);
+  const [expLimit, setExpLimit] = useState(100);
+
   const stockSummaryMap = useMemo(
     () => (activeTab === 'opening_stock' ? computeAllStockSummaries(data) : null),
-    [activeTab, data]
+    [activeTab, data.items, data.openingStock, data.purchases, data.issues, data.wastage, data.stockBaselines]
   );
 
   const deficitItems = useMemo(() => {
@@ -438,7 +443,7 @@ export function OpeningWastageExpensesView({
                           </td>
                         </tr>
                       ) : (
-                        filteredOp.map((op) => (
+                        filteredOp.slice(0, opLimit).map((op) => (
                           <tr key={op.id}>
                         <td className="px-3.5 py-2 num text-slate-600">{op.dt}</td>
                         <td className="px-3.5 py-2 font-medium text-slate-900">
@@ -513,6 +518,15 @@ export function OpeningWastageExpensesView({
                     </tbody>
                   </table>
                 </div>
+                {filteredOp.length > opLimit ? (
+                  <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+                    <span>Showing {Math.min(opLimit, filteredOp.length)} of {filteredOp.length} records</span>
+                    <div className="flex gap-2">
+                      <button type="button" onClick={() => setOpLimit((n) => n + 100)} className="font-semibold text-teal-700 hover:underline cursor-pointer">Show More (+100)</button>
+                      <button type="button" onClick={() => setOpLimit(filteredOp.length)} className="font-medium text-slate-600 hover:underline cursor-pointer">Show All</button>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             );
           })()}
@@ -668,6 +682,7 @@ export function OpeningWastageExpensesView({
                 <tbody className="divide-y divide-slate-100">
                   {[...data.wastage]
                     .sort((a, b) => (a.dt > b.dt ? -1 : 1))
+                    .slice(0, wstLimit)
                     .map((w) => (
                       <tr key={w.id}>
                         <td className="px-3.5 py-2 num text-slate-600">{w.dt}</td>
@@ -703,6 +718,15 @@ export function OpeningWastageExpensesView({
                 </tbody>
               </table>
             </div>
+            {data.wastage.length > wstLimit ? (
+              <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+                <span>Showing {Math.min(wstLimit, data.wastage.length)} of {data.wastage.length} entries</span>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => setWstLimit((n) => n + 100)} className="font-semibold text-teal-700 hover:underline cursor-pointer">Show More (+100)</button>
+                  <button type="button" onClick={() => setWstLimit(data.wastage.length)} className="font-medium text-slate-600 hover:underline cursor-pointer">Show All</button>
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
       </div>
@@ -832,6 +856,7 @@ export function OpeningWastageExpensesView({
                           : 1
                         : (b.payTime || '').localeCompare(a.payTime || '')
                     )
+                    .slice(0, vpLimit)
                     .map((t) => (
                       <tr key={t.id}>
                         <td className="px-3.5 py-2 num text-slate-600 whitespace-nowrap">
@@ -874,6 +899,15 @@ export function OpeningWastageExpensesView({
                 </tbody>
               </table>
             </div>
+            {data.vendorTransactions.length > vpLimit ? (
+              <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+                <span>Showing {Math.min(vpLimit, data.vendorTransactions.length)} of {data.vendorTransactions.length} payments</span>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => setVpLimit((n) => n + 100)} className="font-semibold text-teal-700 hover:underline cursor-pointer">Show More (+100)</button>
+                  <button type="button" onClick={() => setVpLimit(data.vendorTransactions.length)} className="font-medium text-slate-600 hover:underline cursor-pointer">Show All</button>
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
       </div>
@@ -910,7 +944,7 @@ export function OpeningWastageExpensesView({
           amount: Number(g.charge?.transport || 0),
           isGrnTransport: true as const,
         })),
-    [data]
+    [data.purchases, data.purchaseCharges]
   );
 
   const combinedExpenseRows = useMemo(() => {
@@ -1195,7 +1229,7 @@ export function OpeningWastageExpensesView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredExpenseRows.map((ex) => (
+                {filteredExpenseRows.slice(0, expLimit).map((ex) => (
                   <tr key={ex.id} className={editingExpId === ex.id ? 'bg-amber-50/60' : ''}>
                     <td className="px-3.5 py-2 num text-slate-600">{ex.dt}</td>
                     <td className="px-3.5 py-2 font-medium text-slate-900">
@@ -1261,6 +1295,15 @@ export function OpeningWastageExpensesView({
               </tbody>
             </table>
           </div>
+          {filteredExpenseRows.length > expLimit ? (
+            <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+              <span>Showing {Math.min(expLimit, filteredExpenseRows.length)} of {filteredExpenseRows.length} expenses</span>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setExpLimit((n) => n + 100)} className="font-semibold text-teal-700 hover:underline cursor-pointer">Show More (+100)</button>
+                <button type="button" onClick={() => setExpLimit(filteredExpenseRows.length)} className="font-medium text-slate-600 hover:underline cursor-pointer">Show All</button>
+              </div>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

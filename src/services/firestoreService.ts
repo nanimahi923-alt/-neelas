@@ -671,6 +671,28 @@ export async function loadWorkspaceBootHeader(
   }
 }
 
+const pendingIdbTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function scheduleIdbSave(workspaceId: string, data: WorkspaceData): void {
+  saveBootMetaSync(workspaceId, data.workspace, data.staffUsers);
+  const existing = pendingIdbTimers.get(workspaceId);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    pendingIdbTimers.delete(workspaceId);
+    const run = () => {
+      void idbSaveWorkspace(workspaceId, data);
+    };
+    const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+      .requestIdleCallback;
+    if (typeof ric === 'function') {
+      ric(run, { timeout: 1500 });
+    } else {
+      run();
+    }
+  }, 400);
+  pendingIdbTimers.set(workspaceId, timer);
+}
+
 const inFlightLoads = new Map<string, Promise<WorkspaceData>>();
 
 export async function loadWorkspaceData(
@@ -820,7 +842,7 @@ export async function loadWorkspaceData(
         departmentSales,
       };
       clearWorkspaceDirty(workspaceId);
-      void idbSaveWorkspace(workspaceId, result);
+      scheduleIdbSave(workspaceId, result);
       return result;
     } catch (error) {
       const idbBackup = await idbLoadWorkspace(workspaceId);
@@ -997,7 +1019,7 @@ export async function reloadDirtyWorkspaceData(
       }),
       10
     );
-    void idbSaveWorkspace(workspaceId, next);
+    scheduleIdbSave(workspaceId, next);
     return next;
   } catch (err) {
     for (const k of keys) markWorkspaceDirty(workspaceId, k);

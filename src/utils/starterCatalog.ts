@@ -1,5 +1,6 @@
 import { clampStr, SubcollectionName } from '../services/firestoreService';
-import { normKey, sanitizeDocId } from './fifo';
+import type { ItemDoc, RecipeDoc, RecipeLine } from '../types/inventory';
+import { nextLegacyId, normKey, sanitizeDocId } from './fifo';
 import { resolveStandardCategoryTarget, STANDARD_HOTEL_TAXONOMY } from './itemClassification';
 
 export const REFERENCE_CATEGORIES = [
@@ -310,3 +311,302 @@ export function buildStarterCatalogOps(): {
 
   return ops;
 }
+
+export interface StandardRecipeIngredientSpec {
+  defaultName: string;
+  aliases: string[];
+  qty: number;
+  uom: string;
+  baseUom: string;
+  rawCategory: string;
+}
+
+export interface StandardRecipePreset {
+  key: string;
+  name: string;
+  subtitle: string;
+  recipeType: 'MENU' | 'SUB';
+  defaultSellingPrice: number;
+  yieldQty: number;
+  yieldUom: string;
+  ingredients: StandardRecipeIngredientSpec[];
+}
+
+export const STANDARD_RECIPE_PRESETS: StandardRecipePreset[] = [
+  {
+    key: 'apollo_fish_starter',
+    name: 'APOLLO FISH STARTER',
+    subtitle: 'Hyderabadi crispy boneless fish tossed in garlic, curry leaves & yogurt spice tempering (1 Plate / Portion)',
+    recipeType: 'MENU',
+    defaultSellingPrice: 320,
+    yieldQty: 1,
+    yieldUom: 'NOS',
+    ingredients: [
+      {
+        defaultName: 'BONELESS FISH',
+        aliases: [
+          'BONELESS FISH',
+          'BASA FISH',
+          'BASA FILLET',
+          'APOLLO FISH',
+          'FISH BONELESS',
+          'KORAMEENU',
+          'MURREL FISH',
+          'FISH FILLET',
+          'BASA',
+          'FISH',
+        ],
+        qty: 200,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'SEA FOOD',
+      },
+      {
+        defaultName: 'GINGER GARLIC PASTE',
+        aliases: ['GINGER GARLIC PASTE', 'GG PASTE'],
+        qty: 10,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'GROCERY',
+      },
+      {
+        defaultName: 'LEMON',
+        aliases: ['LEMON JUICE', 'LEMON', 'LIME', 'NIMMAKAYA'],
+        qty: 10,
+        uom: 'ML',
+        baseUom: 'LTR',
+        rawCategory: 'VEGETABLES',
+      },
+      {
+        defaultName: 'RED CHILLI POWDER',
+        aliases: ['RED CHILLI POWDER', 'CHILLI POWDER', 'KASHIMIRI CHILLI POWDER', 'KASHMIRI CHILLI POWDER'],
+        qty: 5,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'GROCERY',
+      },
+      {
+        defaultName: 'TURMERIC POWDER',
+        aliases: ['TURMERIC POWDER', 'HALDI', 'PASUPU'],
+        qty: 2,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'GROCERY',
+      },
+      {
+        defaultName: 'SALT',
+        aliases: ['SALT', 'CRYSTAL SALT', 'TABLE SALT'],
+        qty: 4,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'GROCERY',
+      },
+      {
+        defaultName: 'CORN FLOUR',
+        aliases: ['CORN FLOUR', 'CORNFLOUR', 'CORN STARCH'],
+        qty: 25,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'GROCERY',
+      },
+      {
+        defaultName: 'MAIDHA',
+        aliases: ['MAIDHA', 'MAIDA', 'REFINED FLOUR', 'ALL PURPOSE FLOUR', 'FLOUR'],
+        qty: 15,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'GROCERY',
+      },
+      {
+        defaultName: 'EGG',
+        aliases: ['EGG', 'EGGS', 'WHOLE EGG'],
+        qty: 0.5,
+        uom: 'NOS',
+        baseUom: 'NOS',
+        rawCategory: 'POULTRY',
+      },
+      {
+        defaultName: 'COOKING OIL',
+        aliases: ['COOKING OIL', 'SUNFLOWER OIL', 'REFINED OIL', 'SALAD OIL', 'OIL'],
+        qty: 50,
+        uom: 'ML',
+        baseUom: 'LTR',
+        rawCategory: 'GROCERY',
+      },
+      {
+        defaultName: 'GARLIC',
+        aliases: ['GARLIC', 'PEELED GARLIC', 'GARLIC PEELED'],
+        qty: 15,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'VEGETABLES',
+      },
+      {
+        defaultName: 'GREEN CHILLI',
+        aliases: ['GREEN CHILLI', 'GREEN CHILLIES', 'MIRCHI'],
+        qty: 10,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'VEGETABLES',
+      },
+      {
+        defaultName: 'CURRY LEAVES',
+        aliases: ['CURRY LEAVES', 'KARIVEPAKU'],
+        qty: 5,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'VEGETABLES',
+      },
+      {
+        defaultName: 'ONION',
+        aliases: ['ONION', 'ONIONS'],
+        qty: 20,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'VEGETABLES',
+      },
+      {
+        defaultName: 'CURD',
+        aliases: ['CURD', 'YOGURT', 'DAHI'],
+        qty: 30,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'GROCERY',
+      },
+      {
+        defaultName: 'CORIANDER POWDER',
+        aliases: ['CORIANDER POWDER', 'DHANIYA POWDER', 'DHANIYA'],
+        qty: 3,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'GROCERY',
+      },
+      {
+        defaultName: 'JEERA POWDER',
+        aliases: ['JEERA POWDER', 'CUMIN POWDER', 'JEERA'],
+        qty: 2,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'GROCERY',
+      },
+      {
+        defaultName: 'GARAM MASALA',
+        aliases: ['GARAM MASALA', 'GARAM MASALA POWDER'],
+        qty: 2,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'GROCERY',
+      },
+      {
+        defaultName: 'BLACK PEPPER',
+        aliases: ['BLACK PEPPER', 'PEPPER POWDER', 'BLACK PEPPER POWDER'],
+        qty: 2,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'GROCERY',
+      },
+      {
+        defaultName: 'CORIANDER LEAVES',
+        aliases: ['CORIANDER LEAVES', 'KOTHIMEERA', 'FRESH CORIANDER'],
+        qty: 5,
+        uom: 'G',
+        baseUom: 'KG',
+        rawCategory: 'VEGETABLES',
+      },
+    ],
+  },
+];
+
+export function buildPresetRecipePlan(
+  preset: StandardRecipePreset,
+  existingItems: ItemDoc[],
+  existingRecipes: RecipeDoc[]
+): {
+  lines: RecipeLine[];
+  matchedCount: number;
+  missingItemNames: string[];
+  missingItemOps: { sub: SubcollectionName; docId: string; data: Record<string, unknown> }[];
+  existingRecipe: RecipeDoc | undefined;
+} {
+  const byKey = new Map<string, ItemDoc>();
+  for (const it of existingItems) {
+    const k = normKey(it.name);
+    if (k && !byKey.has(k)) byKey.set(k, it);
+  }
+
+  let nextItemLegacyId = nextLegacyId(existingItems);
+  const lines: RecipeLine[] = [];
+  const missingItemNames: string[] = [];
+  const missingItemOps: { sub: SubcollectionName; docId: string; data: Record<string, unknown> }[] = [];
+  const queuedMissingKeys = new Set<string>();
+  let matchedCount = 0;
+
+  for (const ing of preset.ingredients) {
+    let matched: ItemDoc | undefined;
+    for (const alias of ing.aliases) {
+      const hit = byKey.get(normKey(alias));
+      if (hit) {
+        matched = hit;
+        break;
+      }
+    }
+
+    if (matched) {
+      matchedCount++;
+      lines.push({
+        item: matched.name,
+        qty: ing.qty,
+        uom: ing.uom,
+        lineType: 'ITEM',
+      });
+    } else {
+      const cleanName = clampStr(ing.defaultName, 180);
+      const nk = normKey(cleanName);
+      lines.push({
+        item: cleanName,
+        qty: ing.qty,
+        uom: ing.uom,
+        lineType: 'ITEM',
+      });
+      if (!queuedMissingKeys.has(nk)) {
+        queuedMissingKeys.add(nk);
+        missingItemNames.push(cleanName);
+        const resolved = resolveStandardCategoryTarget(ing.rawCategory, cleanName);
+        const category = resolved ? resolved.category : 'PROVISION';
+        const subCategory = resolved ? resolved.subCategory : ing.rawCategory;
+        const itemNature = resolved?.nature;
+        missingItemOps.push({
+          sub: 'items',
+          docId: sanitizeDocId(`item_${nk}`),
+          data: {
+            legacyId: nextItemLegacyId++,
+            name: cleanName,
+            department: '',
+            brand: '',
+            category: clampStr(category, 120),
+            ...(subCategory ? { subCategory: clampStr(subCategory, 120) } : {}),
+            ...(itemNature ? { itemNature } : {}),
+            packSize: 'LOOSE',
+            packQty: 1,
+            packCapacityUom: ing.baseUom,
+            uom: ing.baseUom,
+            unit: ing.baseUom,
+            gst: 0,
+            minStock: 0,
+            minStockUnit: ing.baseUom,
+          },
+        });
+      }
+    }
+  }
+
+  const existingRecipe = existingRecipes.find((r) => normKey(r.name) === normKey(preset.name));
+  return {
+    lines,
+    matchedCount,
+    missingItemNames,
+    missingItemOps,
+    existingRecipe,
+  };
+}
+

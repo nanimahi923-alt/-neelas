@@ -186,12 +186,12 @@ export function DispatchView({
 
   const liveStockSummary = useMemo(
     () => (item ? computeItemStockSummary(item, data) : null),
-    [item, data]
+    [item, data.items, data.openingStock, data.purchases, data.issues, data.wastage, data.stockBaselines]
   );
 
   const asOfStockSummary = useMemo(
     () => (item && dt ? computeItemStockSummary(item, data, dt) : liveStockSummary),
-    [item, dt, data, liveStockSummary]
+    [item, dt, liveStockSummary, data.items, data.openingStock, data.purchases, data.issues, data.wastage, data.stockBaselines]
   );
 
   const laterStockDates = useMemo(() => {
@@ -217,16 +217,16 @@ export function DispatchView({
     const baseQty = issueBaseQty(selectedMaster, q, issueUom);
     const prev = fifoPreviewCost(item, baseQty, dt, data);
     return { baseQty, ...prev };
-  }, [item, qty, issueUom, dt, selectedMaster, data]);
+  }, [item, qty, issueUom, dt, selectedMaster, data.items, data.openingStock, data.purchases, data.issues, data.wastage, data.stockBaselines]);
 
   const itemBrandChoices = useMemo(
     () => (item ? collectItemBrands(item, data) : []),
-    [item, data]
+    [item, data.items, data.openingStock, data.purchases, data.itemVendors]
   );
 
   const itemBrandBreakdown = useMemo(
     () => (item ? computeItemBrandBreakdown(item, data, dt || undefined) : []),
-    [item, data, dt]
+    [item, dt, data.items, data.openingStock, data.purchases, data.issues, data.wastage, data.stockBaselines]
   );
 
   const handleSelectItem = (name: string) => {
@@ -390,38 +390,109 @@ export function DispatchView({
     setNote('');
   };
 
-  const computedReqIssueRows = useMemo(() => {
-    return reqIssueRows.map((row) => {
-      const itMaster = sortedItems.find((x) => normKey(x.name) === normKey(row.item));
+  const sortedItemByKey = useMemo(
+    () => new Map(sortedItems.map((x) => [normKey(x.name), x])),
+    [sortedItems]
+  );
+
+  const reqStaticMetaByLine = useMemo(() => {
+    const map = new Map<
+      number,
+      {
+        itMaster: ItemDoc | undefined;
+        effectiveMaster: ItemDoc | undefined;
+        res: ReturnType<typeof resolveReqLineMeasure>;
+        overallAvail: number;
+        asOfAvail: number;
+        effectiveAvailBase: number;
+        maxInReqUom: number;
+        brandChoices: string[];
+      }
+    >();
+    if (!activeRequisition) return map;
+    activeRequisition.lines.forEach((ln, lineIndex) => {
+      const itMaster = sortedItemByKey.get(normKey(ln.item));
+      const reqUom = ln.uom || itMaster?.uom || 'NOS';
+      const res = resolveReqLineMeasure(ln, itMaster);
       const effectiveMaster = getEffectiveReqMaster(
         itMaster,
-        row.reqUom,
-        row.packSize,
-        row.packQty,
-        row.packCapacityUom
+        reqUom,
+        res.packLabel,
+        res.packQty,
+        res.packCapacityUom
       );
-      const res = resolveReqLineMeasure(
-        {
-          uom: row.reqUom,
-          requestedQty: row.reqQty,
-          packSize: row.packSize,
-          packQty: row.packQty,
-          packCapacityUom: row.packCapacityUom,
-        },
-        itMaster
-      );
-      const overallAvail = computeItemStockSummary(row.item, data).closing;
-      const asOfAvail = dt ? computeItemStockSummary(row.item, data, dt).closing : overallAvail;
+      const overallAvail = computeItemStockSummary(ln.item, data).closing;
+      const asOfAvail = dt ? computeItemStockSummary(ln.item, data, dt).closing : overallAvail;
       const effectiveAvailBase = Math.max(0, overallAvail);
+      const perReqUnitBase = Math.max(1e-9, issueBaseQty(effectiveMaster, 1, reqUom));
+      const maxInReqUom = Math.max(0, Number((effectiveAvailBase / perReqUnitBase).toFixed(3)));
+      const brandChoices = collectItemBrands(ln.item, data);
+      map.set(lineIndex, {
+        itMaster,
+        effectiveMaster,
+        res,
+        overallAvail,
+        asOfAvail,
+        effectiveAvailBase,
+        maxInReqUom,
+        brandChoices,
+      });
+    });
+    return map;
+  }, [
+    activeRequisition,
+    sortedItemByKey,
+    dt,
+    data.items,
+    data.openingStock,
+    data.purchases,
+    data.issues,
+    data.wastage,
+    data.stockBaselines,
+    data.itemVendors,
+  ]);
+
+  const computedReqIssueRows = useMemo(() => {
+    return reqIssueRows.map((row) => {
+      const meta = reqStaticMetaByLine.get(row.lineIndex);
+      const itMaster = meta?.itMaster ?? sortedItemByKey.get(normKey(row.item));
+      const effectiveMaster =
+        meta?.effectiveMaster ??
+        getEffectiveReqMaster(
+          itMaster,
+          row.reqUom,
+          row.packSize,
+          row.packQty,
+          row.packCapacityUom
+        );
+      const res =
+        meta?.res ??
+        resolveReqLineMeasure(
+          {
+            uom: row.reqUom,
+            requestedQty: row.reqQty,
+            packSize: row.packSize,
+            packQty: row.packQty,
+            packCapacityUom: row.packCapacityUom,
+          },
+          itMaster
+        );
+      const overallAvail = meta?.overallAvail ?? computeItemStockSummary(row.item, data).closing;
+      const asOfAvail = meta?.asOfAvail ?? (dt ? computeItemStockSummary(row.item, data, dt).closing : overallAvail);
+      const effectiveAvailBase = meta?.effectiveAvailBase ?? Math.max(0, overallAvail);
       const qNum = Math.max(0, Number(row.issueQty || 0));
       const baseQty = qNum > 0 ? issueBaseQty(effectiveMaster, qNum, row.issueUom) : 0;
       const prev =
         baseQty > 0
           ? fifoPreviewCost(row.item, baseQty, dt, data)
           : { cost: 0, avgRate: 0, breakup: '' };
-      const perReqUnitBase = Math.max(1e-9, issueBaseQty(effectiveMaster, 1, row.reqUom));
-      const maxInReqUom = Math.max(0, Number((effectiveAvailBase / perReqUnitBase).toFixed(3)));
-      const brandChoices = collectItemBrands(row.item, data);
+      const maxInReqUom =
+        meta?.maxInReqUom ??
+        Math.max(
+          0,
+          Number((effectiveAvailBase / Math.max(1e-9, issueBaseQty(effectiveMaster, 1, row.reqUom))).toFixed(3))
+        );
+      const brandChoices = meta?.brandChoices ?? collectItemBrands(row.item, data);
       const exceedsStock = baseQty > effectiveAvailBase + 1e-6;
       return {
         ...row,
@@ -444,7 +515,7 @@ export function DispatchView({
         exceedsStock,
       };
     });
-  }, [reqIssueRows, sortedItems, data, dt]);
+  }, [reqIssueRows, reqStaticMetaByLine, sortedItemByKey, data, dt]);
 
   const handleFillAllAvailableReqRows = () => {
     setReqIssueRows((prev) =>

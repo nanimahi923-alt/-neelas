@@ -156,7 +156,7 @@ export function SidebarLayout({
     <div
       className={`flex flex-col h-full w-64 border-r ${
         isTirumalaTheme
-          ? 'bg-white/82 backdrop-blur-md border-amber-300/70'
+          ? 'bg-[#fffdf7]/95 border-amber-300/75'
           : 'bg-white border-slate-200'
       }`}
     >
@@ -294,10 +294,11 @@ export function SidebarLayout({
     >
       {/* Optional Per-Outlet Lord Sri Venkateswara Swamy Tirumala Hills & Temple Backdrop */}
       {isTirumalaTheme ? (
-        <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden no-print tirumala-bg-layer">
+        <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden no-print tirumala-bg-layer transform-gpu">
           <img
             src={tirumalaBg}
             alt=""
+            decoding="async"
             className="w-full h-full object-cover object-[center_45%] opacity-100"
           />
           <div className="absolute inset-0 bg-gradient-to-b from-amber-950/12 via-transparent to-amber-950/20" />
@@ -320,7 +321,7 @@ export function SidebarLayout({
         <header
           className={`h-14 border-b px-4 lg:px-6 flex items-center justify-between gap-3 sticky top-0 z-20 no-print ${
             isTirumalaTheme
-              ? 'bg-white/82 backdrop-blur-md border-amber-300/70'
+              ? 'bg-[#fffdf7]/95 border-amber-300/75'
               : 'bg-white border-slate-200'
           }`}
         >

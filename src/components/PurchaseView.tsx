@@ -252,6 +252,8 @@ export function PurchaseView({
   const [roundOff, setRoundOff] = useState('0');
   const [savingGrn, setSavingGrn] = useState(false);
   const [invSearch, setInvSearch] = useState('');
+  const [poVisibleLimit, setPoVisibleLimit] = useState(80);
+  const [bulkVisibleLimit, setBulkVisibleLimit] = useState(80);
   const [editingGrn, setEditingGrn] = useState<{
     grnNo: string;
     originalPurchaseIds: string[];
@@ -1228,19 +1230,41 @@ export function PurchaseView({
     }
   };
 
+  // Indexed contract lookup (O(1) per vendor+item)
+  const contractsByVendorItem = useMemo(() => {
+    const map = new Map<string, typeof data.vendorContracts>();
+    for (const vc of data.vendorContracts) {
+      if (!vc.active) continue;
+      const key = `${normKey(vc.vendor)}__${normKey(vc.item)}`;
+      const list = map.get(key);
+      if (list) list.push(vc);
+      else map.set(key, [vc]);
+    }
+    return map;
+  }, [data.vendorContracts]);
+
+  const activeContractsByItem = useMemo(() => {
+    const map = new Map<string, typeof data.vendorContracts>();
+    for (const vc of data.vendorContracts) {
+      if (!vc.active) continue;
+      const ik = normKey(vc.item);
+      const list = map.get(ik);
+      if (list) list.push(vc);
+      else map.set(ik, [vc]);
+    }
+    return map;
+  }, [data.vendorContracts]);
+
   // Active contract rate lookup
   const findContractRate = (vendorName: string, itemName: string, onDate: string) => {
-    const vk = normKey(vendorName);
-    const ik = normKey(itemName);
-    const c = data.vendorContracts.find(
-      (vc) =>
-        vc.active &&
-        normKey(vc.vendor) === vk &&
-        normKey(vc.item) === ik &&
-        (!vc.validFrom || vc.validFrom <= onDate) &&
-        (!vc.validTo || vc.validTo >= onDate)
-    );
-    return c || null;
+    const list = contractsByVendorItem.get(`${normKey(vendorName)}__${normKey(itemName)}`);
+    if (!list) return null;
+    for (const vc of list) {
+      if ((!vc.validFrom || vc.validFrom <= onDate) && (!vc.validTo || vc.validTo >= onDate)) {
+        return vc;
+      }
+    }
+    return null;
   };
 
   // Vendor mapped items & supplied categories filter
@@ -1256,41 +1280,40 @@ export function PurchaseView({
 
   const vendorFilteredItems = useMemo(() => {
     const sup = sortedVendors.find((v) => normKey(v.name) === normKey(supplier));
-    const cats = (sup?.categories || []).map((c) => normKey(c));
+    const catSet = new Set((sup?.categories || []).map((c) => normKey(c)));
     let baseList = sortedItems;
-    if (cats.length > 0) {
+    if (catSet.size > 0) {
       const filtered = sortedItems.filter(
         (i) =>
-          cats.includes(normKey(i.category)) ||
-          cats.includes(normKey(i.subCategory || '')) ||
+          catSet.has(normKey(i.category)) ||
+          catSet.has(normKey(i.subCategory || '')) ||
           selectedSupplierMappedSet.has(normKey(i.name))
       );
       if (filtered.length > 0) baseList = filtered;
     }
     if (selectedSupplierMappedSet.size === 0) return baseList;
-    return [...baseList].sort((a, b) => {
-      const aMapped = selectedSupplierMappedSet.has(normKey(a.name)) ? 0 : 1;
-      const bMapped = selectedSupplierMappedSet.has(normKey(b.name)) ? 0 : 1;
-      if (aMapped !== bMapped) return aMapped - bMapped;
-      return a.name.localeCompare(b.name);
-    });
+    const mapped: ItemDoc[] = [];
+    const others: ItemDoc[] = [];
+    for (const it of baseList) {
+      if (selectedSupplierMappedSet.has(normKey(it.name))) mapped.push(it);
+      else others.push(it);
+    }
+    return [...mapped, ...others];
   }, [sortedVendors, sortedItems, supplier, selectedSupplierMappedSet]);
 
   const vendorPrioritizedItems = useMemo(() => {
     const sup = sortedVendors.find((v) => normKey(v.name) === normKey(supplier));
     const catSet = new Set((sup?.categories || []).map((c) => normKey(c)));
     if (selectedSupplierMappedSet.size === 0 && catSet.size === 0) return sortedItems;
-    return [...sortedItems].sort((a, b) => {
-      const aMapped = selectedSupplierMappedSet.has(normKey(a.name)) ? 0 : 1;
-      const bMapped = selectedSupplierMappedSet.has(normKey(b.name)) ? 0 : 1;
-      if (aMapped !== bMapped) return aMapped - bMapped;
-      const aCat =
-        catSet.has(normKey(a.category)) || catSet.has(normKey(a.subCategory || '')) ? 0 : 1;
-      const bCat =
-        catSet.has(normKey(b.category)) || catSet.has(normKey(b.subCategory || '')) ? 0 : 1;
-      if (aCat !== bCat) return aCat - bCat;
-      return a.name.localeCompare(b.name);
-    });
+    const mapped: ItemDoc[] = [];
+    const catMatched: ItemDoc[] = [];
+    const others: ItemDoc[] = [];
+    for (const it of sortedItems) {
+      if (selectedSupplierMappedSet.has(normKey(it.name))) mapped.push(it);
+      else if (catSet.has(normKey(it.category)) || catSet.has(normKey(it.subCategory || ''))) catMatched.push(it);
+      else others.push(it);
+    }
+    return [...mapped, ...catMatched, ...others];
   }, [sortedVendors, sortedItems, supplier, selectedSupplierMappedSet]);
 
   const cartItemSet = useMemo(
@@ -1306,17 +1329,21 @@ export function PurchaseView({
   const lastPurchaseRateMap = useMemo(() => {
     const byVendorItem = new Map<string, number>();
     const byItem = new Map<string, number>();
+    const latestVendorByItem = new Map<string, string>();
     const sorted = [...data.purchases].sort((a, b) =>
       a.dt > b.dt ? -1 : a.dt < b.dt ? 1 : (b.legacyId || 0) - (a.legacyId || 0)
     );
     for (const p of sorted) {
-      if (!(p.rate > 0)) continue;
       const ik = normKey(p.item);
+      if (ik && p.supplier && !latestVendorByItem.has(ik)) {
+        latestVendorByItem.set(ik, p.supplier);
+      }
+      if (!(p.rate > 0)) continue;
       if (!byItem.has(ik)) byItem.set(ik, p.rate);
       const vk = `${normKey(p.supplier)}__${ik}`;
       if (!byVendorItem.has(vk)) byVendorItem.set(vk, p.rate);
     }
-    return { byVendorItem, byItem };
+    return { byVendorItem, byItem, latestVendorByItem };
   }, [data.purchases]);
 
   const suggestItemRate = (vendorName: string, itemName: string, onDate: string): number => {
@@ -1403,24 +1430,29 @@ export function PurchaseView({
     return Array.from(new Set(missing));
   }, [poLines, sortedItems, activeMainKitchenPerishableSet, data.categories]);
 
+  const firstMappedVendorByItem = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const iv of effectiveItemVendors) {
+      const ik = normKey(iv.item);
+      if (ik && iv.vendor && !map.has(ik)) map.set(ik, iv.vendor);
+    }
+    return map;
+  }, [effectiveItemVendors]);
+
   // ==================== PO LOGIC ====================
   const resolvePreferredVendorForItem = (itemName: string): string => {
     const ik = normKey(itemName);
     if (!ik) return '';
-    const activeContract = data.vendorContracts.find(
-      (vc) =>
-        vc.active &&
-        normKey(vc.item) === ik &&
-        (!vc.validFrom || vc.validFrom <= poDt) &&
-        (!vc.validTo || vc.validTo >= poDt)
-    );
-    if (activeContract?.vendor) return activeContract.vendor;
-    const mapped = effectiveItemVendors.find((iv) => normKey(iv.item) === ik);
-    if (mapped?.vendor) return mapped.vendor;
-    const recentPurchase = [...data.purchases]
-      .sort((a, b) => (a.dt > b.dt ? -1 : a.dt < b.dt ? 1 : (b.legacyId || 0) - (a.legacyId || 0)))
-      .find((p) => normKey(p.item) === ik && p.supplier);
-    return recentPurchase?.supplier || '';
+    const contracts = activeContractsByItem.get(ik);
+    if (contracts) {
+      const activeContract = contracts.find(
+        (vc) => (!vc.validFrom || vc.validFrom <= poDt) && (!vc.validTo || vc.validTo >= poDt)
+      );
+      if (activeContract?.vendor) return activeContract.vendor;
+    }
+    const mapped = firstMappedVendorByItem.get(ik);
+    if (mapped) return mapped;
+    return lastPurchaseRateMap.latestVendorByItem.get(ik) || '';
   };
 
   const buildPoOrderMessage = (po: PurchaseOrderDoc) => {
@@ -2130,6 +2162,7 @@ export function PurchaseView({
       lineDirectIssue !== 'NO' ? lineDirectDept || mainKitchen : lineDirectDept || mainKitchen
     );
     setBulkDrafts({});
+    setBulkVisibleLimit(80);
     setBulkAddOpen(true);
   };
 
@@ -2981,20 +3014,25 @@ export function PurchaseView({
     }
   };
 
+  const allSortedInvoiceGroups = useMemo(
+    () =>
+      [...vendorInvoiceGroups(data)].sort((a, b) => (a.dt > b.dt ? -1 : 1)),
+    [data.purchases, data.purchaseCharges]
+  );
+
   const recentInvoices = useMemo(() => {
     const q = invSearch.trim().toLowerCase();
-    return vendorInvoiceGroups(data)
-      .filter(
-        (g) =>
-          !q ||
-          g.supplier.toLowerCase().includes(q) ||
-          g.invoice.toLowerCase().includes(q) ||
-          g.grnNo.toLowerCase().includes(q) ||
-          g.lines.some((l) => (l.hsnCode || '').toLowerCase().includes(q))
-      )
-      .sort((a, b) => (a.dt > b.dt ? -1 : 1))
-      .slice(0, 60);
-  }, [data, invSearch]);
+    const filtered = q
+      ? allSortedInvoiceGroups.filter(
+          (g) =>
+            g.supplier.toLowerCase().includes(q) ||
+            g.invoice.toLowerCase().includes(q) ||
+            g.grnNo.toLowerCase().includes(q) ||
+            g.lines.some((l) => (l.hsnCode || '').toLowerCase().includes(q))
+        )
+      : allSortedInvoiceGroups;
+    return filtered.slice(0, 60);
+  }, [allSortedInvoiceGroups, invSearch]);
 
   const confirmDialog = (
     <ConfirmDialog
@@ -3023,7 +3061,7 @@ export function PurchaseView({
         />
 
         {poDispatchResult ? (
-          <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+          <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4 no-print">
             <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
               <div className="px-5 py-3.5 border-b border-slate-200 bg-gradient-to-r from-emerald-50 via-white to-sky-50 flex items-start justify-between gap-3">
                 <div>
@@ -3558,6 +3596,7 @@ export function PurchaseView({
                 <tbody className="divide-y divide-slate-100">
                   {[...data.purchaseOrders]
                     .sort((a, b) => (a.dt !== b.dt ? (a.dt > b.dt ? -1 : 1) : (b.poNo || '').localeCompare(a.poNo || '')))
+                    .slice(0, poVisibleLimit)
                     .map((po) => {
                       const tot = po.lines.reduce((s, l) => s + Number(l.amount || 0), 0);
                       return (
@@ -3642,6 +3681,29 @@ export function PurchaseView({
                 </tbody>
               </table>
             </div>
+            {data.purchaseOrders.length > poVisibleLimit ? (
+              <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+                <span>
+                  Showing {Math.min(poVisibleLimit, data.purchaseOrders.length)} of {data.purchaseOrders.length} POs
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPoVisibleLimit((n) => n + 80)}
+                    className="font-semibold text-teal-700 hover:underline cursor-pointer"
+                  >
+                    Show More (+80)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPoVisibleLimit(data.purchaseOrders.length)}
+                    className="font-medium text-slate-600 hover:underline cursor-pointer"
+                  >
+                    Show All
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
       </div>
@@ -4827,7 +4889,7 @@ export function PurchaseView({
       </div>
 
       {quickItemOpen ? (
-        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4 no-print">
           <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 bg-gradient-to-r from-teal-50 via-white to-amber-50 flex items-start justify-between gap-3">
               <div>
@@ -5210,7 +5272,7 @@ export function PurchaseView({
       ) : null}
 
       {quickVendorOpen ? (
-        <div className="fixed inset-0 z-[60] bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-[60] bg-slate-900/55 flex items-center justify-center p-4 no-print">
           <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 bg-gradient-to-r from-teal-50 via-white to-indigo-50 flex items-start justify-between gap-3">
               <div>
@@ -5467,7 +5529,7 @@ export function PurchaseView({
       ) : null}
 
       {quickMapOpen ? (
-        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4 no-print">
           <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 bg-gradient-to-r from-indigo-50 via-white to-teal-50 flex items-start justify-between gap-3">
               <div>
@@ -5795,7 +5857,7 @@ export function PurchaseView({
 
       {/* ==================== MULTI-ITEM BULK ADD MODAL ==================== */}
       {bulkAddOpen ? (
-        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4 no-print">
           <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 bg-gradient-to-r from-teal-50 via-white to-emerald-50 flex items-start justify-between gap-3">
               <div>
@@ -5921,7 +5983,7 @@ export function PurchaseView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {bulkFilteredItems.slice(0, 200).map((it) => {
+                    {bulkFilteredItems.slice(0, bulkVisibleLimit).map((it) => {
                       const key = normKey(it.name);
                       const draft = bulkDrafts[key];
                       const defaultUom =
@@ -6040,6 +6102,29 @@ export function PurchaseView({
                     })}
                   </tbody>
                 </table>
+                {bulkFilteredItems.length > bulkVisibleLimit && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-50 border-t border-slate-200 text-xs">
+                    <span className="text-slate-500">
+                      Showing {bulkVisibleLimit} of {bulkFilteredItems.length} items (search narrows instantly)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setBulkVisibleLimit((v) => v + 80)}
+                        className="px-2.5 py-1 rounded border border-teal-300 bg-white text-teal-800 font-medium hover:bg-teal-50"
+                      >
+                        Show More (+80)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBulkVisibleLimit(bulkFilteredItems.length)}
+                        className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 font-medium hover:bg-slate-100"
+                      >
+                        Show All ({bulkFilteredItems.length})
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {(() => {
@@ -6087,7 +6172,7 @@ export function PurchaseView({
 
       {/* ==================== LOAD REQUISITION INTO GRN MODAL ==================== */}
       {reqLoadOpen ? (
-        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4 no-print">
           <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 bg-gradient-to-r from-emerald-50 via-white to-teal-50 flex items-start justify-between gap-3">
               <div>
@@ -6290,7 +6375,7 @@ export function PurchaseView({
           };
 
           return (
-            <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+            <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4 no-print">
               <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
                   <div>

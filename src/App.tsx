@@ -767,12 +767,20 @@ function InventoryAppInner() {
 
   const nonMovingThreshold = useMemo(
     () => (wsData ? getWorkspaceNonMovingThreshold(wsData) : 15),
-    [wsData]
+    [wsData?.workspace.nonMovingThresholdDays]
   );
 
   const nonMovingItems = useMemo(
     () => (wsData ? computeNonMovingItems(wsData, nonMovingThreshold) : []),
-    [wsData, nonMovingThreshold]
+    [
+      wsData?.items,
+      wsData?.openingStock,
+      wsData?.purchases,
+      wsData?.issues,
+      wsData?.wastage,
+      wsData?.stockBaselines,
+      nonMovingThreshold,
+    ]
   );
 
   const nonMovingTotalValue = useMemo(
@@ -881,9 +889,36 @@ function InventoryAppInner() {
           if (!prev || prev.workspace.workspaceId !== selectedWsId) return prev;
           const liveMap = new Map(liveDocs.map((docItem) => [docItem.id, docItem]));
           const preservedOlder = prev.stockRequisitions.filter((oldDoc) => !liveMap.has(oldDoc.id));
+          const merged = [...liveDocs, ...preservedOlder];
+          if (merged.length === prev.stockRequisitions.length) {
+            const prevById = new Map(prev.stockRequisitions.map((d) => [d.id, d]));
+            let identical = true;
+            for (const item of merged) {
+              const old = prevById.get(item.id);
+              if (
+                !old ||
+                old.status !== item.status ||
+                old.workflowStage !== item.workflowStage ||
+                old.consolidatedIntoReqNo !== item.consolidatedIntoReqNo ||
+                old.storeReceivedBy !== item.storeReceivedBy ||
+                old.lines.length !== item.lines.length ||
+                (old.linkedIssueNos?.length || 0) !== (item.linkedIssueNos?.length || 0) ||
+                old.lines.some(
+                  (ol, i) =>
+                    ol.issuedQty !== item.lines[i]?.issuedQty ||
+                    ol.requestedQty !== item.lines[i]?.requestedQty ||
+                    ol.item !== item.lines[i]?.item
+                )
+              ) {
+                identical = false;
+                break;
+              }
+            }
+            if (identical) return prev;
+          }
           return {
             ...prev,
-            stockRequisitions: [...liveDocs, ...preservedOlder],
+            stockRequisitions: merged,
           };
         });
 
@@ -1437,7 +1472,7 @@ function InventoryAppInner() {
           <div
             className={`relative z-10 max-w-sm w-full rounded-xl p-6 text-center shadow-md space-y-3 ${
               loadingOutletHasTirumala
-                ? 'bg-white/85 backdrop-blur-md border border-amber-300/80'
+                ? 'bg-[#fffdf7]/95 border border-amber-300/80'
                 : 'bg-white border border-slate-200'
             }`}
           >
@@ -1577,7 +1612,7 @@ function InventoryAppInner() {
       />
 
       {reqAlert && reqAlert.reqs.length > 0 ? (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4 no-print">
           <div className="bg-white border-2 border-amber-400 rounded-xl max-w-lg w-full shadow-2xl overflow-hidden">
             <div className="bg-gradient-to-r from-amber-50 via-teal-50 to-amber-50 px-5 py-3.5 border-b border-amber-200 flex items-start justify-between gap-3">
               <div className="flex items-start gap-3">
@@ -1718,7 +1753,7 @@ function InventoryAppInner() {
           const storeHref = buildWhatsappHref(wsData.workspace.storeManagerWhatsapp, storeText);
 
           return (
-            <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+            <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4 no-print">
               <div className="bg-white border-2 border-amber-400 rounded-xl max-w-2xl w-full shadow-2xl overflow-hidden">
                 <div className="bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 px-5 py-3.5 border-b border-amber-200 flex items-start justify-between gap-3">
                   <div className="flex items-start gap-3">

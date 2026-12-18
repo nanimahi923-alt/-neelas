@@ -9,13 +9,13 @@ import {
 } from 'lucide-react';
 import type { TabKey, WorkspaceData } from '../types/inventory';
 import {
-  computeItemStockSummary,
+  computeAllStockSummaries,
+  computeAllVendorOutstandings,
   formatINR,
   lotBaseAndRate,
   normKey,
   todayStr,
   vendorInvoiceGroups,
-  vendorOutstanding,
 } from '../utils/fifo';
 import { exportRowsToExcel } from '../utils/sqliteBridge';
 import {
@@ -130,10 +130,11 @@ export function FinancialStatementsView({
       return true;
     };
 
-    // 1. Closing stock as on asOfDt
+    // 1. Closing stock as on asOfDt (uses WeakMap-cached batch summary)
+    const closingSummaries = computeAllStockSummaries(data, asOfDt);
     let closingStockValue = 0;
-    for (const it of data.items) {
-      closingStockValue += computeItemStockSummary(it.name, data, asOfDt).value;
+    for (const sum of closingSummaries.values()) {
+      closingStockValue += sum.value;
     }
 
     // 2. Period Opening Stock
@@ -141,8 +142,9 @@ export function FinancialStatementsView({
     if (isPeriodFiltered) {
       const dayBefore = prevDateStr(activeRange.from);
       if (dayBefore) {
-        for (const it of data.items) {
-          periodOpeningStock += computeItemStockSummary(it.name, data, dayBefore).value;
+        const openSummaries = computeAllStockSummaries(data, dayBefore);
+        for (const sum of openSummaries.values()) {
+          periodOpeningStock += sum.value;
         }
       }
       // Add any opening stock dated inside [from..to]
@@ -423,19 +425,18 @@ export function FinancialStatementsView({
       posBankReceipts -
       (cashPurchasesPaid + vendorPaymentsPaid + operatingExpensesPaid + salaryPaymentsPaid);
 
-    // Liabilities: Sundry Creditors & Staff Salaries Payable / Advances
-    const vendorPayableRows = data.suppliers
-      .map((sup) => ({
-        name: sup.name,
-        outstanding: vendorOutstanding(sup.name, data, asOfDt),
-      }))
-      .filter((v) => Math.abs(v.outstanding) > 0.01)
-      .sort((a, b) => b.outstanding - a.outstanding);
-
-    const sundryCreditorsTotal = data.suppliers.reduce(
-      (s, sup) => s + vendorOutstanding(sup.name, data, asOfDt),
-      0
-    );
+    // Liabilities: Sundry Creditors & Staff Salaries Payable / Advances (single batch lookup)
+    const vendorOutMap = computeAllVendorOutstandings(data, asOfDt);
+    let sundryCreditorsTotal = 0;
+    const vendorPayableRows: { name: string; outstanding: number }[] = [];
+    for (const sup of data.suppliers) {
+      const out = vendorOutMap.get(normKey(sup.name)) || 0;
+      sundryCreditorsTotal += out;
+      if (Math.abs(out) > 0.01) {
+        vendorPayableRows.push({ name: sup.name, outstanding: out });
+      }
+    }
+    vendorPayableRows.sort((a, b) => b.outstanding - a.outstanding);
 
     const allAttendanceEarned = data.attendanceLogs
       .filter((l) => upToAsOf(l.dt))
@@ -523,7 +524,25 @@ export function FinancialStatementsView({
       totalLiabilitiesAndEquity,
       reconciliationDiff,
     };
-  }, [data, activeRange, today]);
+  }, [
+    data.items,
+    data.openingStock,
+    data.purchases,
+    data.purchaseCharges,
+    data.issues,
+    data.wastage,
+    data.stockBaselines,
+    data.posBills,
+    data.departmentSales,
+    data.recipes,
+    data.attendanceLogs,
+    data.expenses,
+    data.vendorTransactions,
+    data.salaryPayments,
+    data.suppliers,
+    activeRange,
+    today,
+  ]);
 
   const handleExportStatements = () => {
     const cols = ['Statement', 'Section', 'Particulars', 'Amount (INR)'];

@@ -122,6 +122,7 @@ export function SearchableItemSelect<T extends SearchableItemOption>({
   }, []);
 
   const { visible: filtered, totalCount: totalMatchCount } = useMemo(() => {
+    if (!open) return { visible: [] as T[], totalCount: items.length };
     const activeQuery = isFiltering ? searchText : '';
     const ranked = rankItemMatches(items, activeQuery, (it) => [
       it.category,
@@ -143,7 +144,7 @@ export function SearchableItemSelect<T extends SearchableItemOption>({
       return { visible: ordered.slice(0, maxResults), totalCount: ordered.length };
     }
     return { visible: ranked.slice(0, maxResults), totalCount: ranked.length };
-  }, [items, searchText, isFiltering, addedSet, maxResults]);
+  }, [open, items, searchText, isFiltering, addedSet, maxResults]);
 
   useEffect(() => {
     if (!open) return;
@@ -185,10 +186,10 @@ export function SearchableItemSelect<T extends SearchableItemOption>({
   };
 
   const displayValue = open ? searchText : value;
-  const remainingCount =
-    addedSet && addedSet.size > 0
-      ? items.filter((it) => !addedSet.has(normKey(it.name))).length
-      : items.length;
+  const remainingCount = useMemo(() => {
+    if (!open || !addedSet || addedSet.size === 0) return items.length;
+    return items.filter((it) => !addedSet.has(normKey(it.name))).length;
+  }, [open, items, addedSet]);
 
   return (
     <div ref={wrapRef} className="relative">

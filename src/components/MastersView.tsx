@@ -23,7 +23,9 @@ import type {
 import { PACK_TYPES, UOM_OPTIONS } from '../types/inventory';
 import { batchWriteSubdocs, clampStr, removeSubdoc, saveSubdoc } from '../services/firestoreService';
 import {
+  buildAllItemBrandsMap,
   collectItemBrands,
+  computeAllVendorOutstandings,
   formatINR,
   formatQty,
   generateId,
@@ -62,6 +64,11 @@ import {
   selectCls,
 } from './UiPrimitives';
 import { rankItemMatches, SearchableItemSelect } from './SearchableItemSelect';
+import {
+  buildPresetRecipePlan,
+  STANDARD_RECIPE_PRESETS,
+  type StandardRecipePreset,
+} from '../utils/starterCatalog';
 
 interface MastersProps {
   activeTab: TabKey;
@@ -274,6 +281,16 @@ export function MastersView({
   const [rlQty, setRlQty] = useState('');
   const [rlUom, setRlUom] = useState('G');
   const [savingRecipe, setSavingRecipe] = useState(false);
+  const [presetPrice, setPresetPrice] = useState('320');
+  const [presetDept, setPresetDept] = useState('');
+  const [presetCreateItems, setPresetCreateItems] = useState(true);
+  const [savingPresetKey, setSavingPresetKey] = useState<string | null>(null);
+
+  const apolloPreset = STANDARD_RECIPE_PRESETS[0];
+  const apolloPresetPlan = useMemo(() => {
+    if (activeTab !== 'masters_recipes') return null;
+    return buildPresetRecipePlan(apolloPreset, data.items, data.recipes);
+  }, [activeTab, apolloPreset, data.items, data.recipes]);
 
   const sortedDepts = useMemo(
     () => [...data.departments].sort((a, b) => a.name.localeCompare(b.name)),
@@ -309,6 +326,11 @@ export function MastersView({
     [data.items]
   );
 
+  const itemBrandsMap = useMemo(
+    () => buildAllItemBrandsMap(data),
+    [data.items, data.openingStock, data.purchases, data.itemVendors]
+  );
+
   const filteredItems = useMemo(() => {
     const preFiltered = sortedItems.filter((it) => {
       if (
@@ -329,13 +351,14 @@ export function MastersView({
     return rankItemMatches(preFiltered, itemSearch, (it) => [
       it.hsnCode,
       it.brand,
-      ...collectItemBrands(it.name, data),
+      ...(itemBrandsMap.get(normKey(it.name)) || []),
       it.category,
       it.subCategory,
     ]);
-  }, [sortedItems, itemSearch, itemCatFilter, itemNatureFilter, data]);
+  }, [sortedItems, itemSearch, itemCatFilter, itemNatureFilter, data.categories, itemBrandsMap]);
 
   const [visibleItemLimit, setVisibleItemLimit] = useState(120);
+  const [visibleVendorLimit, setVisibleVendorLimit] = useState(120);
   useEffect(() => {
     setVisibleItemLimit(120);
   }, [itemSearch, itemCatFilter, itemNatureFilter]);
@@ -346,13 +369,27 @@ export function MastersView({
   );
 
   const misclassifiedItems: ItemAuditSuggestion[] = useMemo(
-    () => detectMisclassifiedItems(sortedItems, data.categories),
-    [sortedItems, data.categories]
+    () =>
+      activeTab === 'masters_items'
+        ? detectMisclassifiedItems(sortedItems, data.categories)
+        : [],
+    [activeTab, sortedItems, data.categories]
   );
 
   const duplicateCategoryGroups: DuplicateCategoryGroup[] = useMemo(
-    () => detectDuplicateCategories(sortedCats, data.items),
-    [sortedCats, data.items]
+    () =>
+      activeTab === 'masters_categories' || activeTab === 'masters_items'
+        ? detectDuplicateCategories(sortedCats, data.items)
+        : [],
+    [activeTab, sortedCats, data.items]
+  );
+
+  const vendorOutstandingMap = useMemo(
+    () =>
+      activeTab === 'masters_vendors'
+        ? computeAllVendorOutstandings(data)
+        : new Map<string, number>(),
+    [activeTab, data.suppliers, data.purchases, data.purchaseCharges, data.vendorTransactions]
   );
 
   const allCategoryNamesForMerge = useMemo(() => {
@@ -1740,6 +1777,66 @@ export function MastersView({
     }
   };
 
+  const handleLoadRecipePresetToForm = (preset: StandardRecipePreset) => {
+    const plan = buildPresetRecipePlan(preset, data.items, data.recipes);
+    setEditingRecipeId(plan.existingRecipe ? plan.existingRecipe.id : null);
+    setRName(preset.name);
+    setRType(preset.recipeType);
+    setRDept(presetDept || plan.existingRecipe?.department || '');
+    setRPrice(
+      presetPrice && Number(presetPrice) > 0
+        ? presetPrice
+        : String(plan.existingRecipe?.sellingPrice ?? preset.defaultSellingPrice)
+    );
+    setRYieldQty(String(preset.yieldQty));
+    setRYieldUom(preset.yieldUom);
+    setRLines(plan.lines);
+    notify(
+      'success',
+      `Loaded "${preset.name}" (${plan.lines.length} ingredients) into editor. Click Save Recipe when ready.`
+    );
+  };
+
+  const handleQuickSaveRecipePreset = async (preset: StandardRecipePreset) => {
+    const plan = buildPresetRecipePlan(preset, data.items, data.recipes);
+    if (plan.existingRecipe) {
+      const ok = await requireAdminApproval('Edit Recipe', preset.name);
+      if (!ok) return;
+    }
+    setSavingPresetKey(preset.key);
+    try {
+      let createdItemsCount = 0;
+      if (presetCreateItems && plan.missingItemOps.length > 0) {
+        await batchWriteSubdocs(wsId, plan.missingItemOps);
+        createdItemsCount = plan.missingItemOps.length;
+      }
+      const docId = plan.existingRecipe
+        ? plan.existingRecipe.id
+        : sanitizeDocId(`rec_${normKey(preset.name)}`);
+      const sellingPriceNum = Number(presetPrice || preset.defaultSellingPrice || 0);
+      const payload: Record<string, unknown> = {
+        name: clampStr(preset.name, 160),
+        department: clampStr(presetDept || plan.existingRecipe?.department || '', 120),
+        sellingPrice: Number.isFinite(sellingPriceNum) && sellingPriceNum >= 0 ? sellingPriceNum : preset.defaultSellingPrice,
+        recipeType: preset.recipeType,
+        yieldQty: preset.yieldQty,
+        yieldUom: clampStr(preset.yieldUom, 40),
+        lines: plan.lines.slice(0, 100),
+      };
+      if (!plan.existingRecipe) payload.legacyId = nextLegacyId(data.recipes);
+      await saveSubdoc(wsId, 'recipes', docId, payload, Boolean(plan.existingRecipe));
+      notify(
+        'success',
+        createdItemsCount > 0
+          ? `Added "${preset.name}" to Recipe Master & created ${createdItemsCount} raw item(s) in Item Master.`
+          : `${plan.existingRecipe ? 'Updated' : 'Added'} "${preset.name}" (${plan.lines.length} ingredients) in Recipe Master.`
+      );
+      await onReload();
+    } finally {
+      setSavingPresetKey(null);
+    }
+  };
+
   const requestDelete = (
     title: string,
     sub: Parameters<typeof removeSubdoc>[1],
@@ -1775,7 +1872,7 @@ export function MastersView({
 
   const mergeCheckedCount = duplicateCategoryGroups.filter((g) => mergeChecked[g.groupKey]).length;
   const mergeDuplicatesModal = mergeModalOpen ? (
-    <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+    <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4 no-print">
       <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3 bg-gradient-to-r from-amber-50 via-white to-teal-50">
           <div>
@@ -2585,8 +2682,8 @@ export function MastersView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredVendors.map((v) => {
-                      const out = vendorOutstanding(v.name, data);
+                    {filteredVendors.slice(0, visibleVendorLimit).map((v) => {
+                      const out = vendorOutstandingMap.get(normKey(v.name)) || 0;
                       return (
                         <tr key={v.id} className="hover:bg-slate-50/70">
                           <td className="px-4 py-2.5">
@@ -2641,6 +2738,29 @@ export function MastersView({
                   </tbody>
                 </table>
               </div>
+              {filteredVendors.length > visibleVendorLimit ? (
+                <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+                  <span>
+                    Showing {Math.min(visibleVendorLimit, filteredVendors.length)} of {filteredVendors.length} vendors
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleVendorLimit((n) => n + 120)}
+                      className="font-semibold text-teal-700 hover:underline cursor-pointer"
+                    >
+                      Show More (+120)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisibleVendorLimit(filteredVendors.length)}
+                      className="font-medium text-slate-600 hover:underline cursor-pointer"
+                    >
+                      Show All
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             {selectedLedgerVendor ? (
@@ -3258,7 +3378,7 @@ export function MastersView({
                       <td className="px-3 py-2.5">
                         <div className="font-medium text-slate-900">{it.name}</div>
                         {(() => {
-                          const allBrands = collectItemBrands(it.name, data);
+                          const allBrands = itemBrandsMap.get(normKey(it.name)) || [];
                           if (!allBrands.length) return null;
                           return (
                             <div className="flex flex-wrap gap-1 mt-0.5">
@@ -3808,6 +3928,96 @@ export function MastersView({
         title="Recipe Master (Menu & Sub-Recipes)"
         subtitle="Define standardized dish recipes and prep sub-recipes with ingredient quantities and yields."
       />
+      {apolloPresetPlan ? (
+        <div className="mb-6 bg-amber-50/80 border border-amber-200 rounded-lg p-4">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-700" />
+                <span className="text-sm font-semibold text-slate-900">
+                  Standard Recipe Preset: {apolloPreset.name}
+                </span>
+                <span
+                  className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                    apolloPresetPlan.existingRecipe
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-white border-amber-300 text-amber-900'
+                  }`}
+                >
+                  {apolloPresetPlan.existingRecipe ? 'Saved in Software' : 'Ready to Add (1-Click)'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-700">{apolloPreset.subtitle}</p>
+              <p className="text-xs text-slate-600">
+                <strong className="text-slate-800">{apolloPresetPlan.lines.length} ingredients</strong> ·{' '}
+                {apolloPresetPlan.matchedCount} matched in Item Master
+                {apolloPresetPlan.missingItemNames.length > 0
+                  ? ` · ${apolloPresetPlan.missingItemNames.length} new raw item(s): ${apolloPresetPlan.missingItemNames.slice(0, 5).join(', ')}${apolloPresetPlan.missingItemNames.length > 5 ? '...' : ''}`
+                  : ' · All raw items already exist in Item Master'}
+              </p>
+              {apolloPresetPlan.missingItemNames.length > 0 ? (
+                <label className="inline-flex items-center gap-2 pt-1 text-xs text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={presetCreateItems}
+                    onChange={(e) => setPresetCreateItems(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  Auto-create {apolloPresetPlan.missingItemNames.length} missing raw ingredient(s) in Item Master (for stock &amp; FIFO costing)
+                </label>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-end gap-2.5 shrink-0">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Department</label>
+                <select
+                  className={`${selectCls} bg-white h-9 text-xs min-w-[140px]`}
+                  value={presetDept}
+                  onChange={(e) => setPresetDept(e.target.value)}
+                >
+                  <option value="">Kitchen / Any</option>
+                  {sortedDepts.map((d) => (
+                    <option key={d.id} value={d.name}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Selling Price (₹)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  className={`${inputCls} bg-white h-9 text-xs w-24 num`}
+                  value={presetPrice}
+                  onChange={(e) => setPresetPrice(e.target.value)}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => handleLoadRecipePresetToForm(apolloPreset)}
+                className={btnSecondaryCls}
+              >
+                Load into Editor
+              </button>
+              <button
+                type="button"
+                disabled={savingPresetKey === apolloPreset.key}
+                onClick={() => handleQuickSaveRecipePreset(apolloPreset)}
+                className={btnPrimaryCls}
+              >
+                <Plus className="w-4 h-4" />
+                {savingPresetKey === apolloPreset.key
+                  ? 'Saving...'
+                  : apolloPresetPlan.existingRecipe
+                  ? 'Update Preset in Software'
+                  : 'Add APOLLO FISH STARTER Now'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         <form
           onSubmit={handleSaveRecipe}
