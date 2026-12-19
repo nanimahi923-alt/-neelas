@@ -460,7 +460,12 @@ function sendGeminiError(res: Response, err: unknown) {
 
 async function createApp() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
+  app.use('/api', (_req: Request, res: Response, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
@@ -613,6 +618,10 @@ async function createApp() {
       return;
     }
     res.json(audio);
+  });
+
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   if (!IS_PROD) {

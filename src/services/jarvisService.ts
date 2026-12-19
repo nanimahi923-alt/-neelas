@@ -306,6 +306,42 @@ export function buildJarvisWorkspaceContext(
   return ctx;
 }
 
+export async function checkJarvisBackendHealth(): Promise<{ ok: boolean; reason?: string }> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: false, reason: 'Offline' };
+  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch('/api/health', {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (res.status === 405 || res.status === 404 || contentType.includes('text/html')) {
+      return {
+        ok: false,
+        reason:
+          'Ee link lo Jarvis AI backend server active ledu (405 / static app). Latest update ni Publish chesi malli open cheyandi, leda Development App link lo try cheyandi.',
+      };
+    }
+    if (!res.ok) {
+      return { ok: false, reason: `Jarvis server unavailable (${res.status}).` };
+    }
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; geminiConfigured?: boolean };
+    if (json.ok && json.geminiConfigured === false) {
+      return { ok: false, reason: 'Jarvis server key configure avaledu.' };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: true };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 async function postJsonWithRetry<T>(url: string, body: unknown): Promise<T> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw new Error('Internet offline. Please connect to WiFi or mobile data to use Jarvis AI.');
@@ -319,9 +355,22 @@ async function postJsonWithRetry<T>(url: string, body: unknown): Promise<T> {
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
         body: JSON.stringify(body),
         signal: controller.signal,
       });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.status === 405) {
+        throw new Error(
+          'Jarvis server error (405): Ee link static version ga run avutundi (backend server active ledu). AI Studio lo latest update ni Publish chesi kotha link open cheyandi, leda Development App link vaadandi.'
+        );
+      }
+      if (contentType.includes('text/html')) {
+        throw new Error(
+          'Jarvis backend reachable kaadu (session expire ayindi leda static link). Page okasari full refresh chesi malli login ayyi try cheyandi.'
+        );
+      }
       const data = (await res.json().catch(() => ({}))) as T & { error?: string };
       if (!res.ok) {
         if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {

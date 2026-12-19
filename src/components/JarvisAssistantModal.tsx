@@ -21,6 +21,7 @@ import { clampStr, saveSubdoc } from '../services/firestoreService';
 import { nextLegacyId, normKey, sanitizeDocId } from '../utils/fifo';
 import {
   buildJarvisWorkspaceContext,
+  checkJarvisBackendHealth,
   sendJarvisCloudMessage,
   sendJarvisCloudVoice,
   sendJarvisLocalOpenJarvisMessage,
@@ -271,6 +272,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [loadingAudioId, setLoadingAudioId] = useState<string | null>(null);
   const [autoplayBlockedMsgId, setAutoplayBlockedMsgId] = useState<string | null>(null);
+  const [backendWarning, setBackendWarning] = useState<string | null>(null);
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const playbackCtxRef = useRef<AudioContext | null>(null);
@@ -416,8 +418,23 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
       stopAllAudio();
       setAutoplayBlockedMsgId(null);
       setMicError(null);
+      setBackendWarning(null);
+      return;
     }
-  }, [open]);
+    if (engineMode !== 'CLOUD') {
+      setBackendWarning(null);
+      return;
+    }
+    let cancelled = false;
+    void checkJarvisBackendHealth().then((status) => {
+      if (!cancelled) {
+        setBackendWarning(status.ok ? null : status.reason || null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, engineMode]);
 
   useEffect(() => {
     return () => {
@@ -1262,6 +1279,13 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
 
         {/* Chat Area */}
         <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-4">
+          {backendWarning && engineMode === 'CLOUD' ? (
+            <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+              <div className="flex-1 leading-relaxed">{backendWarning}</div>
+            </div>
+          ) : null}
+
           {messages.length === 0 ? (
             <div className="space-y-4">
               <div className="bg-teal-50/70 border border-teal-200 rounded-lg p-3.5 text-xs text-slate-700">
