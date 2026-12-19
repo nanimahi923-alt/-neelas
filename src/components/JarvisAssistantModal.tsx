@@ -7,7 +7,10 @@ import {
   CheckCircle2,
   Cpu,
   Globe,
+  Maximize2,
   Mic,
+  Minimize2,
+  Radio,
   Send,
   Sparkles,
   Square,
@@ -94,6 +97,18 @@ function pickRecorderMimeType(): string {
     }
   }
   return '';
+}
+
+function isStopVoicePhrase(raw: string): boolean {
+  const s = raw.toLowerCase().trim().replace(/[.!?,]/g, ' ');
+  return (
+    /\b(stop jarvis|jarvis stop|bye jarvis|stop listening|aapey|aapeyi|band chey|bandh chey|close jarvis)\b/.test(
+      s
+    ) ||
+    s === 'stop' ||
+    s === 'bye' ||
+    s === 'exit'
+  );
 }
 
 function base64ToArrayBuffer(base64: string): ArrayBuffer {
@@ -273,6 +288,8 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
   const [loadingAudioId, setLoadingAudioId] = useState<string | null>(null);
   const [autoplayBlockedMsgId, setAutoplayBlockedMsgId] = useState<string | null>(null);
   const [backendWarning, setBackendWarning] = useState<string | null>(null);
+  const [handsFree, setHandsFree] = useState(false);
+  const [minimized, setMinimized] = useState(false);
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const playbackCtxRef = useRef<AudioContext | null>(null);
@@ -289,6 +306,26 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
   const recordTimerRef = useRef<number | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const handsFreeRef = useRef(false);
+  const openRef = useRef(open);
+  const messagesRef = useRef<JarvisMessage[]>(messages);
+  const voiceErrorStreakRef = useRef(0);
+  const handsFreeRestartTimerRef = useRef<number | null>(null);
+  const startRecordingRef = useRef<(() => Promise<void>) | null>(null);
+  const skipSilenceResendRef = useRef(false);
+
+  useEffect(() => {
+    handsFreeRef.current = handsFree;
+  }, [handsFree]);
+
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   useEffect(() => {
     try {
@@ -397,8 +434,54 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
     setSpeechDetected(false);
   };
 
+  const clearHandsFreeTimer = () => {
+    if (handsFreeRestartTimerRef.current) {
+      window.clearTimeout(handsFreeRestartTimerRef.current);
+      handsFreeRestartTimerRef.current = null;
+    }
+  };
+
+  const scheduleNextHandsFreeListen = (delayMs = 450) => {
+    clearHandsFreeTimer();
+    if (!handsFreeRef.current || !openRef.current) return;
+    handsFreeRestartTimerRef.current = window.setTimeout(() => {
+      handsFreeRestartTimerRef.current = null;
+      if (!handsFreeRef.current || !openRef.current) return;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') return;
+      void startRecordingRef.current?.();
+    }, delayMs);
+  };
+
+  const stopHandsFree = () => {
+    handsFreeRef.current = false;
+    setHandsFree(false);
+    setMinimized(false);
+    clearHandsFreeTimer();
+    discardRecordingRef.current = true;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    cleanupRecorder();
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    stopAllAudio();
+  };
+
   useEffect(() => {
     if (!open) {
+      handsFreeRef.current = false;
+      setHandsFree(false);
+      setMinimized(false);
+      clearHandsFreeTimer();
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         discardRecordingRef.current = true;
         try {
@@ -438,6 +521,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
 
   useEffect(() => {
     return () => {
+      clearHandsFreeTimer();
       revokeActiveBlobUrl();
     };
   }, []);
@@ -514,6 +598,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
       src.onended = () => {
         if (playbackSourceRef.current === src) playbackSourceRef.current = null;
         setSpeakingId(null);
+        scheduleNextHandsFreeListen(450);
       };
       playbackSourceRef.current = src;
       setSpeakingId(msgId);
@@ -545,10 +630,12 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
         el.onended = () => {
           setSpeakingId(null);
           revokeActiveBlobUrl();
+          scheduleNextHandsFreeListen(450);
         };
         el.onerror = () => {
           setSpeakingId(null);
           revokeActiveBlobUrl();
+          scheduleNextHandsFreeListen(600);
         };
         setSpeakingId(msgId);
         await el.play();
@@ -565,18 +652,29 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
     setAutoplayBlockedMsgId(msgId);
     if (fallbackText) {
       speakViaBrowserSynthesis(msgId, fallbackText);
+    } else {
+      scheduleNextHandsFreeListen(600);
     }
   };
 
   const speakViaBrowserSynthesis = (msgId: string, text: string) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      scheduleNextHandsFreeListen(500);
+      return;
+    }
     window.speechSynthesis.cancel();
     const clean = text.replace(/[*_`#>]/g, ' ').replace(/₹/g, 'rupees ').trim();
     const utter = new SpeechSynthesisUtterance(clean);
     utter.lang = 'en-IN';
     utter.onstart = () => setAutoplayBlockedMsgId(null);
-    utter.onend = () => setSpeakingId(null);
-    utter.onerror = () => setSpeakingId(null);
+    utter.onend = () => {
+      setSpeakingId(null);
+      scheduleNextHandsFreeListen(450);
+    };
+    utter.onerror = () => {
+      setSpeakingId(null);
+      scheduleNextHandsFreeListen(600);
+    };
     setSpeakingId(msgId);
     window.speechSynthesis.speak(utter);
   };
@@ -687,7 +785,10 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
       const audioBase64 = wavConverted ? wavConverted.base64 : await blobToBase64(blob);
       const sendMime = wavConverted ? wavConverted.mimeType : mimeType;
       const nextHistory: JarvisChatTurn[] = [
-        ...messages.filter((m) => !m.error).slice(-8).map((m) => ({ role: m.role, text: m.text })),
+        ...messagesRef.current
+          .filter((m) => !m.error)
+          .slice(-8)
+          .map((m) => ({ role: m.role, text: m.text })),
       ];
 
       const res = await sendJarvisCloudVoice(
@@ -695,9 +796,23 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
         sendMime,
         nextHistory,
         workspaceContext,
-        autoSpeak,
+        autoSpeak || handsFreeRef.current,
         voiceName
       );
+
+      voiceErrorStreakRef.current = 0;
+
+      if (res.transcript && isStopVoicePhrase(res.transcript)) {
+        const stopId = `a_${Date.now()}`;
+        setMessages((prev) => [
+          ...prev,
+          { id: `u_${Date.now()}`, role: 'user', text: res.transcript!, fromVoice: true },
+          { id: stopId, role: 'assistant', text: 'Okay, Hands-Free voice mode stop chesanu!' },
+        ]);
+        stopHandsFree();
+        notify('info', 'Hands-Free Voice Mode stopped.');
+        return;
+      }
 
       const userId = `u_${Date.now()}`;
       const assistantId = `a_${Date.now() + 1}`;
@@ -721,15 +836,29 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
         },
       ]);
 
-      if (autoSpeak) {
+      // In Hands-Free Voice Mode, automatically jump to the requested page and minimize to the floating Voice Pill!
+      if (
+        handsFreeRef.current &&
+        res.suggestedTab &&
+        res.suggestedTab !== activeTab &&
+        allowedTabs.has(res.suggestedTab)
+      ) {
+        onNavigate(res.suggestedTab);
+        setMinimized(true);
+      }
+
+      if (autoSpeak || handsFreeRef.current) {
         if (res.audioBase64) {
           void playBase64Wav(assistantId, res.audioBase64, res.audioMimeType || 'audio/wav', res.reply);
         } else {
           speakViaBrowserSynthesis(assistantId, res.reply);
         }
+      } else {
+        scheduleNextHandsFreeListen(500);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not process voice message.';
+      voiceErrorStreakRef.current += 1;
       setMessages((prev) => [
         ...prev,
         {
@@ -739,6 +868,14 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
           error: true,
         },
       ]);
+      if (handsFreeRef.current) {
+        if (voiceErrorStreakRef.current >= 2) {
+          stopHandsFree();
+          notify('error', 'Hands-Free paused due to repeated connection errors.');
+        } else {
+          scheduleNextHandsFreeListen(1500);
+        }
+      }
     } finally {
       setProcessingVoice(false);
     }
@@ -858,11 +995,21 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
       recorder.onstop = () => {
         const chunks = [...audioChunksRef.current];
         const discarded = discardRecordingRef.current;
+        const skippedSilentLoop = skipSilenceResendRef.current;
+        skipSilenceResendRef.current = false;
         cleanupRecorder();
+        if (skippedSilentLoop) {
+          scheduleNextHandsFreeListen(250);
+          return;
+        }
         if (discarded || chunks.length === 0) return;
         const blob = new Blob(chunks, { type: actualMime });
         if (blob.size < 200) {
-          setMicError('Recording chala short ga undi. Speak tap chesi 1–2 seconds matladandi.');
+          if (handsFreeRef.current) {
+            scheduleNextHandsFreeListen(350);
+          } else {
+            setMicError('Recording chala short ga undi. Speak tap chesi 1–2 seconds matladandi.');
+          }
           return;
         }
         window.setTimeout(() => {
@@ -881,7 +1028,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
       setSpeechDetected(false);
       setMicLevel(0);
 
-      // Web Audio live RMS level meter + smart auto-stop after 1.7s of silence once user finishes speaking
+      // Web Audio live RMS level meter + smart auto-stop after 1.6s of silence once user finishes speaking
       const recordingStartedAt = Date.now();
       try {
         const AudioCtx =
@@ -918,10 +1065,10 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
                 setSpeechDetected(true);
               }
               silenceSinceRef.current = null;
-            } else if (speechActiveRef.current && elapsed > 1200) {
+            } else if (speechActiveRef.current && elapsed > 1100) {
               if (silenceSinceRef.current === null) {
                 silenceSinceRef.current = Date.now();
-              } else if (Date.now() - silenceSinceRef.current >= 1700) {
+              } else if (Date.now() - silenceSinceRef.current >= 1600) {
                 if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
                   mediaRecorderRef.current.stop();
                 }
@@ -935,11 +1082,14 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
 
       recordTimerRef.current = window.setInterval(() => {
         setRecordSeconds((s) => {
-          if (s + 1 >= 45) {
+          if (s + 1 >= 40) {
+            if (handsFreeRef.current && !speechActiveRef.current) {
+              skipSilenceResendRef.current = true;
+            }
             if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
               mediaRecorderRef.current.stop();
             }
-            return 45;
+            return 40;
           }
           return s + 1;
         });
@@ -950,9 +1100,33 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
         errName === 'NotAllowedError' || errName === 'PermissionDeniedError'
           ? 'Microphone permission blocked! Phone browser lo site settings / address bar lock icon tap chesi Microphone Allow cheyandi.'
           : 'Phone microphone start avvaledu. Browser permissions check cheyandi leda kinda type cheyandi.';
+      handsFreeRef.current = false;
+      setHandsFree(false);
+      setMinimized(false);
       setMicError(msg);
       notify('error', msg);
       cleanupRecorder();
+    }
+  };
+
+  startRecordingRef.current = async () => {
+    if (recording || sending || processingVoice) return;
+    await handleToggleTalk();
+  };
+
+  const handleToggleHandsFree = async () => {
+    if (handsFree) {
+      stopHandsFree();
+      return;
+    }
+    setMicError(null);
+    if (!autoSpeak) setAutoSpeak(true);
+    voiceErrorStreakRef.current = 0;
+    handsFreeRef.current = true;
+    setHandsFree(true);
+    unlockMobileAudio();
+    if (!recording && !sending && !processingVoice) {
+      await handleToggleTalk();
     }
   };
 
@@ -1068,31 +1242,95 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
     speakViaBrowserSynthesis(msg.id, msg.text);
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-2 sm:p-4 no-print">
-      <audio ref={audioElRef} playsInline className="hidden" />
+  const lastAssistantMsg = [...messages].reverse().find((m) => m.role === 'assistant');
+  const voicePhaseLabel = processingVoice || sending
+    ? 'Thinking...'
+    : speakingId
+    ? 'Speaking...'
+    : recording
+    ? speechDetected
+      ? 'Listening...'
+      : 'Speak now...'
+    : handsFree
+    ? 'Ready...'
+    : 'Paused';
 
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl h-[90vh] max-h-[840px] shadow-2xl flex flex-col overflow-hidden">
-        {/* Header */}
-        <div className="px-4 sm:px-5 py-3 border-b border-slate-200 bg-gradient-to-r from-teal-50 via-white to-amber-50 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
-              <Bot className="w-5 h-5" />
+  return (
+    <>
+      <audio ref={audioElRef} playsInline className="hidden" />
+      {minimized ? (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[94vw] max-w-md no-print">
+          <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-slate-900 text-white shadow-2xl border border-teal-500/60">
+            <div
+              className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+                recording
+                  ? 'bg-red-600 animate-pulse'
+                  : speakingId
+                  ? 'bg-emerald-600'
+                  : 'bg-teal-600'
+              }`}
+            >
+              {handsFree ? <Radio className="w-4 h-4" /> : <Bot className="w-4 h-4" />}
             </div>
-            <div className="min-w-0">
+            <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">
-                <h2 className="text-sm sm:text-base font-bold text-slate-900 truncate">
-                  Neela&apos;s Jarvis AI
-                </h2>
-                <span className="px-2 py-0.5 text-[10px] font-semibold rounded bg-teal-100 text-teal-800 border border-teal-200">
-                  {engineMode === 'LOCAL_OPENJARVIS' ? 'Local OpenJarvis' : 'Voice + Cloud AI'}
+                <span className="text-xs font-bold truncate">
+                  Jarvis · {voicePhaseLabel}
                 </span>
+                {recording ? (
+                  <div className="w-12 h-1.5 rounded-full bg-white/20 overflow-hidden shrink-0">
+                    <div
+                      className="h-full bg-red-300 transition-all duration-100"
+                      style={{ width: `${Math.max(12, micLevel)}%` }}
+                    />
+                  </div>
+                ) : null}
               </div>
-              <p className="text-[11px] sm:text-xs text-slate-500 truncate">
-                Tap mic to speak in Telugu / English — Jarvis listens and talks back aloud
+              <p className="text-[11px] text-slate-300 truncate">
+                {lastAssistantMsg?.text || 'Say any command (e.g. "Vendor payments open chey")'}
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => setMinimized(false)}
+              title="Open Jarvis chat"
+              className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={stopHandsFree}
+              title="Stop voice mode"
+              className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-[11px] font-semibold text-white cursor-pointer shrink-0"
+            >
+              Stop
+            </button>
           </div>
+        </div>
+      ) : (
+        <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-2 sm:p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl h-[90vh] max-h-[840px] shadow-2xl flex flex-col overflow-hidden">
+            {/* Header */}
+            <div className="px-4 sm:px-5 py-3 border-b border-slate-200 bg-gradient-to-r from-teal-50 via-white to-amber-50 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
+                  <Bot className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                      Neela&apos;s Jarvis AI
+                    </h2>
+                    <span className="px-2 py-0.5 text-[10px] font-semibold rounded bg-teal-100 text-teal-800 border border-teal-200">
+                      {engineMode === 'LOCAL_OPENJARVIS' ? 'Local OpenJarvis' : 'Voice + Cloud AI'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] sm:text-xs text-slate-500 truncate">
+                    Start Hands-Free once — operate by voice in Telugu / English
+                  </p>
+                </div>
+              </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
@@ -1159,6 +1397,16 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
                 className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-md cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
+              </button>
+            ) : null}
+            {handsFree ? (
+              <button
+                type="button"
+                onClick={() => setMinimized(true)}
+                title="Minimize to floating voice bar"
+                className="p-1.5 text-teal-700 hover:text-teal-900 hover:bg-teal-50 rounded-md cursor-pointer"
+              >
+                <Minimize2 className="w-4 h-4" />
               </button>
             ) : null}
             <button
@@ -1452,30 +1700,50 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
             </div>
           ) : null}
 
-          {/* Primary Tap-to-Talk Bar */}
-          <div className="flex items-center gap-2">
+          {/* Hands-Free Continuous Voice + Manual Mic Bar */}
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleToggleHandsFree()}
+              className={`flex-1 min-w-[180px] flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                handsFree
+                  ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                  : 'bg-teal-700 text-white hover:bg-teal-800'
+              }`}
+            >
+              {handsFree ? (
+                <>
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-200 animate-ping" />
+                  <Radio className="w-4 h-4" />
+                  <span>Hands-Free ON ({voicePhaseLabel}) — Stop</span>
+                </>
+              ) : (
+                <>
+                  <Radio className="w-4 h-4" />
+                  <span>Start Hands-Free Voice Mode</span>
+                </>
+              )}
+            </button>
+
             <button
               type="button"
               disabled={sending || processingVoice}
               onClick={() => void handleToggleTalk()}
-              className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+              className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
                 recording
-                  ? 'bg-red-600 text-white hover:bg-red-700'
-                  : 'bg-teal-700 text-white hover:bg-teal-800'
+                  ? 'bg-red-600 border-red-700 text-white hover:bg-red-700'
+                  : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
               }`}
             >
               {recording ? (
                 <>
-                  <span className="w-2.5 h-2.5 rounded-full bg-white animate-ping" />
                   <Square className="w-3.5 h-3.5 fill-current" />
-                  <span>
-                    Send Voice Now ({recordSeconds}s)
-                  </span>
+                  <span>Send ({recordSeconds}s)</span>
                 </>
               ) : (
                 <>
-                  <Mic className="w-4 h-4" />
-                  <span>Tap to Speak to Jarvis (Telugu / English)</span>
+                  <Mic className="w-4 h-4 text-teal-700" />
+                  <span>Speak Once</span>
                 </>
               )}
             </button>
@@ -1491,6 +1759,11 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
               </button>
             ) : null}
           </div>
+          {handsFree ? (
+            <p className="text-[11px] text-emerald-800 text-center font-medium">
+              Continuous voice active — Telugu / English lo direct ga matladandi. Page open cheyyalante &quot;Vendor payments open chey&quot; anandi, aapalante &quot;Stop Jarvis&quot; anandi.
+            </p>
+          ) : null}
 
           {/* Optional Text Input */}
           <form
@@ -1520,5 +1793,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
         </div>
       </div>
     </div>
+      )}
+    </>
   );
 };
