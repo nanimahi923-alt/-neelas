@@ -66,16 +66,28 @@ export function CurrentStockView({
   requireAdminApproval,
   notify,
   onReload,
+  initialSearch,
+  initialSearchKey,
 }: {
   data: WorkspaceData;
   requireAdminApproval?: (action: string, detail?: string) => Promise<boolean>;
   notify?: (kind: 'success' | 'error' | 'info', text: string) => void;
   onReload?: () => Promise<void>;
+  initialSearch?: string;
+  initialSearchKey?: number;
 }) {
   const [asof, setAsof] = useState('');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(initialSearch || '');
   const [catFilter, setCatFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
+
+  React.useEffect(() => {
+    if (initialSearchKey && typeof initialSearch === 'string') {
+      setSearch(initialSearch);
+      setCatFilter('ALL');
+      setStatusFilter('ALL');
+    }
+  }, [initialSearch, initialSearchKey]);
 
   // Reconcile modal for negative stock items
   const [fixTarget, setFixTarget] = useState<{

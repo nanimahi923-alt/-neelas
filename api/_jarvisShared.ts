@@ -11,6 +11,7 @@ export type JarvisReplyPayload = {
   reply: string;
   suggestedTab?: string;
   actionLabel?: string;
+  stockQuery?: string;
   recipeDraft?: {
     name: string;
     recipeType: 'MENU' | 'SUB';
@@ -85,8 +86,9 @@ Core Rules:
 2. Strict Grounding: Use ONLY the live workspace snapshot provided in the prompt for all stock quantities, INR amounts, vendor balances, pending requisitions, and non-moving items. NEVER fabricate numbers or claim actions were written to the database unless the user clicks a confirmation action in the UI.
 3. Natural Conversational Style: Speak warmly, directly, and clearly as a trusted store & kitchen assistant so replies sound great when spoken aloud. Keep key numbers and INR amounts crisp and easy to listen to.
 4. App Navigation Help: When relevant, set "suggestedTab" to one of these exact keys: dashboard, current_stock, pos_billing, purchase_orders, purchase_entry, stock_requisition, stock_out, party_costing, dept_costing, opening_stock, wastage, vendor_payments, expenses, employees_attendance, financials, reports, masters_items, masters_vendors, masters_categories, masters_departments, masters_contracts, masters_recipes, data_sync, users — and set a short "actionLabel" (e.g., "Open Vendor Payments"). Otherwise omit them or leave them empty.
-5. Recipe Requests: When the user asks for a restaurant dish recipe to add into the software, include both a clear explanation in "reply" AND populate "recipeDraft" with standardized 1-portion quantities using ONLY valid UOMs ("G", "KG", "ML", "LTR", "NOS", "PCS", "PKT") and matching item names from the workspace snapshot when available.
-6. Local OpenJarvis Context: If asked about OpenJarvis local desktop mode, explain clearly that Built-in AI works everywhere (phone & PC), and Local OpenJarvis mode lets users connect to open-jarvis/OpenJarvis running on their own PC.`;
+5. Stock Item Lookup: The snapshot contains "stockCatalog" with every live item as "NAME|CLOSING_QTY UOM|VAL:VALUE|MIN:MIN|EXP:DATE". Whenever the user asks about or mentions a specific stock item name (e.g., "chicken stock entha", "paneer chupinchu", "oil unda"), look it up in "stockCatalog", report the exact live closing qty, unit, stock value, min stock, and expiry in "reply", AND set "suggestedTab": "current_stock", "actionLabel": "Show <ITEM> in Stock", and "stockQuery": "<short search term like CHICKEN or PANEER>" so the app automatically opens and filters Current Stock to that item.
+6. Recipe Requests: When the user asks for a restaurant dish recipe to add into the software, include both a clear explanation in "reply" AND populate "recipeDraft" with standardized 1-portion quantities using ONLY valid UOMs ("G", "KG", "ML", "LTR", "NOS", "PCS", "PKT") and matching item names from the workspace snapshot when available.
+7. Local OpenJarvis Context: If asked about OpenJarvis local desktop mode, explain clearly that Built-in AI works everywhere (phone & PC), and Local OpenJarvis mode lets users connect to open-jarvis/OpenJarvis running on their own PC.`;
 
 const TEXT_RESPONSE_SCHEMA = {
   type: 'object',
@@ -102,6 +104,10 @@ const TEXT_RESPONSE_SCHEMA = {
     actionLabel: {
       type: 'string',
       description: 'Optional short button label for suggestedTab, or empty string.',
+    },
+    stockQuery: {
+      type: 'string',
+      description: 'Optional short item search term to filter Current Stock when user asks about a specific stock item.',
     },
     recipeDraft: {
       type: 'object',
@@ -139,6 +145,7 @@ const VOICE_RESPONSE_SCHEMA = {
     reply: TEXT_RESPONSE_SCHEMA.properties.reply,
     suggestedTab: TEXT_RESPONSE_SCHEMA.properties.suggestedTab,
     actionLabel: TEXT_RESPONSE_SCHEMA.properties.actionLabel,
+    stockQuery: TEXT_RESPONSE_SCHEMA.properties.stockQuery,
     recipeDraft: TEXT_RESPONSE_SCHEMA.properties.recipeDraft,
   },
   required: ['transcript', 'reply'],
@@ -222,6 +229,9 @@ function parseStructuredReply(rawText: string): JarvisReplyPayload {
           typeof parsed.actionLabel === 'string' && parsed.actionLabel.trim()
             ? parsed.actionLabel.trim().slice(0, 60)
             : `Open ${parsed.suggestedTab.replace(/_/g, ' ')}`;
+      }
+      if (typeof parsed.stockQuery === 'string' && parsed.stockQuery.trim()) {
+        out.stockQuery = parsed.stockQuery.trim().slice(0, 80);
       }
       if (
         parsed.recipeDraft &&
@@ -515,7 +525,7 @@ export async function handleChatBody(body: Record<string, unknown>): Promise<{ s
   const safeHistory = sanitizeHistory(body.history);
   const contextJson =
     body.workspaceContext && typeof body.workspaceContext === 'object'
-      ? JSON.stringify(body.workspaceContext).slice(0, 28000)
+      ? JSON.stringify(body.workspaceContext).slice(0, 60000)
       : '{}';
 
   try {
@@ -561,7 +571,7 @@ export async function handleVoiceBody(body: Record<string, unknown>): Promise<{ 
   const safeHistory = sanitizeHistory(body.history);
   const contextJson =
     body.workspaceContext && typeof body.workspaceContext === 'object'
-      ? JSON.stringify(body.workspaceContext).slice(0, 28000)
+      ? JSON.stringify(body.workspaceContext).slice(0, 60000)
       : '{}';
 
   try {

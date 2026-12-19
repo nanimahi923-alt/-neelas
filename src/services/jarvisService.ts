@@ -28,6 +28,7 @@ export interface JarvisResponse {
   transcript?: string;
   suggestedTab?: TabKey;
   actionLabel?: string;
+  stockQuery?: string;
   recipeDraft?: JarvisRecipeDraft;
   audioBase64?: string;
   audioMimeType?: string;
@@ -89,6 +90,7 @@ export interface JarvisWorkspaceContext {
   }[];
   savedRecipeNames: string[];
   sampleItemNames: string[];
+  stockCatalog: string[];
 }
 
 function addDaysStr(baseYmd: string, days: number): string {
@@ -120,18 +122,26 @@ export function buildJarvisWorkspaceContext(
   let totalStockValuation = 0;
   const lowStockItems: JarvisWorkspaceContext['lowStockItems'] = [];
   const expiringSoonItems: JarvisWorkspaceContext['expiringSoonItems'] = [];
+  const stockCatalog: string[] = [];
 
   for (const it of data.items) {
     const sum = stockMap.get(normKey(it.name));
     if (!sum) continue;
     totalStockValuation += Number(sum.value || 0);
     const minStock = Number(it.minStock || 0);
+    const uom = it.uom || it.unit || '';
+    const qtyStr = Number(sum.closing.toFixed(2));
+    const valStr = Number(Number(sum.value || 0).toFixed(0));
+    const expPart = sum.earliestExpiry && sum.earliestExpiry <= addDaysStr(today, 30) ? `|EXP:${sum.earliestExpiry}` : '';
+    const minPart = minStock > 0 ? `|MIN:${minStock}` : '';
+    stockCatalog.push(`${it.name}|${qtyStr}${uom ? ` ${uom}` : ''}|VAL:${valStr}${minPart}${expPart}`);
+
     if (minStock > 0 && sum.closing <= minStock) {
       lowStockItems.push({
         item: it.name,
         closing: Number(sum.closing.toFixed(3)),
         minStock,
-        uom: it.uom || it.unit || '',
+        uom,
       });
     }
     if (sum.closing > 1e-6 && sum.earliestExpiry && sum.earliestExpiry <= weekAhead) {
@@ -139,7 +149,7 @@ export function buildJarvisWorkspaceContext(
         item: it.name,
         expiryDate: sum.earliestExpiry,
         qty: Number(sum.closing.toFixed(3)),
-        uom: it.uom || it.unit || '',
+        uom,
       });
     }
   }
@@ -201,6 +211,7 @@ export function buildJarvisWorkspaceContext(
     pendingRequisitions,
     savedRecipeNames: data.recipes.slice(0, 40).map((r) => r.name),
     sampleItemNames: data.items.slice(0, 60).map((i) => i.name),
+    stockCatalog,
   };
 
   if (canSeeFinancials) {
@@ -431,6 +442,7 @@ export async function sendJarvisCloudMessage(
     reply: data.reply,
     suggestedTab: data.suggestedTab,
     actionLabel: data.actionLabel,
+    stockQuery: data.stockQuery,
     recipeDraft: data.recipeDraft,
     audioBase64: data.audioBase64,
     audioMimeType: data.audioMimeType,
@@ -461,6 +473,7 @@ export async function sendJarvisCloudVoice(
     reply: data.reply,
     suggestedTab: data.suggestedTab,
     actionLabel: data.actionLabel,
+    stockQuery: data.stockQuery,
     recipeDraft: data.recipeDraft,
     audioBase64: data.audioBase64,
     audioMimeType: data.audioMimeType,

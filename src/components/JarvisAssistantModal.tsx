@@ -41,6 +41,7 @@ interface JarvisMessage extends JarvisChatTurn {
   id: string;
   suggestedTab?: TabKey;
   actionLabel?: string;
+  stockQuery?: string;
   recipeDraft?: JarvisRecipeDraft;
   savedRecipe?: boolean;
   audioBase64?: string;
@@ -56,7 +57,7 @@ interface JarvisProps {
   staffSession: StaffSession;
   activeTab: TabKey;
   allowedTabs: Set<TabKey>;
-  onNavigate: (tab: TabKey) => void;
+  onNavigate: (tab: TabKey, stockQuery?: string) => void;
   requireAdminApproval: (action: string, detail: string) => Promise<boolean>;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
   onReload: (silent?: boolean) => Promise<void>;
@@ -749,6 +750,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
           text: res.reply,
           suggestedTab: res.suggestedTab,
           actionLabel: res.actionLabel,
+          stockQuery: res.stockQuery,
           recipeDraft: res.recipeDraft,
           audioBase64: res.audioBase64,
           audioMimeType: res.audioMimeType,
@@ -830,20 +832,21 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
           text: res.reply,
           suggestedTab: res.suggestedTab,
           actionLabel: res.actionLabel,
+          stockQuery: res.stockQuery,
           recipeDraft: res.recipeDraft,
           audioBase64: res.audioBase64,
           audioMimeType: res.audioMimeType,
         },
       ]);
 
-      // In Hands-Free Voice Mode, automatically jump to the requested page and minimize to the floating Voice Pill!
+      // In Hands-Free Voice Mode, automatically jump to the requested page (or re-filter Current Stock to the spoken item) and minimize to the floating Voice Pill!
       if (
         handsFreeRef.current &&
         res.suggestedTab &&
-        res.suggestedTab !== activeTab &&
-        allowedTabs.has(res.suggestedTab)
+        allowedTabs.has(res.suggestedTab) &&
+        (res.suggestedTab !== activeTab || Boolean(res.stockQuery))
       ) {
-        onNavigate(res.suggestedTab);
+        onNavigate(res.suggestedTab, res.stockQuery);
         setMinimized(true);
       }
 
@@ -1618,7 +1621,7 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
                           type="button"
                           onClick={() => {
                             stopAllAudio();
-                            onNavigate(m.suggestedTab!);
+                            onNavigate(m.suggestedTab!, m.stockQuery);
                             onClose();
                           }}
                           className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded bg-teal-700 text-white hover:bg-teal-800 cursor-pointer"
