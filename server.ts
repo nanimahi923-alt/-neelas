@@ -149,9 +149,6 @@ const VOICE_RESPONSE_SCHEMA = {
   required: ['transcript', 'reply'],
 };
 
-// Circuit-breaker for temporary demand spikes on gemini-4-hydrogen so requests stay fast (<6s)
-let hydrogenCooldownUntil = 0;
-
 function isTransientHighDemandError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || '');
   const status = (err as { status?: unknown })?.status;
@@ -189,37 +186,21 @@ async function createFastInteraction(
     response_format: Parameters<GoogleGenAI['interactions']['create']>[0]['response_format'];
   }
 ) {
-  const tryHydrogenFirst = Date.now() > hydrogenCooldownUntil;
-  const attempts: { model: 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite'; timeoutMs: number; thinking?: 'low' }[] =
-    tryHydrogenFirst
-      ? [
-          { model: 'gemini-4-hydrogen', timeoutMs: 7500, thinking: 'low' },
-          { model: 'gemini-3.5-flash-lite', timeoutMs: 14000 },
-        ]
-      : [
-          { model: 'gemini-3.5-flash-lite', timeoutMs: 14000 },
-          { model: 'gemini-4-hydrogen', timeoutMs: 14000, thinking: 'low' },
-        ];
-
   let lastErr: unknown;
-  for (let i = 0; i < attempts.length; i++) {
-    const attempt = attempts[i];
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const req = ai.interactions.create({
-        model: attempt.model,
+        model: 'gemini-3.5-flash-lite',
         input: params.input,
         system_instruction: params.system_instruction,
         store: false,
-        ...(attempt.thinking ? { generation_config: { thinking_level: attempt.thinking } } : {}),
         response_format: params.response_format,
       });
-      return await withTimeout(req, attempt.timeoutMs, attempt.model);
+      return await withTimeout(req, 12000, 'gemini-3.5-flash-lite');
     } catch (err) {
       lastErr = err;
-      if (attempt.model === 'gemini-4-hydrogen' && isTransientHighDemandError(err)) {
-        hydrogenCooldownUntil = Date.now() + 180_000;
-      }
-      if (i < attempts.length - 1 && isTransientHighDemandError(err)) {
+      if (attempt === 0 && isTransientHighDemandError(err)) {
+        await new Promise((r) => setTimeout(r, 450));
         continue;
       }
       throw err;

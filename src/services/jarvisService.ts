@@ -313,16 +313,19 @@ async function postJsonWithRetry<T>(url: string, body: unknown): Promise<T> {
 
   let lastErr: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 22000);
     try {
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: controller.signal,
       });
       const data = (await res.json().catch(() => ({}))) as T & { error?: string };
       if (!res.ok) {
         if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
-          await new Promise((r) => setTimeout(r, 600));
+          await new Promise((r) => setTimeout(r, 500));
           continue;
         }
         throw new Error(data.error || `Jarvis server error (${res.status})`);
@@ -330,17 +333,25 @@ async function postJsonWithRetry<T>(url: string, body: unknown): Promise<T> {
       return data;
     } catch (err) {
       lastErr = err;
+      const isAbort = err instanceof Error && err.name === 'AbortError';
       const isNetworkErr =
+        isAbort ||
         err instanceof TypeError ||
         (err instanceof Error && /failed to fetch|networkerror|load failed/i.test(err.message));
       if (isNetworkErr && attempt === 0) {
-        await new Promise((r) => setTimeout(r, 650));
+        await new Promise((r) => setTimeout(r, 550));
         continue;
       }
       if (isNetworkErr) {
-        throw new Error('Network connection interrupted. Please check internet and tap Ask again.');
+        throw new Error(
+          isAbort
+            ? 'Server response took too long on mobile network. Please tap Ask again.'
+            : 'Network connection interrupted. Please check internet and tap Ask again.'
+        );
       }
       throw err;
+    } finally {
+      window.clearTimeout(timer);
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('Jarvis request failed.');

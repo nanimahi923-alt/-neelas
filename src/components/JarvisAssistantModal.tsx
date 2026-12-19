@@ -95,15 +95,100 @@ function pickRecorderMimeType(): string {
   return '';
 }
 
-function base64ToBlobUrl(base64: string, mimeType = 'audio/wav'): string {
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
   const binary = atob(base64);
   const len = binary.length;
   const bytes = new Uint8Array(len);
   for (let i = 0; i < len; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  const blob = new Blob([bytes], { type: mimeType });
+  return bytes.buffer;
+}
+
+function base64ToBlobUrl(base64: string, mimeType = 'audio/wav'): string {
+  const buf = base64ToArrayBuffer(base64);
+  const blob = new Blob([buf], { type: mimeType });
   return URL.createObjectURL(blob);
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function encodeMonoPcmWav(samples: Float32Array, sampleRate: number): Uint8Array {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + samples.length * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, samples.length * 2, true);
+  let offset = 44;
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    offset += 2;
+  }
+  return new Uint8Array(buffer);
+}
+
+async function convertBlobToWav16kBase64(
+  blob: Blob
+): Promise<{ base64: string; mimeType: string } | null> {
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  const ctx = new AudioCtx();
+  try {
+    const raw = await blob.arrayBuffer();
+    const decoded = await ctx.decodeAudioData(raw.slice(0));
+    const targetRate = 16000;
+    const targetFrames = Math.max(1, Math.ceil(decoded.duration * targetRate));
+    let monoData: Float32Array;
+    if (typeof OfflineAudioContext !== 'undefined') {
+      const offline = new OfflineAudioContext(1, targetFrames, targetRate);
+      const src = offline.createBufferSource();
+      src.buffer = decoded;
+      src.connect(offline.destination);
+      src.start(0);
+      const rendered = await offline.startRendering();
+      monoData = rendered.getChannelData(0);
+    } else {
+      const ch0 = decoded.getChannelData(0);
+      const ratio = decoded.sampleRate / targetRate;
+      monoData = new Float32Array(targetFrames);
+      for (let i = 0; i < targetFrames; i++) {
+        monoData[i] = ch0[Math.min(ch0.length - 1, Math.floor(i * ratio))];
+      }
+    }
+    const wavBytes = encodeMonoPcmWav(monoData, targetRate);
+    return { base64: uint8ToBase64(wavBytes), mimeType: 'audio/wav' };
+  } catch {
+    return null;
+  } finally {
+    try {
+      await ctx.close();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -188,6 +273,8 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
   const [autoplayBlockedMsgId, setAutoplayBlockedMsgId] = useState<string | null>(null);
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const playbackCtxRef = useRef<AudioContext | null>(null);
+  const playbackSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const activeBlobUrlRef = useRef<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -253,6 +340,15 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
   };
 
   const stopAllAudio = () => {
+    if (playbackSourceRef.current) {
+      try {
+        playbackSourceRef.current.stop();
+        playbackSourceRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      playbackSourceRef.current = null;
+    }
     if (audioElRef.current) {
       try {
         audioElRef.current.pause();
@@ -346,15 +442,69 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
 
   const unlockMobileAudio = () => {
     const el = audioElRef.current;
-    if (!el) return;
+    if (el) {
+      try {
+        el.muted = false;
+        el.volume = 1;
+        el.src = SILENT_WAV_URI;
+        const p = el.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
     try {
-      el.muted = false;
-      el.volume = 1;
-      el.src = SILENT_WAV_URI;
-      const p = el.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        if (!playbackCtxRef.current || playbackCtxRef.current.state === 'closed') {
+          playbackCtxRef.current = new AudioCtx();
+        }
+        const ctx = playbackCtxRef.current;
+        if (ctx.state === 'suspended') {
+          void ctx.resume();
+        }
+        const buf = ctx.createBuffer(1, 1, 22050);
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(ctx.destination);
+        src.start(0);
+      }
     } catch {
       // ignore
+    }
+  };
+
+  const playViaAudioContext = async (msgId: string, base64: string): Promise<boolean> => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return false;
+      if (!playbackCtxRef.current || playbackCtxRef.current.state === 'closed') {
+        playbackCtxRef.current = new AudioCtx();
+      }
+      const ctx = playbackCtxRef.current;
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+      const arr = base64ToArrayBuffer(base64);
+      const decoded = await ctx.decodeAudioData(arr);
+      const src = ctx.createBufferSource();
+      src.buffer = decoded;
+      src.connect(ctx.destination);
+      src.onended = () => {
+        if (playbackSourceRef.current === src) playbackSourceRef.current = null;
+        setSpeakingId(null);
+      };
+      playbackSourceRef.current = src;
+      setSpeakingId(msgId);
+      setAutoplayBlockedMsgId(null);
+      src.start(0);
+      return true;
+    } catch {
+      return false;
     }
   };
 
@@ -367,31 +517,37 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
     stopAllAudio();
     setAutoplayBlockedMsgId(null);
     const el = audioElRef.current;
-    if (!el) return;
-    try {
-      const blobUrl = base64ToBlobUrl(base64, mimeType);
-      activeBlobUrlRef.current = blobUrl;
-      el.muted = false;
-      el.volume = 1;
-      el.src = blobUrl;
-      el.load();
-      el.onended = () => {
+    if (el) {
+      try {
+        const blobUrl = base64ToBlobUrl(base64, mimeType);
+        activeBlobUrlRef.current = blobUrl;
+        el.muted = false;
+        el.volume = 1;
+        el.src = blobUrl;
+        el.load();
+        el.onended = () => {
+          setSpeakingId(null);
+          revokeActiveBlobUrl();
+        };
+        el.onerror = () => {
+          setSpeakingId(null);
+          revokeActiveBlobUrl();
+        };
+        setSpeakingId(msgId);
+        await el.play();
+        return;
+      } catch {
         setSpeakingId(null);
         revokeActiveBlobUrl();
-      };
-      el.onerror = () => {
-        setSpeakingId(null);
-        revokeActiveBlobUrl();
-      };
-      setSpeakingId(msgId);
-      await el.play();
-    } catch {
-      setSpeakingId(null);
-      revokeActiveBlobUrl();
-      setAutoplayBlockedMsgId(msgId);
-      if (fallbackText) {
-        speakViaBrowserSynthesis(msgId, fallbackText);
       }
+    }
+
+    const playedCtx = await playViaAudioContext(msgId, base64);
+    if (playedCtx) return;
+
+    setAutoplayBlockedMsgId(msgId);
+    if (fallbackText) {
+      speakViaBrowserSynthesis(msgId, fallbackText);
     }
   };
 
@@ -510,14 +666,16 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
   const handleVoiceAudioBlob = async (blob: Blob, mimeType: string) => {
     setProcessingVoice(true);
     try {
-      const audioBase64 = await blobToBase64(blob);
+      const wavConverted = await convertBlobToWav16kBase64(blob);
+      const audioBase64 = wavConverted ? wavConverted.base64 : await blobToBase64(blob);
+      const sendMime = wavConverted ? wavConverted.mimeType : mimeType;
       const nextHistory: JarvisChatTurn[] = [
         ...messages.filter((m) => !m.error).slice(-8).map((m) => ({ role: m.role, text: m.text })),
       ];
 
       const res = await sendJarvisCloudVoice(
         audioBase64,
-        mimeType,
+        sendMime,
         nextHistory,
         workspaceContext,
         autoSpeak,
@@ -683,21 +841,16 @@ export const JarvisAssistantModal: React.FC<JarvisProps> = ({
       recorder.onstop = () => {
         const chunks = [...audioChunksRef.current];
         const discarded = discardRecordingRef.current;
-        const heardSpeech = speechActiveRef.current;
         cleanupRecorder();
         if (discarded || chunks.length === 0) return;
         const blob = new Blob(chunks, { type: actualMime });
-        if (blob.size < 450) {
+        if (blob.size < 200) {
           setMicError('Recording chala short ga undi. Speak tap chesi 1–2 seconds matladandi.');
           return;
         }
-        if (!heardSpeech && blob.size < 2500) {
-          setMicError(
-            'Mic lo voice vinapadaledu. Phone mic permission Allow chesi, clear ga matladandi.'
-          );
-          return;
-        }
-        void handleVoiceAudioBlob(blob, actualMime);
+        window.setTimeout(() => {
+          void handleVoiceAudioBlob(blob, actualMime);
+        }, 120);
       };
 
       mediaRecorderRef.current = recorder;
