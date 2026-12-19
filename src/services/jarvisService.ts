@@ -324,7 +324,7 @@ export async function checkJarvisBackendHealth(): Promise<{ ok: boolean; reason?
       return {
         ok: false,
         reason:
-          'Ee link lo Jarvis AI backend server active ledu (405 / static app). Latest update ni Publish chesi malli open cheyandi, leda Development App link lo try cheyandi.',
+          'Ee link (Vercel / static app) lo kotha Jarvis API functions inka deploy avvaledu (405). Latest code ni Vercel ki redeploy chesi, Settings > Environment Variables lo GEMINI_API_KEY add cheyandi.',
       };
     }
     if (!res.ok) {
@@ -332,7 +332,11 @@ export async function checkJarvisBackendHealth(): Promise<{ ok: boolean; reason?
     }
     const json = (await res.json().catch(() => ({}))) as { ok?: boolean; geminiConfigured?: boolean };
     if (json.ok && json.geminiConfigured === false) {
-      return { ok: false, reason: 'Jarvis server key configure avaledu.' };
+      return {
+        ok: false,
+        reason:
+          'Jarvis server active undi, kaani GEMINI_API_KEY set avaledu. Vercel Settings > Environment Variables lo GEMINI_API_KEY add chesi redeploy cheyandi.',
+      };
     }
     return { ok: true };
   } catch {
@@ -363,7 +367,7 @@ async function postJsonWithRetry<T>(url: string, body: unknown): Promise<T> {
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.status === 405) {
         throw new Error(
-          'Jarvis server error (405): Ee link static version ga run avutundi (backend server active ledu). AI Studio lo latest update ni Publish chesi kotha link open cheyandi, leda Development App link vaadandi.'
+          'Jarvis server error (405): Vercel (neelas.vercel.app) lo kotha Jarvis API functions deploy ayyi levu. Latest code ni Vercel ki push/redeploy chesi, Environment Variables lo GEMINI_API_KEY add cheyandi.'
         );
       }
       if (contentType.includes('text/html')) {
