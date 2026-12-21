@@ -1,13 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { sendJson } from './_jarvisShared.ts';
 
-export default function handler(req: IncomingMessage, res: ServerResponse) {
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    sendJson(res, 405, { error: 'Method not allowed.' });
-    return;
-  }
-  sendJson(res, 200, {
-    ok: true,
-    geminiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
-  });
+export default function handler(_req: IncomingMessage, res: ServerResponse) {
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(JSON.stringify({ ok: true }));
 }

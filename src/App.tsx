@@ -122,11 +122,6 @@ const FinancialStatementsView = lazy(() =>
     default: m.FinancialStatementsView,
   }))
 );
-const JarvisAssistantModal = lazy(() =>
-  import('./components/JarvisAssistantModal').then((m) => ({
-    default: m.JarvisAssistantModal,
-  }))
-);
 const MastersView = lazy(() =>
   import('./components/MastersView').then((m) => ({ default: m.MastersView }))
 );
@@ -257,8 +252,6 @@ function InventoryAppInner() {
   } | null>(null);
   const [soundMuted, setSoundMuted] = useState<boolean>(() => isRequisitionSoundMuted());
   const [nonMovingModalOpen, setNonMovingModalOpen] = useState(false);
-  const [jarvisOpen, setJarvisOpen] = useState(false);
-  const [stockSearchPreset, setStockSearchPreset] = useState<{ q: string; seq: number } | null>(null);
   const [nonMovingCopied, setNonMovingCopied] = useState(false);
   const lastNonMovingTriggerRef = useRef<string>('');
   const seenReqStateRef = useRef<Map<string, string>>(new Map());
@@ -2013,7 +2006,6 @@ function InventoryAppInner() {
         onToggleTheme={(nextTheme) =>
           void handleUpdateWorkspaceTheme(wsData.workspace.workspaceId, nextTheme)
         }
-        onOpenJarvis={() => setJarvisOpen(true)}
         canSwitchWorkspace={canSwitchWorkspace}
         canSwitchStaff={!isDirectStaffAccount}
         onSelectTab={setActiveTab}
@@ -2054,8 +2046,6 @@ function InventoryAppInner() {
                 requireAdminApproval={requireAdminApproval}
                 notify={notify}
                 onReload={reloadWorkspaceData}
-                initialSearch={stockSearchPreset?.q}
-                initialSearchKey={stockSearchPreset?.seq}
               />
             ) : activeTab.startsWith('masters_') ? (
               <MastersView
@@ -2186,28 +2176,6 @@ function InventoryAppInner() {
           </Suspense>
         )}
       </SidebarLayout>
-
-      {jarvisOpen ? (
-        <Suspense fallback={null}>
-          <JarvisAssistantModal
-            open={jarvisOpen}
-            onClose={() => setJarvisOpen(false)}
-            data={wsData}
-            staffSession={staffSession}
-            activeTab={activeTab}
-            allowedTabs={allowedTabs}
-            onNavigate={(tab, stockQuery) => {
-              if (tab === 'current_stock' && stockQuery) {
-                setStockSearchPreset({ q: stockQuery, seq: Date.now() });
-              }
-              handleNavigateTab(tab);
-            }}
-            requireAdminApproval={requireAdminApproval}
-            notify={notify}
-            onReload={reloadWorkspaceData}
-          />
-        </Suspense>
-      ) : null}
     </>
   );
 }
