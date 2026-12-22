@@ -4080,7 +4080,7 @@ export function PurchaseView({
                 title="Upload Vendor Invoice (Photo or PDF) to auto-fill GRN items, pack size, brand, GST & Cash/Credit"
               >
                 <FileUp className="w-3.5 h-3.5" />
-                Upload Invoice (Photo / PDF)
+                Upload Invoice (Excel / Photo / PDF)
               </button>
               <button
                 type="button"

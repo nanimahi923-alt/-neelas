@@ -5,6 +5,8 @@ import {
   ArrowRight,
   Camera,
   CheckCircle2,
+  Download,
+  FileSpreadsheet,
   FileUp,
   Loader2,
   RotateCcw,
@@ -26,6 +28,10 @@ import {
   type ParsedInvoiceResult,
   type ReviewInvoiceLine,
 } from '../utils/invoiceMatch';
+import {
+  downloadSampleInvoiceTemplate,
+  parseInvoiceSpreadsheetFile,
+} from '../utils/invoiceExcelParser';
 import { SearchableItemSelect } from './SearchableItemSelect';
 import { btnPrimaryCls, btnSecondaryCls, inputCls, labelCls, selectCls } from './UiPrimitives';
 
@@ -94,6 +100,7 @@ export function InvoiceUploadModal({
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const excelInputRef = useRef<HTMLInputElement | null>(null);
 
   const [step, setStep] = useState<'UPLOAD' | 'REVIEW'>('UPLOAD');
   const [parsing, setParsing] = useState(false);
@@ -138,6 +145,7 @@ export function InvoiceUploadModal({
     setReplaceExistingLines(existingCartCount === 0);
     if (fileInputRef.current) fileInputRef.current.value = '';
     if (cameraInputRef.current) cameraInputRef.current.value = '';
+    if (excelInputRef.current) excelInputRef.current.value = '';
   };
 
   const handleClose = () => {
@@ -152,22 +160,37 @@ export function InvoiceUploadModal({
     setFileName(file.name);
     setParsing(true);
     try {
-      const payload = await fileToUploadPayload(file);
-      const res = await fetch('/api/invoice/parse', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const json = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-        invoice?: ParsedInvoiceResult;
-      };
-      if (!res.ok || !json.invoice) {
-        throw new Error(json.error || 'Could not read invoice. Please upload a clearer photo or PDF.');
+      const lowerName = file.name.toLowerCase();
+      const isSpreadsheet =
+        lowerName.endsWith('.xlsx') ||
+        lowerName.endsWith('.xls') ||
+        lowerName.endsWith('.csv') ||
+        file.type === 'text/csv' ||
+        file.type.includes('spreadsheet') ||
+        file.type.includes('ms-excel');
+
+      let inv: ParsedInvoiceResult;
+      if (isSpreadsheet) {
+        // 100% browser-side offline parsing — ZERO API key needed, works on Vercel & AI Studio!
+        inv = await parseInvoiceSpreadsheetFile(file);
+      } else {
+        const payload = await fileToUploadPayload(file);
+        const res = await fetch('/api/invoice/parse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          invoice?: ParsedInvoiceResult;
+        };
+        if (!res.ok || !json.invoice) {
+          throw new Error(json.error || 'Could not read invoice. Please upload a clearer photo or PDF.');
+        }
+        inv = json.invoice;
       }
 
-      const inv = json.invoice;
       setParsed(inv);
       const vMatch = findBestVendor(inv.vendorName, suppliers);
       setVendorMatchConfidence(vMatch.confidence);
@@ -359,10 +382,10 @@ export function InvoiceUploadModal({
             <Sparkles className="w-5 h-5 text-emerald-700 shrink-0" />
             <div className="min-w-0">
               <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
-                Upload Invoice (Photo / PDF) to GRN
+                Upload Invoice (Excel / CSV / Photo / PDF) to GRN
               </h3>
               <p className="text-[11px] text-slate-600 truncate">
-                Matches existing items, pack size (e.g. 500GM → PKT), brand changes &amp; GST — FIFO stays untouched.
+                Excel/CSV works anywhere with no API key. Auto-matches items, BTL/PKT, BOX/BAG split, brand changes &amp; GST.
               </p>
             </div>
           </div>
@@ -409,10 +432,18 @@ export function InvoiceUploadModal({
                       Upload Vendor Invoice
                     </div>
                     <p className="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto">
-                      Take a straight photo of the printed bill or select a PDF / image from your phone. You will review everything before saving to GRN.
+                      Upload an <strong>Excel / CSV</strong> bill (works everywhere with zero API key &amp; offline), or take a photo / choose a PDF bill.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => excelInputRef.current?.click()}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      Upload Excel / CSV
+                    </button>
                     <button
                       type="button"
                       onClick={() => cameraInputRef.current?.click()}
@@ -430,6 +461,23 @@ export function InvoiceUploadModal({
                       Choose Photo / PDF
                     </button>
                   </div>
+                  <div>
+                    <button
+                      type="button"
+                      onClick={downloadSampleInvoiceTemplate}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-800 hover:underline cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download Sample Excel Invoice Template (.xlsx)
+                    </button>
+                  </div>
+                  <input
+                    ref={excelInputRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                    className="hidden"
+                    onChange={(e) => handleFileChosen(e.target.files?.[0])}
+                  />
                   <input
                     ref={cameraInputRef}
                     type="file"
@@ -441,12 +489,12 @@ export function InvoiceUploadModal({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/jpeg,image/png,image/webp,application/pdf,image/*"
+                    accept=".xlsx,.xls,.csv,image/jpeg,image/png,image/webp,application/pdf,image/*"
                     className="hidden"
                     onChange={(e) => handleFileChosen(e.target.files?.[0])}
                   />
                   <p className="text-[11px] text-slate-500">
-                    Supports JPG, PNG, WEBP, and PDF bills. Large phone photos are compressed automatically.
+                    <strong>Excel / CSV</strong> works offline &amp; on Vercel with no API key needed. Photo / PDF uses server-side reading.
                   </p>
                 </>
               )}
