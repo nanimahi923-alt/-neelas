@@ -1,4 +1,4 @@
-import type { ItemDoc, SupplierDoc } from '../types/inventory';
+import type { ItemDoc, PurchaseDoc, SupplierDoc } from '../types/inventory';
 import { PACK_TYPES, UOM_OPTIONS } from '../types/inventory';
 import { normKey } from './fifo';
 
@@ -76,6 +76,8 @@ export interface ReviewInvoiceLine {
   convertFactor: number;
   convertTargetUom: string;
   convertTargetPackSize: string;
+  conversionHint: string; // e.g. "Past GRN: ₹140/PKT → likely BOX of 16"
+  lastGrnSummary: string; // e.g. "Last GRN: 16 PKT @ ₹140/PKT"
 }
 
 const PACK_WORDS = new Set([
@@ -408,6 +410,17 @@ function computeTokenScore(queryTokens: string[], candidateTokens: string[]): nu
     return 0.85 + 0.15 * precision;
   }
 
+  // Strong multi-word product match (e.g. "TYJ SPRING ROLL SHEET" vs "SPRING ROLL (WHEAT FLOUR 250 MM SHEET)"):
+  // 3 exact matching words with strong recall on the master item is clearly the same product even with a brand prefix like TYJ
+  if (exactHits >= 3 && recall >= 0.65) {
+    return Math.max(0.8, (2 * recall * precision) / (recall + precision));
+  }
+
+  // Two-word exact phrase match where candidate is 3 words (e.g. "TYJ SPRING ROLL" vs "SPRING ROLL ...")
+  if (exactHits >= 2 && candSet.size <= 3 && recall >= 0.65) {
+    return Math.max(0.68, (2 * recall * precision) / (recall + precision));
+  }
+
   // Balanced F1-like score so extra distinctive words prevent false matches
   return (2 * recall * precision) / (recall + precision);
 }
@@ -417,7 +430,7 @@ export function extractInnerUnitsFromText(text: string): {
   unit: string;
 } {
   const clean = text.toUpperCase();
-  // Pattern: "12 X 1LTR", "12x500ML", "24 X 200G"
+  // Pattern 1: "12 X 1LTR", "16x1L", "24 X 200G"
   const multMatch = clean.match(
     /\b(\d{1,3})\s*[X*]\s*\d+(?:\.\d+)?\s*(KGS?|GMS?|G|LTRS?|LITRES?|LITERS?|LT|L|MLS?|PCS?|NOS?)?\b/
   );
@@ -429,7 +442,18 @@ export function extractInnerUnitsFromText(text: string): {
       return { count, unit: mapped === 'G' || mapped === 'ML' ? 'PKT' : mapped };
     }
   }
-  // Pattern: "(15 PCS)", "12 BTL", "20 PKTS"
+  // Pattern 2: "16 LTR", "15 L", "50 KG" (when inside a BOX/BAG/TIN/CTN description)
+  const bulkWtMatch = clean.match(
+    /\b(\d{1,3})\s*(KGS?|KILOGRAMS?|LTRS?|LITRES?|LITERS?|LT|L)\b/
+  );
+  if (bulkWtMatch) {
+    const count = Number(bulkWtMatch[1]);
+    if (Number.isFinite(count) && count >= 2 && count <= 500) {
+      const mapped = normalizeUomToken(bulkWtMatch[2], 'LTR');
+      return { count, unit: mapped };
+    }
+  }
+  // Pattern 3: "(15 PCS)", "12 BTL", "20 PKTS"
   const innerCountMatch = clean.match(/\b(\d{1,3})\s*(PKTS?|POUCH(?:ES)?|BTLS?|BOTTLES?|TINS?|CANS?|JARS?|PCS?|PIECES?|NOS?)\b/);
   if (innerCountMatch) {
     const count = Number(innerCountMatch[1]);
@@ -438,6 +462,45 @@ export function extractInnerUnitsFromText(text: string): {
     }
   }
   return { count: 0, unit: '' };
+}
+
+function getLatestPurchaseForItem(
+  itemName: string,
+  purchases: PurchaseDoc[]
+): PurchaseDoc | null {
+  if (!purchases.length || !itemName) return null;
+  const target = normKey(itemName);
+  let latest: PurchaseDoc | null = null;
+  for (const p of purchases) {
+    if (normKey(p.item) !== target) continue;
+    if (!p.qty || p.qty <= 0 || !p.rate || p.rate <= 0) continue;
+    if (!latest || (p.dt || '') > (latest.dt || '') || ((p.dt || '') === (latest.dt || '') && (p.legacyId || 0) > (latest.legacyId || 0))) {
+      latest = p;
+    }
+  }
+  return latest;
+}
+
+const STANDARD_PACK_MULTIPLIERS = [2, 4, 5, 6, 8, 10, 12, 14, 15, 16, 18, 20, 24, 25, 30, 40, 50, 100];
+
+function guessMultiplierFromRateRatio(
+  invoiceUnitRate: number,
+  lastGrnRate: number
+): number {
+  if (!invoiceUnitRate || !lastGrnRate || lastGrnRate <= 0) return 0;
+  const ratio = invoiceUnitRate / lastGrnRate;
+  if (ratio < 1.8) return 0;
+  let bestMult = 0;
+  let bestErr = Infinity;
+  for (const m of STANDARD_PACK_MULTIPLIERS) {
+    const err = Math.abs(ratio - m) / m;
+    if (err <= 0.22 && err < bestErr) {
+      bestErr = err;
+      bestMult = m;
+    }
+  }
+  if (bestMult > 0) return bestMult;
+  return Math.round(ratio);
 }
 
 export function findBestExistingItem(
@@ -468,7 +531,7 @@ export function findBestExistingItem(
     if (rawKey && ik === rawKey) return { item: it, confidence: 'EXACT' };
   }
 
-  // 2. Remove brand tokens from raw description and check exact match again
+  // 2. Remove brand tokens from query and compare against both full and brand-stripped master names
   const queryTokensBase = tokenize(baseStripped, ITEM_NOISE_WORDS).filter(
     (t) => !brandTokens.has(t)
   );
@@ -480,29 +543,46 @@ export function findBestExistingItem(
   if (queryTokensBase.length > 0) {
     const noBrandKey = normKey(queryTokensBase.join(' '));
     for (const it of items) {
-      const candKey = normKey(tokenize(it.name, ITEM_NOISE_WORDS).join(' '));
-      if (candKey && candKey === noBrandKey) {
+      const itemBrandTokens = new Set(tokenize(it.brand || '', new Set()));
+      const candKeyFull = normKey(tokenize(it.name, ITEM_NOISE_WORDS).join(' '));
+      const candKeyNoBrand = normKey(
+        tokenize(it.name, ITEM_NOISE_WORDS)
+          .filter((t) => !itemBrandTokens.has(t))
+          .join(' ')
+      );
+      if ((candKeyFull && candKeyFull === noBrandKey) || (candKeyNoBrand && candKeyNoBrand === noBrandKey)) {
         return { item: it, confidence: 'EXACT' };
       }
     }
   }
 
-  // 3. Token similarity scoring
+  // 3. Token similarity scoring (stripping item's own brand prefix like "TYJ" so "TYJ SPRING ROLL SHEET" matches "SPRING ROLL (WHEAT FLOUR 250 MM SHEET)")
   let best: { item: ItemDoc; score: number } | null = null;
   for (const it of items) {
-    const candTokens = tokenize(it.name, ITEM_NOISE_WORDS);
-    if (!candTokens.length) continue;
-    const sBase = computeTokenScore(queryTokensBase, candTokens);
-    const sAll = computeTokenScore(queryTokens, candTokens);
-    const score = Math.max(sBase, sAll);
+    const itemBrandTokens = new Set(tokenize(it.brand || '', new Set()));
+    const candTokensFull = tokenize(it.name, ITEM_NOISE_WORDS);
+    const candTokensNoBrand = candTokensFull.filter((t) => !itemBrandTokens.has(t));
+    if (!candTokensFull.length) continue;
+
+    const scores = [
+      computeTokenScore(queryTokensBase, candTokensFull),
+      computeTokenScore(queryTokens, candTokensFull),
+    ];
+    if (candTokensNoBrand.length > 0 && candTokensNoBrand.length !== candTokensFull.length) {
+      scores.push(
+        computeTokenScore(queryTokensBase, candTokensNoBrand),
+        computeTokenScore(queryTokens, candTokensNoBrand)
+      );
+    }
+    const score = Math.max(...scores);
     if (!best || score > best.score) {
       best = { item: it, score };
     }
   }
 
   if (!best) return { item: null, confidence: 'NONE' };
-  if (best.score >= 0.76) return { item: best.item, confidence: 'STRONG' };
-  if (best.score >= 0.62) return { item: best.item, confidence: 'POSSIBLE' };
+  if (best.score >= 0.74) return { item: best.item, confidence: 'STRONG' };
+  if (best.score >= 0.58) return { item: best.item, confidence: 'POSSIBLE' };
   return { item: null, confidence: 'NONE' };
 }
 
@@ -600,7 +680,8 @@ function resolveLinePackFromInvoiceAndMaster(
   invPackTypeRaw: string,
   invPackQtyRaw: number,
   invPackCapRaw: string,
-  it: ItemDoc | null
+  it: ItemDoc | null,
+  lastPur: PurchaseDoc | null
 ): {
   uom: string;
   packSize: string;
@@ -650,10 +731,10 @@ function resolveLinePackFromInvoiceAndMaster(
     };
   }
 
-  // PRIORITY: If matched to an existing Item Master record, inherit its container type (e.g. BTL, JAR, TIN, CAN, KG)!
+  // PRIORITY: If matched to an existing Item Master record (or last GRN), inherit its container type (e.g. BTL, JAR, TIN, CAN, KG)!
   if (it) {
-    const masterPack = (it.packSize || '').toUpperCase().trim();
-    const masterUom = normalizeUomToken(it.uom || it.unit || '', 'NOS');
+    const masterPack = (it.packSize || lastPur?.packSize || '').toUpperCase().trim();
+    const masterUom = normalizeUomToken(it.uom || it.unit || lastPur?.uom || '', 'NOS');
     const hasSpecificMasterContainer =
       masterPack && masterPack !== 'LOOSE' && PACK_TYPES.includes(masterPack);
     if (hasSpecificMasterContainer) {
@@ -720,21 +801,44 @@ function resolveSuggestedConversion(
   origPackSize: string,
   origPackQty: number,
   origPackCapUom: string,
+  origRate: number,
   invInnerUnits: number,
   invInnerUom: string,
-  it: ItemDoc | null
-): { factor: number; targetUom: string; targetPackSize: string; autoApply: boolean } {
+  it: ItemDoc | null,
+  lastPur: PurchaseDoc | null
+): {
+  factor: number;
+  targetUom: string;
+  targetPackSize: string;
+  autoApply: boolean;
+  isBulkOuter: boolean;
+  hint: string;
+} {
   const fromText = extractInnerUnitsFromText(rawDesc);
-  const masterUom = it ? normalizeUomToken(it.uom || it.unit || '', '') : '';
-  const masterPack = it ? (it.packSize || '').toUpperCase().trim() : '';
+  const masterUom = it ? normalizeUomToken(it.uom || it.unit || lastPur?.uom || '', '') : '';
+  const masterPack = it ? (it.packSize || lastPur?.packSize || '').toUpperCase().trim() : '';
 
   const isOuterBox = BULK_OUTER_UNITS.has(origUom) || BULK_OUTER_UNITS.has(origPackSize);
 
-  // Case A (checked FIRST): Outer BOX / CRT / CASE / BUNDLE with known inner count
-  // (e.g. "REFINED OIL 12 X 1LTR BOX" -> 12 PKT/BTL @ ₹150)
+  // Check historical rate ratio (catches e.g. 2 BOX @ ₹2240 when last GRN was ₹140/PKT -> ratio 16!)
+  const ratioMult = lastPur ? guessMultiplierFromRateRatio(origRate, lastPur.rate) : 0;
+
+  // Case A: Outer BOX / CRT / CASE / BUNDLE (e.g. "REFINED OIL 16 LTR BOX" -> 16 PKT/LTR @ rate/16)
   if (isOuterBox && origUom !== 'BAG' && origPackSize !== 'BAG') {
-    const innerCount = invInnerUnits > 1 ? invInnerUnits : fromText.count;
-    let targetUom = invInnerUom || fromText.unit || 'PKT';
+    const packQtyBulk =
+      origPackQty > 1 && ['KG', 'LTR', 'NOS', 'PCS'].includes(origPackCapUom) ? origPackQty : 0;
+    const innerCount =
+      invInnerUnits > 1
+        ? invInnerUnits
+        : fromText.count > 1
+          ? fromText.count
+          : packQtyBulk > 1
+            ? packQtyBulk
+            : ratioMult > 1
+              ? ratioMult
+              : 1;
+
+    let targetUom = invInnerUom || fromText.unit || (packQtyBulk > 1 ? origPackCapUom : 'PKT');
     let targetPackSize =
       targetUom === 'KG' || targetUom === 'LTR' ? 'LOOSE' : normalizePackType(targetUom, targetUom);
     if (it) {
@@ -746,18 +850,29 @@ function resolveSuggestedConversion(
         targetPackSize = 'LOOSE';
       }
     }
+
+    const hint =
+      ratioMult > 1 && innerCount === ratioMult && lastPur
+        ? `Past GRN was ₹${lastPur.rate.toFixed(0)}/${lastPur.uom || targetUom} — likely ${innerCount} ${targetUom} per ${origUom}`
+        : innerCount <= 1
+          ? `Check how many units / LTR are inside 1 ${origUom} before applying!`
+          : '';
+
     const autoApply = Boolean(
       innerCount > 1 &&
         it &&
         masterUom &&
         !BULK_OUTER_UNITS.has(masterUom) &&
-        masterUom !== origUom
+        masterUom !== origUom &&
+        (invInnerUnits > 1 || fromText.count > 1 || packQtyBulk > 1)
     );
     return {
-      factor: innerCount > 1 ? innerCount : 1,
+      factor: innerCount,
       targetUom,
       targetPackSize,
       autoApply,
+      isBulkOuter: true,
+      hint,
     };
   }
 
@@ -772,15 +887,47 @@ function resolveSuggestedConversion(
   if (isBagOrBulkWeight && origPackQty > 1 && (origPackCapUom === 'KG' || origPackCapUom === 'LTR')) {
     const targetUom = origPackCapUom;
     const autoApply = Boolean(it && (masterUom === targetUom || masterPack === 'LOOSE'));
-    return { factor: origPackQty, targetUom, targetPackSize: 'LOOSE', autoApply };
+    return {
+      factor: origPackQty,
+      targetUom,
+      targetPackSize: 'LOOSE',
+      autoApply,
+      isBulkOuter: true,
+      hint: '',
+    };
   }
 
-  return { factor: 1, targetUom: masterUom || origUom, targetPackSize: origPackSize, autoApply: false };
+  // Case C: Invoice didn't say BOX, but rate jumped >= 1.8× vs last GRN (e.g. misread BOX as PKT!)
+  if (ratioMult > 1 && lastPur) {
+    const targetUom = normalizeUomToken(lastPur.uom || masterUom || origUom, origUom);
+    const targetPackSize =
+      targetUom === 'KG' || targetUom === 'LTR'
+        ? 'LOOSE'
+        : normalizePackType(lastPur.packSize || masterPack || targetUom, targetUom);
+    return {
+      factor: ratioMult,
+      targetUom,
+      targetPackSize,
+      autoApply: false,
+      isBulkOuter: true,
+      hint: `Invoice rate ₹${origRate.toFixed(0)} is ~${ratioMult}× your last GRN (₹${lastPur.rate.toFixed(0)}/${targetUom}) — is this a BOX/BAG of ${ratioMult}?`,
+    };
+  }
+
+  return {
+    factor: 1,
+    targetUom: masterUom || origUom,
+    targetPackSize: origPackSize,
+    autoApply: false,
+    isBulkOuter: false,
+    hint: '',
+  };
 }
 
 export function remapLineToExistingItem(
   ln: ReviewInvoiceLine,
-  it: ItemDoc | null
+  it: ItemDoc | null,
+  purchases: PurchaseDoc[] = []
 ): ReviewInvoiceLine {
   if (!it) {
     return {
@@ -791,20 +938,28 @@ export function remapLineToExistingItem(
       brandChanged: false,
       updateMasterBrand: false,
       inheritedFromMaster: false,
+      lastGrnSummary: '',
+      conversionHint: '',
     };
   }
   const baseLine = ln.isConverted ? revertUnitConversion(ln) : ln;
+  const lastPur = getLatestPurchaseForItem(it.name, purchases);
   const pack = resolveLinePackFromInvoiceAndMaster(
     baseLine.rawDescription,
     baseLine.origUom,
     baseLine.origPackSize,
     baseLine.origPackQty,
     baseLine.origPackCapUom,
-    it
+    it,
+    lastPur
   );
   const oldBrand = (it.brand || '').trim();
   const invBrand = baseLine.invoiceBrand.trim();
   const changed = Boolean(invBrand) && normKey(oldBrand) !== normKey(invBrand);
+
+  const lastGrnSummary = lastPur
+    ? `Last GRN: ${lastPur.qty} ${lastPur.uom || ''} @ ₹${lastPur.rate.toFixed(2)}/${lastPur.uom || 'unit'}`
+    : '';
 
   const updated: ReviewInvoiceLine = {
     ...baseLine,
@@ -824,6 +979,8 @@ export function remapLineToExistingItem(
     isBulkOuter: pack.isBulkOuter,
     origUom: pack.isBulkOuter ? baseLine.origUom : pack.uom,
     origPackSize: pack.isBulkOuter ? baseLine.origPackSize : pack.packSize,
+    lastGrnSummary,
+    conversionHint: '',
   };
 
   const conv = resolveSuggestedConversion(
@@ -832,13 +989,17 @@ export function remapLineToExistingItem(
     updated.origPackSize,
     updated.origPackQty,
     updated.origPackCapUom,
-    updated.isConverted ? updated.convertFactor : 0,
+    updated.origRate,
+    0,
     updated.convertTargetUom,
-    it
+    it,
+    lastPur
   );
+  updated.isBulkOuter = conv.isBulkOuter;
   updated.convertFactor = conv.factor > 1 ? conv.factor : updated.convertFactor || 1;
   updated.convertTargetUom = conv.targetUom;
   updated.convertTargetPackSize = conv.targetPackSize;
+  updated.conversionHint = conv.hint;
   if (conv.autoApply && conv.factor > 1) {
     return applyUnitConversion(updated, conv.factor, conv.targetUom, conv.targetPackSize);
   }
@@ -847,12 +1008,14 @@ export function remapLineToExistingItem(
 
 export function buildReviewLinesFromParsed(
   parsed: ParsedInvoiceResult,
-  items: ItemDoc[]
+  items: ItemDoc[],
+  purchases: PurchaseDoc[] = []
 ): ReviewInvoiceLine[] {
   return parsed.lines.map((ln, idx) => {
     const extracted = extractPackInfoFromText(ln.rawDescription);
     const match = findBestExistingItem(ln.baseItemName, ln.rawDescription, ln.brand, items);
     const it = match.item;
+    const lastPur = it ? getLatestPurchaseForItem(it.name, purchases) : null;
 
     const pack = resolveLinePackFromInvoiceAndMaster(
       ln.rawDescription,
@@ -860,7 +1023,8 @@ export function buildReviewLinesFromParsed(
       ln.packType,
       ln.packQty,
       ln.packCapacityUom,
-      it
+      it,
+      lastPur
     );
 
     const oldMasterBrand = (it?.brand || '').trim();
@@ -895,10 +1059,16 @@ export function buildReviewLinesFromParsed(
       pack.packSize,
       pack.packQty,
       pack.packCapacityUom,
+      effectiveExTaxRate,
       Number(ln.innerUnits || 0),
       String(ln.innerUnitUom || ''),
-      it
+      it,
+      lastPur
     );
+
+    const lastGrnSummary = lastPur
+      ? `Last GRN: ${lastPur.qty} ${lastPur.uom || ''} @ ₹${lastPur.rate.toFixed(2)}/${lastPur.uom || 'unit'}`
+      : '';
 
     const baseLine: ReviewInvoiceLine = {
       id: `inv_ln_${idx}_${Date.now()}`,
@@ -924,7 +1094,7 @@ export function buildReviewLinesFromParsed(
       gst: gstPct,
       expiryDate: '',
       inheritedFromMaster: pack.inheritedFromMaster,
-      isBulkOuter: pack.isBulkOuter,
+      isBulkOuter: conv.isBulkOuter,
       origQty,
       origUom: pack.uom,
       origPackSize: pack.packSize,
@@ -936,6 +1106,8 @@ export function buildReviewLinesFromParsed(
       convertFactor: conv.factor > 1 ? conv.factor : 1,
       convertTargetUom: conv.targetUom,
       convertTargetPackSize: conv.targetPackSize,
+      conversionHint: conv.hint,
+      lastGrnSummary,
     };
 
     if (conv.autoApply && conv.factor > 1) {

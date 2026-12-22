@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { ItemDoc, SupplierDoc } from '../types/inventory';
+import type { ItemDoc, PurchaseDoc, SupplierDoc } from '../types/inventory';
 import { PACK_TYPES, UOM_OPTIONS } from '../types/inventory';
 import { formatINR, formatQty, normKey } from '../utils/fifo';
 import {
@@ -79,6 +79,7 @@ export function InvoiceUploadModal({
   open,
   items,
   suppliers,
+  purchases = [],
   existingCartCount,
   onClose,
   onApply,
@@ -86,6 +87,7 @@ export function InvoiceUploadModal({
   open: boolean;
   items: ItemDoc[];
   suppliers: SupplierDoc[];
+  purchases?: PurchaseDoc[];
   existingCartCount: number;
   onClose: () => void;
   onApply: (payload: InvoiceApplyPayload) => Promise<void>;
@@ -184,7 +186,7 @@ export function InvoiceUploadModal({
       setDiscountAmount(String(inv.discountAmount || 0));
       setTransportAmount(String(inv.transportAmount || 0));
       setRoundOff(String(inv.roundOff || 0));
-      setLines(buildReviewLinesFromParsed(inv, items));
+      setLines(buildReviewLinesFromParsed(inv, items, purchases));
       setReplaceExistingLines(existingCartCount === 0);
       setStep('REVIEW');
     } catch (err) {
@@ -222,7 +224,7 @@ export function InvoiceUploadModal({
   const handleMapExistingItem = (id: string, itemName: string) => {
     const it = items.find((x) => normKey(x.name) === normKey(itemName)) || null;
     setLines((prev) =>
-      prev.map((ln) => (ln.id === id ? remapLineToExistingItem(ln, it) : ln))
+      prev.map((ln) => (ln.id === id ? remapLineToExistingItem(ln, it, purchases) : ln))
     );
   };
 
@@ -981,83 +983,91 @@ export function InvoiceUploadModal({
                           </button>
                         </div>
                       ) : ln.isBulkOuter || openSplitIds[ln.id] ? (
-                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-200 bg-indigo-50/60 px-2.5 py-2 text-[11px]">
-                          <div className="flex flex-wrap items-center gap-1.5 text-indigo-950">
-                            <ArrowLeftRight className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
-                            <span className="font-bold">
-                              Split {formatQty(ln.origQty)} {ln.origUom} into individual/base units:
-                            </span>
-                            <input
-                              type="number"
-                              step="any"
-                              min="0.001"
-                              className="w-16 px-1.5 py-0.5 bg-white border border-indigo-300 rounded text-xs font-bold num text-slate-900"
-                              value={ln.convertFactor}
-                              onChange={(e) =>
-                                updateLine(ln.id, {
-                                  convertFactor: Math.max(0.001, Number(e.target.value) || 1),
-                                })
-                              }
-                              placeholder="e.g. 12"
-                              title="How many individual pieces / KG inside 1 BOX or BAG?"
-                            />
-                            <select
-                              className="px-1.5 py-0.5 bg-white border border-indigo-300 rounded text-xs font-bold text-slate-900"
-                              value={ln.convertTargetUom}
-                              onChange={(e) =>
-                                updateLine(ln.id, {
-                                  convertTargetUom: e.target.value,
-                                  convertTargetPackSize:
-                                    ['KG', 'G', 'LTR', 'ML'].includes(e.target.value)
-                                      ? 'LOOSE'
-                                      : e.target.value,
-                                })
-                              }
-                            >
-                              {UOM_OPTIONS.map((u) => (
-                                <option key={u} value={u}>
-                                  {u}
-                                </option>
-                              ))}
-                            </select>
-                            {ln.convertFactor > 1 ? (
-                              <span className="text-indigo-800 num">
-                                → {formatQty(ln.origQty * ln.convertFactor)} {ln.convertTargetUom} @{' '}
-                                {formatINR(ln.origRate / ln.convertFactor)}/{ln.convertTargetUom}
+                        <div className="mt-2.5 space-y-1.5">
+                          {ln.conversionHint ? (
+                            <div className="flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                              <span>{ln.conversionHint}</span>
+                            </div>
+                          ) : null}
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-200 bg-indigo-50/60 px-2.5 py-2 text-[11px]">
+                            <div className="flex flex-wrap items-center gap-1.5 text-indigo-950">
+                              <ArrowLeftRight className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                              <span className="font-bold">
+                                Split {formatQty(ln.origQty)} {ln.origUom} into individual/base units:
                               </span>
-                            ) : (
-                              <span className="text-indigo-700">
-                                (Enter units per {ln.origUom}, e.g. 12 or 50)
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleApplyConversion(
-                                  ln.id,
-                                  ln.convertFactor,
-                                  ln.convertTargetUom,
-                                  ln.convertTargetPackSize
-                                )
-                              }
-                              disabled={ln.convertFactor <= 1}
-                              className="px-2.5 py-1 rounded bg-indigo-700 text-white text-[11px] font-bold hover:bg-indigo-800 cursor-pointer disabled:opacity-40"
-                            >
-                              Convert
-                            </button>
-                            {!ln.isBulkOuter ? (
+                              <input
+                                type="number"
+                                step="any"
+                                min="0.001"
+                                className="w-16 px-1.5 py-0.5 bg-white border border-indigo-300 rounded text-xs font-bold num text-slate-900"
+                                value={ln.convertFactor}
+                                onChange={(e) =>
+                                  updateLine(ln.id, {
+                                    convertFactor: Math.max(0.001, Number(e.target.value) || 1),
+                                  })
+                                }
+                                placeholder="e.g. 16"
+                                title="How many individual pieces / LTR / KG inside 1 BOX or BAG?"
+                              />
+                              <select
+                                className="px-1.5 py-0.5 bg-white border border-indigo-300 rounded text-xs font-bold text-slate-900"
+                                value={ln.convertTargetUom}
+                                onChange={(e) =>
+                                  updateLine(ln.id, {
+                                    convertTargetUom: e.target.value,
+                                    convertTargetPackSize:
+                                      ['KG', 'G', 'LTR', 'ML'].includes(e.target.value)
+                                        ? 'LOOSE'
+                                        : e.target.value,
+                                  })
+                                }
+                              >
+                                {UOM_OPTIONS.map((u) => (
+                                  <option key={u} value={u}>
+                                    {u}
+                                  </option>
+                                ))}
+                              </select>
+                              {ln.convertFactor > 1 ? (
+                                <span className="text-indigo-800 num">
+                                  → {formatQty(ln.origQty * ln.convertFactor)} {ln.convertTargetUom} @{' '}
+                                  {formatINR(ln.origRate / ln.convertFactor)}/{ln.convertTargetUom}
+                                </span>
+                              ) : (
+                                <span className="text-indigo-700">
+                                  (Enter units per {ln.origUom}, e.g. 16 or 50)
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setOpenSplitIds((prev) => ({ ...prev, [ln.id]: false }))
+                                  handleApplyConversion(
+                                    ln.id,
+                                    ln.convertFactor,
+                                    ln.convertTargetUom,
+                                    ln.convertTargetPackSize
+                                  )
                                 }
-                                className="px-1.5 py-1 text-indigo-700 hover:text-indigo-950 cursor-pointer"
+                                disabled={ln.convertFactor <= 1}
+                                className="px-2.5 py-1 rounded bg-indigo-700 text-white text-[11px] font-bold hover:bg-indigo-800 cursor-pointer disabled:opacity-40"
                               >
-                                <X className="w-3.5 h-3.5" />
+                                Convert
                               </button>
-                            ) : null}
+                              {!ln.isBulkOuter ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setOpenSplitIds((prev) => ({ ...prev, [ln.id]: false }))
+                                  }
+                                  className="px-1.5 py-1 text-indigo-700 hover:text-indigo-950 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              ) : null}
+                            </div>
                           </div>
                         </div>
                       ) : null}
@@ -1071,6 +1081,11 @@ export function InvoiceUploadModal({
                             </strong>
                             {ln.packSize !== 'LOOSE' ? ` (${ln.packQty} ${ln.packCapacityUom} each)` : ''}
                           </span>
+                          {ln.lastGrnSummary ? (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 font-medium text-[10px] num">
+                              {ln.lastGrnSummary}
+                            </span>
+                          ) : null}
                           {ln.inheritedFromMaster ? (
                             <span className="px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800 font-semibold text-[10px]">
                               From Item Master: {ln.packSize === 'LOOSE' ? ln.uom : ln.packSize}

@@ -6855,6 +6855,7 @@ export function PurchaseView({
         open={invoiceUploadOpen}
         items={sortedItems}
         suppliers={sortedVendors}
+        purchases={data.purchases}
         existingCartCount={cart.length}
         onClose={() => setInvoiceUploadOpen(false)}
         onApply={handleApplyUploadedInvoice}
