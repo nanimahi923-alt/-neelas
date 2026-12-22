@@ -385,18 +385,13 @@ export async function handleInvoiceParseBody(
       } as never,
       input: [
         {
-          role: 'user',
-          content: [
-            {
-              type: contentType,
-              mime_type: mimeType,
-              data: cleanBase64,
-            } as never,
-            {
-              type: 'text',
-              text: EXTRACTION_PROMPT,
-            } as never,
-          ],
+          type: contentType,
+          mime_type: mimeType,
+          data: cleanBase64,
+        },
+        {
+          type: 'text',
+          text: EXTRACTION_PROMPT,
         },
       ] as never,
     });
