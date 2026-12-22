@@ -16,6 +16,8 @@ export interface ParsedInvoiceLine {
   gstPct: number;
   taxableAmount: number;
   lineTotal: number;
+  innerUnits?: number;
+  innerUnitUom?: string;
 }
 
 export interface ParsedInvoiceResult {
@@ -61,6 +63,19 @@ export interface ReviewInvoiceLine {
   rate: number; // ex-GST rate used in GRN
   gst: number; // GST %
   expiryDate: string;
+  inheritedFromMaster: boolean; // true when packSize/uom came from existing Item Master (e.g. BTL)
+  isBulkOuter: boolean; // true when invoice billed in BOX/BAG/CRT/BUNDLE or bulk multipack
+  origQty: number;
+  origUom: string;
+  origPackSize: string;
+  origPackQty: number;
+  origPackCapUom: string;
+  origRawRate: number;
+  origRate: number;
+  isConverted: boolean;
+  convertFactor: number;
+  convertTargetUom: string;
+  convertTargetPackSize: string;
 }
 
 const PACK_WORDS = new Set([
@@ -256,9 +271,14 @@ export function extractPackInfoFromText(text: string): {
 
   const tokens = working.split(/\s+/).filter(Boolean);
   const kept: string[] = [];
-  for (const tok of tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const prevUp = i > 0 ? tokens[i - 1].toUpperCase().replace(/[^A-Z]/g, '') : '';
     const up = tok.toUpperCase().replace(/[^A-Z]/g, '');
-    if (PACK_WORDS.has(up)) {
+    const isFoodRoll =
+      (up === 'ROLL' || up === 'ROLLS') &&
+      ['SPRING', 'EGG', 'VEG', 'CHICKEN', 'PANEER', 'SUSHI', 'SWISS', 'CINNAMON', 'BREAD'].includes(prevUp);
+    if (!isFoodRoll && PACK_WORDS.has(up)) {
       if (!packType) {
         packType = normalizePackType(up, 'PKT');
       }
@@ -288,6 +308,61 @@ function tokenize(text: string, noise: Set<string>): string[] {
     .filter((t) => t.length >= 2 && !/^\d+$/.test(t) && !noise.has(t));
 }
 
+const BULK_OUTER_UNITS = new Set(['BOX', 'CRT', 'BAG', 'BUNDLE', 'CASE', 'CTN', 'CARTON', 'CRATE']);
+
+const GENERIC_SINGLE_WORDS = new Set([
+  'FLOUR',
+  'OIL',
+  'SAUCE',
+  'POWDER',
+  'PASTE',
+  'SHEET',
+  'WATER',
+  'MILK',
+  'CREAM',
+  'BUTTER',
+  'CHEESE',
+  'SUGAR',
+  'SALT',
+  'SPICE',
+  'MASALA',
+  'SEED',
+  'SEEDS',
+  'LEAF',
+  'LEAVES',
+  'RICE',
+  'DAL',
+  'BEAN',
+  'BEANS',
+  'MIX',
+  'SYRUP',
+  'JUICE',
+  'ESSENCE',
+  'COLOR',
+  'COLOUR',
+  'VINEGAR',
+  'MUSTARD',
+  'PEPPER',
+  'CHILLI',
+  'CHILI',
+  'TOMATO',
+  'ONION',
+  'GARLIC',
+  'GINGER',
+  'STARCH',
+  'NOODLE',
+  'NOODLES',
+  'PASTA',
+  'BREAD',
+  'CAKE',
+  'ROLL',
+  'SPRING',
+  'WHEAT',
+  'CORN',
+  'SOY',
+  'SOYA',
+]);
+
 function computeTokenScore(queryTokens: string[], candidateTokens: string[]): number {
   if (!queryTokens.length || !candidateTokens.length) return 0;
   const candSet = new Set(candidateTokens);
@@ -313,11 +388,56 @@ function computeTokenScore(queryTokens: string[], candidateTokens: string[]): nu
   const recall = matched / candSet.size;
   const precision = matched / querySet.size;
 
-  // Strongly favor matching all words of an existing master item (e.g. "POTATO STARCH" inside "EVEREST POTATO STARCH 500GM")
-  if (exactHits === candSet.size) {
+  // Guard: never match a single generic word (e.g. "FLOUR") inside a multi-word product name
+  // like "SPRING ROLL (WHEAT FLOUR 250 MM SHEET)".
+  if (candSet.size === 1) {
+    const onlyWord = candidateTokens[0];
+    if (querySet.size >= 3 && exactHits === 1) {
+      return GENERIC_SINGLE_WORDS.has(onlyWord) ? 0.15 : 0.35;
+    }
+    if (querySet.size === 2 && exactHits === 1 && GENERIC_SINGLE_WORDS.has(onlyWord)) {
+      return 0.4;
+    }
+    if (querySet.size === 1 && exactHits === 1) {
+      return 1;
+    }
+  }
+
+  // Only give subset boost when ALL words of a multi-word master item match and at least half of query is explained
+  if (candSet.size >= 2 && exactHits === candSet.size && precision >= 0.5) {
     return 0.85 + 0.15 * precision;
   }
-  return recall * 0.65 + precision * 0.35;
+
+  // Balanced F1-like score so extra distinctive words prevent false matches
+  return (2 * recall * precision) / (recall + precision);
+}
+
+export function extractInnerUnitsFromText(text: string): {
+  count: number;
+  unit: string;
+} {
+  const clean = text.toUpperCase();
+  // Pattern: "12 X 1LTR", "12x500ML", "24 X 200G"
+  const multMatch = clean.match(
+    /\b(\d{1,3})\s*[X*]\s*\d+(?:\.\d+)?\s*(KGS?|GMS?|G|LTRS?|LITRES?|LITERS?|LT|L|MLS?|PCS?|NOS?)?\b/
+  );
+  if (multMatch) {
+    const count = Number(multMatch[1]);
+    if (Number.isFinite(count) && count > 1 && count <= 500) {
+      const unitRaw = multMatch[2] || '';
+      const mapped = unitRaw ? normalizeUomToken(unitRaw, 'PKT') : 'PKT';
+      return { count, unit: mapped === 'G' || mapped === 'ML' ? 'PKT' : mapped };
+    }
+  }
+  // Pattern: "(15 PCS)", "12 BTL", "20 PKTS"
+  const innerCountMatch = clean.match(/\b(\d{1,3})\s*(PKTS?|POUCH(?:ES)?|BTLS?|BOTTLES?|TINS?|CANS?|JARS?|PCS?|PIECES?|NOS?)\b/);
+  if (innerCountMatch) {
+    const count = Number(innerCountMatch[1]);
+    if (Number.isFinite(count) && count > 1 && count <= 500) {
+      return { count, unit: normalizeUomToken(innerCountMatch[2], 'PKT') };
+    }
+  }
+  return { count: 0, unit: '' };
 }
 
 export function findBestExistingItem(
@@ -381,8 +501,8 @@ export function findBestExistingItem(
   }
 
   if (!best) return { item: null, confidence: 'NONE' };
-  if (best.score >= 0.85) return { item: best.item, confidence: 'STRONG' };
-  if (best.score >= 0.58) return { item: best.item, confidence: 'POSSIBLE' };
+  if (best.score >= 0.76) return { item: best.item, confidence: 'STRONG' };
+  if (best.score >= 0.62) return { item: best.item, confidence: 'POSSIBLE' };
   return { item: null, confidence: 'NONE' };
 }
 
@@ -424,6 +544,307 @@ export function computeExTaxRate(rate: number, gstPct: number, rateIncludesTax: 
   return Number((r / (1 + g / 100)).toFixed(4));
 }
 
+export function applyUnitConversion(
+  ln: ReviewInvoiceLine,
+  rawFactor: number,
+  targetUomRaw: string,
+  targetPackSizeRaw?: string
+): ReviewInvoiceLine {
+  const factor = Number.isFinite(rawFactor) && rawFactor > 0 ? rawFactor : 1;
+  if (factor === 1 && !targetUomRaw) return ln;
+  const targetUom = normalizeUomToken(targetUomRaw || ln.convertTargetUom || 'KG', 'KG');
+  const isLooseBase = targetUom === 'KG' || targetUom === 'G' || targetUom === 'LTR' || targetUom === 'ML';
+  const targetPackSize = targetPackSizeRaw
+    ? normalizePackType(targetPackSizeRaw, targetUom)
+    : isLooseBase
+      ? 'LOOSE'
+      : normalizePackType(targetUom, targetUom);
+
+  const newQty = Number((ln.origQty * factor).toFixed(4));
+  const newRate = Number((ln.origRate / factor).toFixed(4));
+  const newRawRate = Number((ln.origRawRate / factor).toFixed(4));
+
+  return {
+    ...ln,
+    qty: newQty,
+    rate: newRate,
+    rawRate: newRawRate,
+    uom: targetUom,
+    packSize: targetPackSize,
+    packQty: isLooseBase ? 1 : ln.origPackQty > 0 && ln.origPackSize !== targetPackSize ? 1 : ln.packQty,
+    packCapacityUom: isLooseBase ? targetUom : ln.packCapacityUom,
+    isConverted: true,
+    convertFactor: factor,
+    convertTargetUom: targetUom,
+    convertTargetPackSize: targetPackSize,
+  };
+}
+
+export function revertUnitConversion(ln: ReviewInvoiceLine): ReviewInvoiceLine {
+  return {
+    ...ln,
+    qty: ln.origQty,
+    rate: ln.origRate,
+    rawRate: ln.origRawRate,
+    uom: ln.origUom,
+    packSize: ln.origPackSize,
+    packQty: ln.origPackQty,
+    packCapacityUom: ln.origPackCapUom,
+    isConverted: false,
+  };
+}
+
+function resolveLinePackFromInvoiceAndMaster(
+  rawDesc: string,
+  invUomRaw: string,
+  invPackTypeRaw: string,
+  invPackQtyRaw: number,
+  invPackCapRaw: string,
+  it: ItemDoc | null
+): {
+  uom: string;
+  packSize: string;
+  packQty: number;
+  packCapacityUom: string;
+  inheritedFromMaster: boolean;
+  isBulkOuter: boolean;
+} {
+  const extracted = extractPackInfoFromText(rawDesc);
+  const invUom = normalizeUomToken(invUomRaw || extracted.packType || 'PKT', 'PKT');
+  const invPackType = normalizePackType(invPackTypeRaw || extracted.packType || invUom, invUom);
+
+  const explicitBulkOuter =
+    BULK_OUTER_UNITS.has(invUom) ||
+    BULK_OUTER_UNITS.has(invPackType) ||
+    Boolean(extracted.packType && BULK_OUTER_UNITS.has(extracted.packType));
+
+  const packQty =
+    invPackQtyRaw && invPackQtyRaw !== 1
+      ? invPackQtyRaw
+      : extracted.packQty !== null
+        ? extracted.packQty
+        : it?.packQty || 1;
+
+  const packCapacityUom =
+    invPackQtyRaw && invPackQtyRaw !== 1
+      ? normalizeUomToken(invPackCapRaw, extracted.packCapacityUom || 'G')
+      : extracted.packCapacityUom
+        ? extracted.packCapacityUom
+        : normalizeUomToken(invPackCapRaw || it?.packCapacityUom || 'KG', 'KG');
+
+  // If invoice billed in a bulk outer pack (BOX/BAG/CRT), keep the outer pack on orig* so converter handles it cleanly
+  if (explicitBulkOuter) {
+    const outerUnit = BULK_OUTER_UNITS.has(invUom)
+      ? invUom
+      : BULK_OUTER_UNITS.has(invPackType)
+        ? invPackType
+        : extracted.packType || 'BOX';
+    const outerPack = normalizePackType(outerUnit, outerUnit);
+    return {
+      uom: outerUnit,
+      packSize: outerPack,
+      packQty: packQty > 0 ? packQty : 1,
+      packCapacityUom: packCapacityUom || outerUnit,
+      inheritedFromMaster: false,
+      isBulkOuter: true,
+    };
+  }
+
+  // PRIORITY: If matched to an existing Item Master record, inherit its container type (e.g. BTL, JAR, TIN, CAN, KG)!
+  if (it) {
+    const masterPack = (it.packSize || '').toUpperCase().trim();
+    const masterUom = normalizeUomToken(it.uom || it.unit || '', 'NOS');
+    const hasSpecificMasterContainer =
+      masterPack && masterPack !== 'LOOSE' && PACK_TYPES.includes(masterPack);
+    if (hasSpecificMasterContainer) {
+      return {
+        uom: UOM_OPTIONS.includes(masterUom) && !['KG', 'G', 'LTR', 'ML'].includes(masterUom)
+          ? masterUom
+          : masterPack,
+        packSize: masterPack,
+        packQty: packQty > 0 ? packQty : it.packQty || 1,
+        packCapacityUom: packCapacityUom || normalizeUomToken(it.packCapacityUom || masterUom, 'G'),
+        inheritedFromMaster: true,
+        isBulkOuter: packQty >= 10 && (packCapacityUom === 'KG' || packCapacityUom === 'LTR'),
+      };
+    }
+    if (['KG', 'G', 'LTR', 'ML'].includes(masterUom)) {
+      return {
+        uom: masterUom,
+        packSize: 'LOOSE',
+        packQty: packQty > 0 ? packQty : 1,
+        packCapacityUom: packCapacityUom || masterUom,
+        inheritedFromMaster: true,
+        isBulkOuter: packQty >= 10 && (packCapacityUom === 'KG' || packCapacityUom === 'LTR'),
+      };
+    }
+  }
+
+  // Smart container heuristic for unmatched sauce/mustard/oil/vinegar lines
+  const upperDesc = rawDesc.toUpperCase();
+  const looksLikeBottle =
+    /\b(SAUCE|MUSTARD|VINEGAR|SYRUP|KETCHUP|CHUTNEY|DRESSING|ESSENCE|LIQUID|WINE)\b/.test(upperDesc) &&
+    !/\b(POUCH|PKT|PACK|PACKET|SACHET)\b/.test(upperDesc);
+  if (looksLikeBottle && invPackType === 'PKT') {
+    return {
+      uom: 'BTL',
+      packSize: 'BTL',
+      packQty: packQty > 0 ? packQty : 1,
+      packCapacityUom: packCapacityUom || 'ML',
+      inheritedFromMaster: false,
+      isBulkOuter: false,
+    };
+  }
+
+  const isPacked =
+    (packQty > 1 && ['G', 'ML', 'NOS', 'PCS'].includes(packCapacityUom)) ||
+    (extracted.packQty !== null && !['KG', 'G', 'LTR', 'ML'].includes(invUom)) ||
+    (invPackType && invPackType !== 'LOOSE');
+
+  const finalUom = isPacked && ['KG', 'G', 'LTR', 'ML'].includes(invUom) ? 'PKT' : invUom;
+  const finalPackSize = isPacked ? normalizePackType(extracted.packType || invPackType || 'PKT', finalUom) : 'LOOSE';
+
+  return {
+    uom: finalUom,
+    packSize: finalPackSize,
+    packQty: packQty > 0 ? packQty : 1,
+    packCapacityUom: packCapacityUom || finalUom,
+    inheritedFromMaster: false,
+    isBulkOuter: packQty >= 10 && (packCapacityUom === 'KG' || packCapacityUom === 'LTR'),
+  };
+}
+
+function resolveSuggestedConversion(
+  rawDesc: string,
+  origUom: string,
+  origPackSize: string,
+  origPackQty: number,
+  origPackCapUom: string,
+  invInnerUnits: number,
+  invInnerUom: string,
+  it: ItemDoc | null
+): { factor: number; targetUom: string; targetPackSize: string; autoApply: boolean } {
+  const fromText = extractInnerUnitsFromText(rawDesc);
+  const masterUom = it ? normalizeUomToken(it.uom || it.unit || '', '') : '';
+  const masterPack = it ? (it.packSize || '').toUpperCase().trim() : '';
+
+  const isOuterBox = BULK_OUTER_UNITS.has(origUom) || BULK_OUTER_UNITS.has(origPackSize);
+
+  // Case A (checked FIRST): Outer BOX / CRT / CASE / BUNDLE with known inner count
+  // (e.g. "REFINED OIL 12 X 1LTR BOX" -> 12 PKT/BTL @ ₹150)
+  if (isOuterBox && origUom !== 'BAG' && origPackSize !== 'BAG') {
+    const innerCount = invInnerUnits > 1 ? invInnerUnits : fromText.count;
+    let targetUom = invInnerUom || fromText.unit || 'PKT';
+    let targetPackSize =
+      targetUom === 'KG' || targetUom === 'LTR' ? 'LOOSE' : normalizePackType(targetUom, targetUom);
+    if (it) {
+      if (masterPack && masterPack !== 'LOOSE' && !BULK_OUTER_UNITS.has(masterPack) && PACK_TYPES.includes(masterPack)) {
+        targetPackSize = masterPack;
+        targetUom = !BULK_OUTER_UNITS.has(masterUom) && masterUom ? masterUom : masterPack;
+      } else if (['KG', 'G', 'LTR', 'ML'].includes(masterUom)) {
+        targetUom = masterUom;
+        targetPackSize = 'LOOSE';
+      }
+    }
+    const autoApply = Boolean(
+      innerCount > 1 &&
+        it &&
+        masterUom &&
+        !BULK_OUTER_UNITS.has(masterUom) &&
+        masterUom !== origUom
+    );
+    return {
+      factor: innerCount > 1 ? innerCount : 1,
+      targetUom,
+      targetPackSize,
+      autoApply,
+    };
+  }
+
+  // Case B: Bulk weight/volume BAG / TIN / CAN (e.g. "MAIDA 50KG BAG" -> 50 KG)
+  const isBagOrBulkWeight =
+    origUom === 'BAG' ||
+    origPackSize === 'BAG' ||
+    origUom === 'TIN' ||
+    origUom === 'CAN' ||
+    (origPackQty >= 5 && (origPackCapUom === 'KG' || origPackCapUom === 'LTR'));
+
+  if (isBagOrBulkWeight && origPackQty > 1 && (origPackCapUom === 'KG' || origPackCapUom === 'LTR')) {
+    const targetUom = origPackCapUom;
+    const autoApply = Boolean(it && (masterUom === targetUom || masterPack === 'LOOSE'));
+    return { factor: origPackQty, targetUom, targetPackSize: 'LOOSE', autoApply };
+  }
+
+  return { factor: 1, targetUom: masterUom || origUom, targetPackSize: origPackSize, autoApply: false };
+}
+
+export function remapLineToExistingItem(
+  ln: ReviewInvoiceLine,
+  it: ItemDoc | null
+): ReviewInvoiceLine {
+  if (!it) {
+    return {
+      ...ln,
+      matchedItemName: '',
+      matchConfidence: 'NONE',
+      oldMasterBrand: '',
+      brandChanged: false,
+      updateMasterBrand: false,
+      inheritedFromMaster: false,
+    };
+  }
+  const baseLine = ln.isConverted ? revertUnitConversion(ln) : ln;
+  const pack = resolveLinePackFromInvoiceAndMaster(
+    baseLine.rawDescription,
+    baseLine.origUom,
+    baseLine.origPackSize,
+    baseLine.origPackQty,
+    baseLine.origPackCapUom,
+    it
+  );
+  const oldBrand = (it.brand || '').trim();
+  const invBrand = baseLine.invoiceBrand.trim();
+  const changed = Boolean(invBrand) && normKey(oldBrand) !== normKey(invBrand);
+
+  const updated: ReviewInvoiceLine = {
+    ...baseLine,
+    matchedItemName: it.name,
+    matchConfidence: 'EXACT',
+    category: it.category || baseLine.category,
+    hsnCode: baseLine.hsnCode || it.hsnCode || '',
+    oldMasterBrand: oldBrand,
+    brand: invBrand || oldBrand || baseLine.brand,
+    brandChanged: changed,
+    updateMasterBrand: changed,
+    packSize: pack.packSize,
+    packQty: pack.packQty,
+    packCapacityUom: pack.packCapacityUom,
+    uom: pack.uom,
+    inheritedFromMaster: pack.inheritedFromMaster,
+    isBulkOuter: pack.isBulkOuter,
+    origUom: pack.isBulkOuter ? baseLine.origUom : pack.uom,
+    origPackSize: pack.isBulkOuter ? baseLine.origPackSize : pack.packSize,
+  };
+
+  const conv = resolveSuggestedConversion(
+    updated.rawDescription,
+    updated.origUom,
+    updated.origPackSize,
+    updated.origPackQty,
+    updated.origPackCapUom,
+    updated.isConverted ? updated.convertFactor : 0,
+    updated.convertTargetUom,
+    it
+  );
+  updated.convertFactor = conv.factor > 1 ? conv.factor : updated.convertFactor || 1;
+  updated.convertTargetUom = conv.targetUom;
+  updated.convertTargetPackSize = conv.targetPackSize;
+  if (conv.autoApply && conv.factor > 1) {
+    return applyUnitConversion(updated, conv.factor, conv.targetUom, conv.targetPackSize);
+  }
+  return updated;
+}
+
 export function buildReviewLinesFromParsed(
   parsed: ParsedInvoiceResult,
   items: ItemDoc[]
@@ -433,37 +854,14 @@ export function buildReviewLinesFromParsed(
     const match = findBestExistingItem(ln.baseItemName, ln.rawDescription, ln.brand, items);
     const it = match.item;
 
-    // Resolve pack size/qty/uom: prefer invoice printed pack (e.g. 500GM -> PKT, 500, G)
-    const rawPackQty =
-      ln.packQty && ln.packQty !== 1
-        ? ln.packQty
-        : extracted.packQty !== null
-          ? extracted.packQty
-          : it?.packQty || ln.packQty || 1;
-
-    const rawCapUom =
-      ln.packQty && ln.packQty !== 1
-        ? normalizeUomToken(ln.packCapacityUom, extracted.packCapacityUom || 'G')
-        : extracted.packCapacityUom
-          ? extracted.packCapacityUom
-          : normalizeUomToken(ln.packCapacityUom || it?.packCapacityUom || 'KG', 'KG');
-
-    const rawUom = normalizeUomToken(
-      extracted.packQty && !['KG', 'G', 'LTR', 'ML'].includes(normalizeUomToken(ln.uom, 'PKT'))
-        ? ln.uom
-        : extracted.packType || ln.uom || it?.uom || 'PKT',
-      'PKT'
+    const pack = resolveLinePackFromInvoiceAndMaster(
+      ln.rawDescription,
+      ln.uom,
+      ln.packType,
+      ln.packQty,
+      ln.packCapacityUom,
+      it
     );
-
-    const isPacked =
-      (rawPackQty > 1 && (rawCapUom === 'G' || rawCapUom === 'ML' || rawCapUom === 'NOS' || rawCapUom === 'PCS')) ||
-      (extracted.packQty !== null && !['KG', 'G', 'LTR', 'ML'].includes(rawUom)) ||
-      (ln.packType && ln.packType !== 'LOOSE');
-
-    const finalUom = isPacked && ['KG', 'G', 'LTR', 'ML'].includes(rawUom) ? 'PKT' : rawUom;
-    const finalPackSize = isPacked
-      ? normalizePackType(extracted.packType || ln.packType || 'PKT', finalUom)
-      : 'LOOSE';
 
     const oldMasterBrand = (it?.brand || '').trim();
     const invoiceBrand = (ln.brand || '').trim();
@@ -476,7 +874,6 @@ export function buildReviewLinesFromParsed(
       ? Math.min(100, Math.max(0, ln.gstPct))
       : Number(it?.gst || 0);
 
-    // Compute rate: if rate is missing but taxableAmount & qty exist, derive it
     const rawRate =
       ln.rate > 0
         ? ln.rate
@@ -487,11 +884,23 @@ export function buildReviewLinesFromParsed(
       ln.rate > 0
         ? computeExTaxRate(rawRate, gstPct, parsed.rateIncludesTax)
         : rawRate;
+    const origQty = ln.qty > 0 ? ln.qty : 1;
 
     const cleanCustomName =
       (ln.baseItemName || extracted.strippedName || ln.rawDescription).trim().toUpperCase();
 
-    return {
+    const conv = resolveSuggestedConversion(
+      ln.rawDescription,
+      pack.uom,
+      pack.packSize,
+      pack.packQty,
+      pack.packCapacityUom,
+      Number(ln.innerUnits || 0),
+      String(ln.innerUnitUom || ''),
+      it
+    );
+
+    const baseLine: ReviewInvoiceLine = {
       id: `inv_ln_${idx}_${Date.now()}`,
       include: true,
       rawDescription: ln.rawDescription,
@@ -505,16 +914,34 @@ export function buildReviewLinesFromParsed(
       updateMasterBrand: brandChanged,
       hsnCode: (ln.hsnCode || it?.hsnCode || '').trim(),
       category: (it?.category || '').trim(),
-      packSize: finalPackSize,
-      packQty: rawPackQty > 0 ? rawPackQty : 1,
-      packCapacityUom: rawCapUom || finalUom,
-      uom: finalUom,
-      qty: ln.qty > 0 ? ln.qty : 1,
+      packSize: pack.packSize,
+      packQty: pack.packQty,
+      packCapacityUom: pack.packCapacityUom,
+      uom: pack.uom,
+      qty: origQty,
       rawRate,
       rate: effectiveExTaxRate,
       gst: gstPct,
       expiryDate: '',
+      inheritedFromMaster: pack.inheritedFromMaster,
+      isBulkOuter: pack.isBulkOuter,
+      origQty,
+      origUom: pack.uom,
+      origPackSize: pack.packSize,
+      origPackQty: pack.packQty,
+      origPackCapUom: pack.packCapacityUom,
+      origRawRate: rawRate,
+      origRate: effectiveExTaxRate,
+      isConverted: false,
+      convertFactor: conv.factor > 1 ? conv.factor : 1,
+      convertTargetUom: conv.targetUom,
+      convertTargetPackSize: conv.targetPackSize,
     };
+
+    if (conv.autoApply && conv.factor > 1) {
+      return applyUnitConversion(baseLine, conv.factor, conv.targetUom, conv.targetPackSize);
+    }
+    return baseLine;
   });
 }
 

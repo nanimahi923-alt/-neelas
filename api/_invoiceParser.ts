@@ -15,6 +15,8 @@ export interface ParsedInvoiceLine {
   gstPct: number;
   taxableAmount: number;
   lineTotal: number;
+  innerUnits: number;
+  innerUnitUom: string;
 }
 
 export interface ParsedInvoiceResult {
@@ -84,6 +86,8 @@ const INVOICE_JSON_SCHEMA = {
           gstPct: { type: 'number' },
           taxableAmount: { type: 'number' },
           lineTotal: { type: 'number' },
+          innerUnits: { type: 'number' },
+          innerUnitUom: { type: 'string' },
         },
         required: [
           'rawDescription',
@@ -99,6 +103,8 @@ const INVOICE_JSON_SCHEMA = {
           'gstPct',
           'taxableAmount',
           'lineTotal',
+          'innerUnits',
+          'innerUnitUom',
         ],
       },
     },
@@ -134,14 +140,20 @@ const EXTRACTION_PROMPT = [
   '4. rateIncludesTax: true ONLY if line rate column clearly includes GST/tax (e.g. "MRP" or "Incl. Tax"); usually false for GST tax invoices where CGST/SGST/IGST are added below.',
   '5. For EVERY product line item:',
   '   - rawDescription: exact printed item text.',
-  '   - baseItemName: clean core item name with pack sizes, weights, volumes, and brand removed. Example: "EVEREST POTATO STARCH 500GM" -> baseItemName: "POTATO STARCH", brand: "EVEREST", packType: "PKT", packQty: 500, packCapacityUom: "G", uom: "PKT".',
+  '   - baseItemName: clean core item name with pack weights/volumes and brand removed, BUT ALWAYS KEEP THE FULL DISTINCTIVE PRODUCT IDENTITY AND PRODUCT DIMENSIONS (like MM/CM for sheets). Examples:',
+  '     * "EVEREST POTATO STARCH 500GM" -> baseItemName: "POTATO STARCH", brand: "EVEREST", packType: "PKT", packQty: 500, packCapacityUom: "G", uom: "PKT".',
+  '     * "SPRING ROLL (WHEAT FLOUR 250 MM SHEET)" -> baseItemName: "SPRING ROLL SHEET 250MM" (NEVER shorten to "FLOUR" or "WHEAT FLOUR").',
+  '     * "DIJON MUSTARD 850GM" -> baseItemName: "DIJON MUSTARD", packType: "BTL" (or "JAR"), packQty: 850, packCapacityUom: "G", uom: "BTL".',
+  '     * "LIGHT SOY SAUCE 500ML" -> baseItemName: "LIGHT SOY SAUCE", packType: "BTL", packQty: 500, packCapacityUom: "ML", uom: "BTL".',
   '   - brand: manufacturer/brand name if printed on the line or item description (empty string if none).',
   '   - hsnCode: HSN/SAC code digits if printed (empty string if none).',
-  '   - qty: billed numeric quantity in purchase unit (e.g. if 10 packets of 500gm, qty is 10).',
-  '   - uom: uppercase purchase unit (e.g. PKT, BOX, BTL, TIN, CAN, JAR, BAG, KG, G, LTR, ML, NOS, PCS, DOZ, TRAY, ROLL, BUNDLE, CRT). Default to PKT if packed like 500GM/250ML, else NOS or KG.',
+  '   - qty: billed numeric quantity in purchase unit (e.g. if 10 packets of 500gm, qty is 10; if 2 boxes of 12, qty is 2).',
+  '   - uom: uppercase purchase unit (e.g. PKT, BOX, BTL, TIN, CAN, JAR, BAG, KG, G, LTR, ML, NOS, PCS, DOZ, TRAY, ROLL, BUNDLE, CRT). For sauces, mustards, vinegars, syrups, ketchups, oils prefer BTL/JAR/TIN/CAN instead of PKT unless explicitly labeled pouch/pkt.',
   '   - packType: uppercase container type if packed (PKT, BOX, BTL, TIN, CAN, JAR, BAG, CRT, TRAY, ROLL, BUNDLE, NOS), or LOOSE if sold by loose weight/volume (e.g. loose KG/LTR).',
-  '   - packQty: numeric net weight/volume/count inside ONE pack (e.g. 500 for 500GM, 1 for 1KG, 250 for 250ML). Default 1.',
-  '   - packCapacityUom: uppercase unit for packQty (G, KG, ML, LTR, NOS, PCS). Match packQty (e.g. 500GM -> packQty 500, packCapacityUom "G").',
+  '   - packQty: numeric net weight/volume/count inside ONE pack (e.g. 500 for 500GM, 50 for 50KG BAG, 250 for 250ML). Default 1.',
+  '   - packCapacityUom: uppercase unit for packQty (G, KG, ML, LTR, NOS, PCS). Match packQty (e.g. 500GM -> packQty 500, packCapacityUom "G"; 50KG -> packQty 50, packCapacityUom "KG").',
+  '   - innerUnits: if the line is a bulk outer pack (BOX/CRT/BAG/BUNDLE) with a printed count or bulk weight, put the number of inner units or bulk KG/LTR here (e.g. "REFINED OIL 12 X 1LTR BOX" -> innerUnits: 12, innerUnitUom: "LTR"; "MAIDA 50KG BAG" -> innerUnits: 50, innerUnitUom: "KG"). Put 0 if not a bulk multipack.',
+  '   - innerUnitUom: uppercase unit for innerUnits (PKT, BTL, TIN, CAN, JAR, LTR, KG, NOS, PCS), or empty string if innerUnits is 0.',
   '   - rate: printed unit rate per purchase unit.',
   '   - gstPct: TOTAL GST percent for that line (combine CGST% + SGST%, or use IGST%). E.g. 2.5% CGST + 2.5% SGST = 5. Use 0 if exempt/not printed.',
   '   - taxableAmount: taxable value before GST (0 if not shown).',
@@ -262,6 +274,8 @@ function normalizeParsedInvoice(raw: unknown): ParsedInvoiceResult {
       gstPct,
       taxableAmount: Math.max(0, toFiniteNumber(r.taxableAmount, 0)),
       lineTotal: Math.max(0, toFiniteNumber(r.lineTotal, 0)),
+      innerUnits: Math.max(0, toFiniteNumber(r.innerUnits, 0)),
+      innerUnitUom: cleanStr(r.innerUnitUom, 24) ? normalizeUnit(r.innerUnitUom, '') : '',
     });
   }
 
