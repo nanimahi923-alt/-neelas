@@ -6,6 +6,7 @@ import {
   Copy,
   CreditCard,
   Edit3,
+  FileUp,
   Link2,
   Mail,
   MessageCircle,
@@ -76,6 +77,7 @@ import {
   rankItemMatches,
   SearchableItemSelect,
 } from './SearchableItemSelect';
+import { InvoiceUploadModal, type InvoiceApplyPayload } from './InvoiceUploadModal';
 
 interface DraftPurchaseLine {
   item: string;
@@ -307,6 +309,7 @@ export function PurchaseView({
   const [reqLoadOpen, setReqLoadOpen] = useState(false);
   const [reqLoadSearch, setReqLoadSearch] = useState('');
   const [reqLoadAutoDirect, setReqLoadAutoDirect] = useState(true);
+  const [invoiceUploadOpen, setInvoiceUploadOpen] = useState(false);
 
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
@@ -3014,6 +3017,182 @@ export function PurchaseView({
     }
   };
 
+  const handleApplyUploadedInvoice = async (payload: InvoiceApplyPayload) => {
+    let touchedMasters = false;
+    let finalVendorName = payload.vendorName.trim();
+
+    // 1. Create new vendor in Vendor Master if user confirmed a new vendor
+    if (
+      payload.createNewVendor &&
+      finalVendorName &&
+      !sortedVendors.some((v) => normKey(v.name) === normKey(finalVendorName))
+    ) {
+      const supDocId = sanitizeDocId(`sup_${normKey(finalVendorName)}`);
+      const supLegacyId = nextLegacyId(data.suppliers);
+      await saveSubdoc(wsId, 'suppliers', supDocId, {
+        legacyId: supLegacyId,
+        name: clampStr(finalVendorName, 160),
+        phone: clampStr(payload.newVendorPhone || '', 40),
+        email: '',
+        openingBalance: 0,
+        openingDate: payload.invoiceDate || dt || todayStr(),
+        categories: [],
+      });
+      setLocalCreatedVendors((prev) => [
+        ...prev,
+        {
+          id: supDocId,
+          workspaceId: wsId,
+          legacyId: supLegacyId,
+          name: clampStr(finalVendorName, 160),
+          phone: clampStr(payload.newVendorPhone || '', 40),
+          email: '',
+          openingBalance: 0,
+          openingDate: payload.invoiceDate || dt || todayStr(),
+          categories: [],
+        },
+      ]);
+      touchedMasters = true;
+    } else if (finalVendorName) {
+      const existingSup = sortedVendors.find((v) => normKey(v.name) === normKey(finalVendorName));
+      if (existingSup) finalVendorName = existingSup.name;
+    }
+
+    // 2. Create any unmapped new items in Item Master so GRN saves cleanly
+    let nextItemLeg = nextLegacyId(data.items);
+    const createdItemsList: ItemDoc[] = [];
+    for (const ni of payload.createNewItems) {
+      if (sortedItems.some((x) => normKey(x.name) === normKey(ni.name))) continue;
+      const itemDocId = sanitizeDocId(`item_${normKey(ni.name)}`);
+      const safeName = clampStr(ni.name, 180);
+      const safeBrand = clampStr(ni.brand || '', 120);
+      const safePack = clampStr(ni.packSize || 'LOOSE', 40) || 'LOOSE';
+      const safeUom = clampStr(ni.uom || 'NOS', 40) || 'NOS';
+      const safeCapUom = clampStr(ni.packCapacityUom || safeUom, 40) || safeUom;
+      const itemPayload = {
+        legacyId: nextItemLeg++,
+        name: safeName,
+        department: '',
+        brand: safeBrand,
+        brands: safeBrand ? [safeBrand] : [],
+        hsnCode: clampStr(ni.hsnCode || '', 30),
+        category: '',
+        subCategory: '',
+        packSize: safePack,
+        packQty: ni.packQty > 0 ? ni.packQty : 1,
+        packCapacityUom: safeCapUom,
+        uom: safeUom,
+        unit: safeUom,
+        gst: Math.min(100, Math.max(0, Number(ni.gst || 0))),
+        minStock: 0,
+        minStockUnit: safeUom,
+      };
+      await saveSubdoc(wsId, 'items', itemDocId, itemPayload);
+      createdItemsList.push({
+        id: itemDocId,
+        workspaceId: wsId,
+        ...itemPayload,
+      });
+      touchedMasters = true;
+    }
+    if (createdItemsList.length > 0) {
+      setLocalCreatedItems((prev) => [...prev, ...createdItemsList]);
+    }
+
+    // 3. Update primary brand on matched Item Master docs ONLY when user checked "Update Brand in Item Master".
+    // Existing historical purchases / FIFO lots are NEVER modified.
+    if (payload.brandUpdates.length > 0) {
+      await Promise.all(
+        payload.brandUpdates.map(async (bu) => {
+          const itMaster = sortedItems.find((x) => x.id === bu.itemId);
+          const mergedMap = new Map<string, string>();
+          mergedMap.set(normKey(bu.newBrand), bu.newBrand);
+          if (itMaster?.brand) {
+            const k = normKey(itMaster.brand);
+            if (!mergedMap.has(k)) mergedMap.set(k, itMaster.brand);
+          }
+          for (const existingB of itMaster?.brands || []) {
+            const clean = existingB.trim();
+            if (!clean) continue;
+            const k = normKey(clean);
+            if (!mergedMap.has(k)) mergedMap.set(k, clean);
+          }
+          await saveSubdoc(
+            wsId,
+            'items',
+            bu.itemId,
+            {
+              brand: clampStr(bu.newBrand, 120),
+              brands: Array.from(mergedMap.values()).slice(0, 40),
+            },
+            true
+          );
+        })
+      );
+      touchedMasters = true;
+    }
+
+    // 4. Apply extracted header & lines straight into existing GRN form state
+    if (finalVendorName) setSupplier(finalVendorName);
+    if (payload.invoiceNo) setInvoice(payload.invoiceNo);
+    if (payload.invoiceDate) setDt(payload.invoiceDate);
+    setPurchaseType(payload.purchaseType);
+    if (payload.purchaseType === 'CASH') {
+      setPayDate(payload.invoiceDate || dt || todayStr());
+      setPayTime(nowTimeHm());
+    }
+    if (payload.discountAmount > 0 || payload.replaceExistingLines) {
+      setDiscountType('AMOUNT');
+      setDiscountVal(String(payload.discountAmount || 0));
+    }
+    if (payload.transportAmount > 0 || payload.replaceExistingLines) {
+      setTransport(String(payload.transportAmount || 0));
+    }
+    if (payload.roundOff !== 0 || payload.replaceExistingLines) {
+      setRoundOff(String(payload.roundOff || 0));
+    }
+
+    const mappedLines: DraftPurchaseLine[] = payload.lines.map((ln) => ({
+      item: ln.item,
+      brand: ln.brand,
+      hsnCode: ln.hsnCode,
+      category: ln.category,
+      packSize: ln.packSize || 'LOOSE',
+      packQty: ln.packQty > 0 ? ln.packQty : 1,
+      packCapacityUom: ln.packCapacityUom || ln.uom,
+      uom: ln.uom || 'NOS',
+      qty: ln.qty,
+      rate: ln.rate,
+      gst: ln.gst,
+      expiryDate: ln.expiryDate || '',
+      directIssue: 'NO',
+      directSplits: [],
+    }));
+
+    setCart((prev) => (payload.replaceExistingLines ? mappedLines : [...prev, ...mappedLines]));
+
+    if (touchedMasters) {
+      await onReload();
+    }
+
+    const extraNotes: string[] = [];
+    if (payload.brandUpdates.length > 0) {
+      extraNotes.push(`${payload.brandUpdates.length} brand(s) updated in Item Master`);
+    }
+    if (createdItemsList.length > 0) {
+      extraNotes.push(`${createdItemsList.length} new item(s) added`);
+    }
+    if (payload.createNewVendor && finalVendorName) {
+      extraNotes.push(`vendor "${finalVendorName}" added`);
+    }
+    notify(
+      'success',
+      `Loaded ${mappedLines.length} invoice line(s) into GRN as ${payload.purchaseType}${
+        extraNotes.length ? ` (${extraNotes.join(', ')})` : ''
+      }. Review & click Save GRN.`
+    );
+  };
+
   const allSortedInvoiceGroups = useMemo(
     () =>
       [...vendorInvoiceGroups(data)].sort((a, b) => (a.dt > b.dt ? -1 : 1)),
@@ -3894,6 +4073,15 @@ export function PurchaseView({
               Add Invoice Line Item
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setInvoiceUploadOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-white bg-emerald-700 border border-emerald-700 rounded-md hover:bg-emerald-800 cursor-pointer"
+                title="Upload Vendor Invoice (Photo or PDF) to auto-fill GRN items, pack size, brand, GST & Cash/Credit"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                Upload Invoice (Photo / PDF)
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -6662,6 +6850,15 @@ export function PurchaseView({
           </div>
         </div>
       ) : null}
+
+      <InvoiceUploadModal
+        open={invoiceUploadOpen}
+        items={sortedItems}
+        suppliers={sortedVendors}
+        existingCartCount={cart.length}
+        onClose={() => setInvoiceUploadOpen(false)}
+        onApply={handleApplyUploadedInvoice}
+      />
     </div>
   );
 }
