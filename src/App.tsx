@@ -98,52 +98,124 @@ import { SidebarLayout } from './components/SidebarLayout';
 import { StaffSwitchModal } from './components/StaffSwitchModal';
 import { ToastStack, type ToastMessage } from './components/UiPrimitives';
 
-const AttendancePayrollView = lazy(() =>
-  import('./components/AttendancePayrollView').then((m) => ({
-    default: m.AttendancePayrollView,
-  }))
+function isDynamicImportError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    /Failed to fetch dynamically imported module/i.test(msg) ||
+    /Importing a module script failed/i.test(msg) ||
+    /Loading chunk [\d]+ failed/i.test(msg) ||
+    /error loading dynamically imported module/i.test(msg)
+  );
+}
+
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>,
+  moduleKey: string
+) {
+  return lazy(async () => {
+    try {
+      const mod = await factory();
+      try {
+        sessionStorage.removeItem(`lazy_retry_${moduleKey}`);
+      } catch {
+        // ignore storage errors
+      }
+      return mod;
+    } catch (err) {
+      if (!isDynamicImportError(err)) throw err;
+      // First retry after a brief pause (handles dev-server restart or brief mobile hiccup)
+      await new Promise((r) => setTimeout(r, 350));
+      try {
+        const mod = await factory();
+        try {
+          sessionStorage.removeItem(`lazy_retry_${moduleKey}`);
+        } catch {
+          // ignore storage errors
+        }
+        return mod;
+      } catch (retryErr) {
+        // One-time hard reload to clear stale module/dep hashes after deploy or restart
+        try {
+          const flag = `lazy_retry_${moduleKey}`;
+          if (!sessionStorage.getItem(flag)) {
+            sessionStorage.setItem(flag, '1');
+            window.location.reload();
+            return await new Promise<{ default: T }>(() => {});
+          }
+          sessionStorage.removeItem(flag);
+        } catch {
+          // ignore storage errors
+        }
+        throw retryErr;
+      }
+    }
+  });
+}
+
+const AttendancePayrollView = lazyWithRetry(
+  () =>
+    import('./components/AttendancePayrollView').then((m) => ({
+      default: m.AttendancePayrollView,
+    })),
+  'AttendancePayrollView'
 );
-const CurrentStockView = lazy(() =>
-  import('./components/CurrentStockView').then((m) => ({ default: m.CurrentStockView }))
+const CurrentStockView = lazyWithRetry(
+  () => import('./components/CurrentStockView').then((m) => ({ default: m.CurrentStockView })),
+  'CurrentStockView'
 );
-const DataSyncUsersView = lazy(() =>
-  import('./components/DataSyncUsersView').then((m) => ({ default: m.DataSyncUsersView }))
+const DataSyncUsersView = lazyWithRetry(
+  () => import('./components/DataSyncUsersView').then((m) => ({ default: m.DataSyncUsersView })),
+  'DataSyncUsersView'
 );
-const DepartmentCostingView = lazy(() =>
-  import('./components/DepartmentCostingView').then((m) => ({
-    default: m.DepartmentCostingView,
-  }))
+const DepartmentCostingView = lazyWithRetry(
+  () =>
+    import('./components/DepartmentCostingView').then((m) => ({
+      default: m.DepartmentCostingView,
+    })),
+  'DepartmentCostingView'
 );
-const DispatchView = lazy(() =>
-  import('./components/DispatchView').then((m) => ({ default: m.DispatchView }))
+const DispatchView = lazyWithRetry(
+  () => import('./components/DispatchView').then((m) => ({ default: m.DispatchView })),
+  'DispatchView'
 );
-const FinancialStatementsView = lazy(() =>
-  import('./components/FinancialStatementsView').then((m) => ({
-    default: m.FinancialStatementsView,
-  }))
+const FinancialStatementsView = lazyWithRetry(
+  () =>
+    import('./components/FinancialStatementsView').then((m) => ({
+      default: m.FinancialStatementsView,
+    })),
+  'FinancialStatementsView'
 );
-const MastersView = lazy(() =>
-  import('./components/MastersView').then((m) => ({ default: m.MastersView }))
+const MastersView = lazyWithRetry(
+  () => import('./components/MastersView').then((m) => ({ default: m.MastersView })),
+  'MastersView'
 );
-const OpeningWastageExpensesView = lazy(() =>
-  import('./components/OpeningWastageExpensesView').then((m) => ({
-    default: m.OpeningWastageExpensesView,
-  }))
+const OpeningWastageExpensesView = lazyWithRetry(
+  () =>
+    import('./components/OpeningWastageExpensesView').then((m) => ({
+      default: m.OpeningWastageExpensesView,
+    })),
+  'OpeningWastageExpensesView'
 );
-const PartyCostingView = lazy(() =>
-  import('./components/PartyCostingView').then((m) => ({ default: m.PartyCostingView }))
+const PartyCostingView = lazyWithRetry(
+  () => import('./components/PartyCostingView').then((m) => ({ default: m.PartyCostingView })),
+  'PartyCostingView'
 );
-const PosBillingView = lazy(() =>
-  import('./components/PosBillingView').then((m) => ({ default: m.PosBillingView }))
+const PosBillingView = lazyWithRetry(
+  () => import('./components/PosBillingView').then((m) => ({ default: m.PosBillingView })),
+  'PosBillingView'
 );
-const PurchaseView = lazy(() =>
-  import('./components/PurchaseView').then((m) => ({ default: m.PurchaseView }))
+const PurchaseView = lazyWithRetry(
+  () => import('./components/PurchaseView').then((m) => ({ default: m.PurchaseView })),
+  'PurchaseView'
 );
-const ReportsView = lazy(() =>
-  import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
+const ReportsView = lazyWithRetry(
+  () => import('./components/ReportsView').then((m) => ({ default: m.ReportsView })),
+  'ReportsView'
 );
-const StockRequisitionView = lazy(() =>
-  import('./components/StockRequisitionView').then((m) => ({ default: m.StockRequisitionView }))
+const StockRequisitionView = lazyWithRetry(
+  () =>
+    import('./components/StockRequisitionView').then((m) => ({ default: m.StockRequisitionView })),
+  'StockRequisitionView'
 );
 
 function resolveAllowedTabs(session: StaffSession): Set<TabKey> {
