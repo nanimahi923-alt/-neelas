@@ -5,10 +5,12 @@ import {
   ChefHat,
   ClipboardList,
   Layers,
+  MessageCircle,
   Plus,
   Printer,
   Search,
   Send,
+  Store,
   Trash2,
   X,
   XCircle,
@@ -52,6 +54,7 @@ import {
   getDepartmentGroup,
   hasPendingMandatoryApprovals,
   isExpenseCategoryName,
+  isFreshVendorOrderItem,
   isKitchenPerishableIndent,
   isMainKitchenDepartment,
   itemNatureLabel,
@@ -67,6 +70,7 @@ import {
   SectionHeader,
   selectCls,
 } from './UiPrimitives';
+import { ReqVendorPoModal, type RequisitionPoCandidate } from './ReqVendorPoModal';
 import { rankItemMatches, SearchableItemSelect } from './SearchableItemSelect';
 
 const STATUS_FILTERS: ('ALL' | StockRequisitionStatus)[] = [
@@ -211,6 +215,16 @@ export function StockRequisitionView({
   const [selectedConsolidateIds, setSelectedConsolidateIds] = useState<Record<string, boolean>>({});
   const [chefQtyOverrides, setChefQtyOverrides] = useState<Record<string, string>>({});
   const [consolidating, setConsolidating] = useState(false);
+
+  // Store Consolidated Item-Wise Board state
+  const [boardScope, setBoardScope] = useState<'STORE_PENDING' | 'DATE' | 'ALL_OPEN'>('STORE_PENDING');
+  const [boardDate, setBoardDate] = useState(todayStr());
+  const [boardFilter, setBoardFilter] = useState<'ALL' | 'FRESH_PO' | 'SHORTAGE' | 'PERISHABLE' | 'PROVISION'>('ALL');
+  const [boardSearch, setBoardSearch] = useState('');
+  const [boardSelectedKeys, setBoardSelectedKeys] = useState<Record<string, boolean>>({});
+  const [printConsolidated, setPrintConsolidated] = useState(false);
+  const [vendorPoOpen, setVendorPoOpen] = useState(false);
+  const [vendorPoCandidates, setVendorPoCandidates] = useState<RequisitionPoCandidate[]>([]);
 
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
@@ -357,19 +371,6 @@ export function StockRequisitionView({
       return;
     }
     const itMaster = sortedItems.find((i) => normKey(i.name) === normKey(item));
-    const nature = classifyItemNature(itMaster, undefined, data.categories);
-    if (isKitchenSubDept && cart.length > 0) {
-      if (
-        (nature === 'PERISHABLE' && (cartNatureSummary.hasDry || cartNatureSummary.hasGeneral)) ||
-        (nature !== 'PERISHABLE' && cartNatureSummary.hasPerishable)
-      ) {
-        notify(
-          'error',
-          'Submit Perishable items separately from Dry Grocery / Provisions so Main Kitchen Chef can consolidate perishables.'
-        );
-        return;
-      }
-    }
     const baseU = itMaster?.uom || packCapacityUom || uom || 'NOS';
     const effPackQty = Math.max(0.0001, Number(packQty || 1) || 1);
     const effCapUom = packCapacityUom || baseU;
@@ -459,26 +460,20 @@ export function StockRequisitionView({
     const deptGroup = getDepartmentGroup(effectiveDepartment);
     const approverMeta = getDepartmentApproverMeta(effectiveDepartment);
     const isKitchenDept = deptGroup === 'KITCHEN';
-    const isKitchenSub = isKitchenDept && !isMainK;
     const hasPerishable = cartNatureSummary.hasPerishable;
     const hasDry = cartNatureSummary.hasDry;
 
-    if (isKitchenSub && cartNatureSummary.isMixedPerishable) {
-      notify(
-        'error',
-        'Please submit Perishable items and Dry Grocery / Provisions in separate requisitions.'
-      );
-      return;
-    }
-
+    // Allow mixing Perishables, Provisions, and Other items together in ONE requisition!
     const reqKind = isMainK
-      ? hasPerishable
+      ? hasPerishable && !hasDry
         ? 'PERISHABLE_MAIN_KITCHEN'
         : hasDry
         ? 'DRY_GROCERY'
         : 'GENERAL'
-      : isKitchenSub && hasPerishable
-      ? 'PERISHABLE_DEPT_INDENT'
+      : hasPerishable && hasDry
+      ? 'GENERAL'
+      : hasPerishable
+      ? 'GENERAL'
       : hasDry
       ? 'DRY_GROCERY'
       : 'GENERAL';
@@ -492,18 +487,13 @@ export function StockRequisitionView({
       : 'DEPT_REVIEW';
     let requiresApproval = true;
 
-    if (reqKind === 'PERISHABLE_DEPT_INDENT') {
-      // Individual kitchen perishable indents route to Main Kitchen Chef review & consolidation
-      initialStatus = 'PENDING';
-      workflowStage = 'CHEF_REVIEW';
-      requiresApproval = true;
-    } else if (canSelfApprove) {
-      // Requisition raised directly by that Department's Head / Manager (e.g. Bar Manager for Bar)
+    if (canSelfApprove) {
+      // Approved directly by Dept Head / Chef -> goes straight to Store
       initialStatus = 'APPROVED';
       workflowStage = 'STORE_QUEUE';
       requiresApproval = false;
     } else {
-      // Staff login (e.g. Kishore in Bar) -> must be approved by their own Dept Manager
+      // Staff submits -> awaits individual Department Head / Chef approval, then goes straight to Store
       initialStatus = 'PENDING';
       workflowStage = isKitchenDept ? 'CHEF_REVIEW' : 'DEPT_REVIEW';
       requiresApproval = true;
@@ -532,7 +522,7 @@ export function StockRequisitionView({
         requiresChefHeadApproval: requiresApproval,
         lines: cart.slice(0, 120),
       };
-      if (canSelfApprove && reqKind !== 'PERISHABLE_DEPT_INDENT') {
+      if (canSelfApprove) {
         payload.autoApprovedReason = clampStr(
           `Submitted by ${approverMeta.approverRoleTitle} (${staffDisplayName})`,
           160
@@ -549,9 +539,7 @@ export function StockRequisitionView({
       await saveSubdoc(wsId, 'stockRequisitions', generateId('req'), payload);
       notify(
         'success',
-        reqKind === 'PERISHABLE_DEPT_INDENT'
-          ? `Perishable Indent ${reqNo} sent to Main Kitchen Chef for review & total consolidation.`
-          : canSelfApprove
+        canSelfApprove
           ? `Requisition ${reqNo} approved by ${approverMeta.approverRoleTitle} & sent straight to Store.`
           : `Requisition ${reqNo} sent to ${approverMeta.approverRoleTitle} for approval.`
       );
@@ -1077,8 +1065,213 @@ export function StockRequisitionView({
       );
   }, [scopedRequisitions, statusFilter, search]);
 
+  // ==================== STORE CONSOLIDATED ITEM-WISE VIEW (4+6+10 = 20 LTR) ====================
+  const storeConsolidatedSourceReqs = useMemo(() => {
+    return data.stockRequisitions.filter((r) => {
+      if (r.status === 'REJECTED' || r.status === 'ISSUED') return false;
+      // Avoid double-counting legacy child indents that were already rolled into a parent consolidated req
+      if (r.consolidatedIntoReqNo) return false;
+      if (boardScope === 'STORE_PENDING') {
+        return r.status === 'APPROVED' || r.status === 'PARTIAL';
+      }
+      if (boardScope === 'DATE') {
+        return String(r.dt || '').slice(0, 10) === boardDate;
+      }
+      // ALL_OPEN
+      return true;
+    });
+  }, [data.stockRequisitions, boardScope, boardDate]);
+
+  const storeConsolidatedItems = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        item: string;
+        category: string;
+        subCategory: string;
+        uom: string;
+        baseUom: string;
+        packSize: string;
+        packQty: number;
+        packCapacityUom: string;
+        totalBase: number;
+        totalRemainingQty: number;
+        nature: ItemNature;
+        isFreshVendorItem: boolean;
+        storeStock: number;
+        shortageBase: number;
+        parts: { department: string; reqNo: string; qty: number; uom: string; baseQty: number }[];
+        sourceReqNos: string[];
+      }
+    >();
+
+    for (const r of storeConsolidatedSourceReqs) {
+      for (const ln of r.lines) {
+        const remQty = Math.max(0, Number(ln.requestedQty || 0) - Number(ln.issuedQty || 0));
+        if (remQty <= 1e-6) continue;
+        const m = sortedItems.find((i) => normKey(i.name) === normKey(ln.item));
+        const res = resolveReqLineMeasure({ ...ln, requestedQty: remQty }, m);
+        const baseU = (m?.uom || res.baseUom || ln.uom || 'NOS').trim();
+        const k = normKey(ln.item);
+        const nature = classifyItemNature(m, ln.category, data.categories);
+        const isFresh = isFreshVendorOrderItem(ln.item, m, ln.category, data.categories);
+        const storeStock = stockMap.get(k)?.closing || 0;
+
+        let entry = map.get(k);
+        if (!entry) {
+          entry = {
+            key: k,
+            item: m?.name || ln.item,
+            category: ln.category || m?.category || '',
+            subCategory: ln.subCategory || m?.subCategory || '',
+            uom: baseU,
+            baseUom: baseU,
+            packSize: res.isPack ? res.packLabel : m?.packSize || 'LOOSE',
+            packQty: res.isPack ? res.packQty : Number(m?.packQty || 1) || 1,
+            packCapacityUom: res.packCapacityUom || baseU,
+            totalBase: 0,
+            totalRemainingQty: 0,
+            nature,
+            isFreshVendorItem: isFresh,
+            storeStock,
+            shortageBase: 0,
+            parts: [],
+            sourceReqNos: [],
+          };
+          map.set(k, entry);
+        }
+        entry.totalBase = Number((entry.totalBase + res.totalBase).toFixed(3));
+        entry.totalRemainingQty = Number((entry.totalRemainingQty + res.totalBase).toFixed(3));
+        if (!entry.sourceReqNos.includes(r.reqNo)) {
+          entry.sourceReqNos.push(r.reqNo);
+        }
+        const existingDept = entry.parts.find((p) => normKey(p.department) === normKey(r.department));
+        if (existingDept) {
+          existingDept.baseQty = Number((existingDept.baseQty + res.totalBase).toFixed(3));
+          existingDept.qty = existingDept.baseQty;
+        } else {
+          entry.parts.push({
+            department: r.department,
+            reqNo: r.reqNo,
+            qty: Number(res.totalBase.toFixed(3)),
+            uom: baseU,
+            baseQty: Number(res.totalBase.toFixed(3)),
+          });
+        }
+      }
+    }
+
+    const q = boardSearch.trim().toLowerCase();
+    return Array.from(map.values())
+      .map((entry) => ({
+        ...entry,
+        shortageBase: Math.max(0, Number((entry.totalBase - Math.max(0, entry.storeStock)).toFixed(3))),
+        deptSplitFormula: entry.parts.map((p) => `${p.department}: ${formatQty(p.baseQty)}`).join(' + '),
+        numbersFormula: entry.parts.map((p) => formatQty(p.baseQty)).join(' + '),
+      }))
+      .filter((entry) => {
+        if (boardFilter === 'FRESH_PO' && !entry.isFreshVendorItem) return false;
+        if (boardFilter === 'SHORTAGE' && entry.shortageBase <= 1e-6) return false;
+        if (boardFilter === 'PERISHABLE' && entry.nature !== 'PERISHABLE') return false;
+        if (boardFilter === 'PROVISION' && entry.nature !== 'DRY_GROCERY') return false;
+        if (!q) return true;
+        return (
+          entry.item.toLowerCase().includes(q) ||
+          entry.category.toLowerCase().includes(q) ||
+          entry.subCategory.toLowerCase().includes(q) ||
+          entry.parts.some((p) => p.department.toLowerCase().includes(q))
+        );
+      })
+      .sort((a, b) => {
+        if (a.isFreshVendorItem !== b.isFreshVendorItem) return a.isFreshVendorItem ? -1 : 1;
+        return a.item.localeCompare(b.item);
+      });
+  }, [storeConsolidatedSourceReqs, sortedItems, data.categories, stockMap, boardFilter, boardSearch]);
+
+  const toPoCandidate = (entry: (typeof storeConsolidatedItems)[number]): RequisitionPoCandidate => ({
+    key: entry.key,
+    item: entry.item,
+    category: entry.category,
+    subCategory: entry.subCategory,
+    uom: entry.baseUom,
+    packSize: 'LOOSE',
+    packQty: 1,
+    packCapacityUom: entry.baseUom,
+    totalRequired: entry.totalBase,
+    shortageQty: entry.shortageBase,
+    defaultOrderQty: entry.isFreshVendorItem
+      ? entry.totalBase
+      : entry.shortageBase > 0
+      ? entry.shortageBase
+      : entry.totalBase,
+    storeStock: entry.storeStock,
+    deptSplitText: `${entry.deptSplitFormula}`,
+    sourceReqNos: entry.sourceReqNos,
+    isFreshVendorItem: entry.isFreshVendorItem,
+  });
+
+  const openPoModalForSingleReq = (req: StockRequisitionDoc) => {
+    const cands: RequisitionPoCandidate[] = [];
+    for (const ln of req.lines) {
+      const remQty = Math.max(0, Number(ln.requestedQty || 0) - Number(ln.issuedQty || 0));
+      const orderQ = remQty > 0 ? remQty : Number(ln.requestedQty || 0);
+      if (orderQ <= 0) continue;
+      const m = sortedItems.find((i) => normKey(i.name) === normKey(ln.item));
+      const res = resolveReqLineMeasure({ ...ln, requestedQty: orderQ }, m);
+      const baseU = m?.uom || res.baseUom || ln.uom || 'NOS';
+      const storeStock = stockMap.get(normKey(ln.item))?.closing || 0;
+      const isFresh = isFreshVendorOrderItem(ln.item, m, ln.category, data.categories);
+      cands.push({
+        key: `${req.id}::${normKey(ln.item)}`,
+        item: m?.name || ln.item,
+        category: ln.category || m?.category || '',
+        subCategory: ln.subCategory || m?.subCategory || '',
+        uom: baseU,
+        packSize: 'LOOSE',
+        packQty: 1,
+        packCapacityUom: baseU,
+        totalRequired: res.totalBase,
+        shortageQty: Math.max(0, res.totalBase - Math.max(0, storeStock)),
+        defaultOrderQty: res.totalBase,
+        storeStock,
+        deptSplitText: `${req.department}: ${formatQty(res.totalBase)} ${baseU}`,
+        sourceReqNos: [req.reqNo],
+        isFreshVendorItem: isFresh,
+      });
+    }
+    if (!cands.length) {
+      notify('info', 'No pending items left to order in this requisition.');
+      return;
+    }
+    setVendorPoCandidates(cands);
+    setVendorPoOpen(true);
+  };
+
+  const boardFreshCount = useMemo(
+    () => storeConsolidatedItems.filter((i) => i.isFreshVendorItem).length,
+    [storeConsolidatedItems]
+  );
+
+  const selectedBoardEntries = useMemo(
+    () => storeConsolidatedItems.filter((e) => Boolean(boardSelectedKeys[e.key])),
+    [storeConsolidatedItems, boardSelectedKeys]
+  );
+
   return (
     <div className="space-y-6">
+      <ReqVendorPoModal
+        open={vendorPoOpen}
+        data={data}
+        candidates={vendorPoCandidates}
+        onClose={() => setVendorPoOpen(false)}
+        onCreated={async () => {
+          setBoardSelectedKeys({});
+          await onReload();
+        }}
+        notify={notify}
+      />
+
       <ConfirmDialog
         open={confirmState.open}
         title={confirmState.title}
@@ -1252,6 +1445,65 @@ export function StockRequisitionView({
         </div>
       ) : null}
 
+      {/* Printable Store Consolidated Sheet */}
+      {printConsolidated ? (
+        <div className="bg-white border border-slate-300 rounded-lg p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 pb-4">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">{data.workspace.restaurantName}</h2>
+              <p className="text-sm font-semibold text-slate-700">
+                STORE CONSOLIDATED REQUISITION SHEET (ALL DEPARTMENTS COMBINED)
+              </p>
+              <p className="text-xs text-slate-600 mt-1 num">
+                Scope: {boardScope === 'DATE' ? `Date ${boardDate}` : boardScope === 'STORE_PENDING' ? 'Approved & Pending Store' : 'All Open'} ·{' '}
+                {storeConsolidatedSourceReqs.length} Requisition(s) · {storeConsolidatedItems.length} Combined Item(s)
+              </p>
+            </div>
+            <div className="flex items-center gap-2 no-print">
+              <button type="button" onClick={() => window.print()} className={btnPrimaryCls}>
+                <Printer className="w-4 h-4" /> Print Sheet
+              </button>
+              <button type="button" onClick={() => setPrintConsolidated(false)} className={btnSecondaryCls}>
+                Close
+              </button>
+            </div>
+          </div>
+          <table className="w-full text-sm text-left border-collapse border border-slate-300">
+            <thead className="bg-slate-100 text-xs">
+              <tr>
+                <th className="border border-slate-300 px-3 py-2">#</th>
+                <th className="border border-slate-300 px-3 py-2">Item</th>
+                <th className="border border-slate-300 px-3 py-2">Department Split</th>
+                <th className="border border-slate-300 px-3 py-2 text-right">Total Required</th>
+                <th className="border border-slate-300 px-3 py-2 text-right">Store Stock</th>
+                <th className="border border-slate-300 px-3 py-2 text-right">To Order (Shortage)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {storeConsolidatedItems.map((entry, idx) => (
+                <tr key={entry.key}>
+                  <td className="border border-slate-300 px-3 py-1.5 num">{idx + 1}</td>
+                  <td className="border border-slate-300 px-3 py-1.5 font-semibold">{entry.item}</td>
+                  <td className="border border-slate-300 px-3 py-1.5 text-xs">
+                    {entry.deptSplitFormula}
+                    {entry.parts.length > 1 ? `  (= ${entry.numbersFormula})` : ''}
+                  </td>
+                  <td className="border border-slate-300 px-3 py-1.5 text-right num font-bold">
+                    {formatQty(entry.totalBase)} {entry.baseUom}
+                  </td>
+                  <td className="border border-slate-300 px-3 py-1.5 text-right num">
+                    {formatQty(entry.storeStock)} {entry.baseUom}
+                  </td>
+                  <td className="border border-slate-300 px-3 py-1.5 text-right num font-semibold">
+                    {entry.shortageBase > 0 ? `${formatQty(entry.shortageBase)} ${entry.baseUom}` : '-'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+
       <div className="no-print space-y-6">
         <SectionHeader
           title="Department Stock Requisition"
@@ -1338,35 +1590,31 @@ export function StockRequisitionView({
             <div>
               {isCurrentMainKitchen ? (
                 <span>
-                  <strong className="text-emerald-800">Main Kitchen Direct / Urgent Mode:</strong>{' '}
-                  Consolidated Perishables &amp; Urgent Top-up requests from{' '}
-                  <strong>MAIN KITCHEN</strong> go directly to <strong>Store Manager</strong>.
+                  <strong className="text-emerald-800">Main Kitchen Direct Mode:</strong>{' '}
+                  Add Perishables, Provisions, and Other items together in one requisition — goes straight to <strong>Store</strong>.
                 </span>
               ) : effectiveDepartment && isKitchenSubDept ? (
                 <span>
                   <strong className="text-teal-800">Kitchen Department Mode ({effectiveDepartment}):</strong>{' '}
-                  <strong>Perishable items</strong> route to{' '}
-                  <strong>Main Kitchen Chef</strong> for consolidation; <strong>Provisions / Dry Grocery</strong> require{' '}
-                  <strong>Sous Chef / Executive Chef approval</strong> before reaching Store.
+                  Add <strong>Provisions + Perishables + Other items together in ONE requisition</strong>.{' '}
+                  Chef approves individually, and <strong>Store</strong> automatically sees the combined total (e.g. OIL: 4 + 6 + 10 = 20 LTR).
                 </span>
               ) : effectiveDepartment ? (
                 <span>
                   <strong className="text-teal-800">{effectiveDepartment} Department Mode:</strong>{' '}
                   {canSelfApproveCurrentDept ? (
                     <>
-                      Submitted by <strong>{effectiveApproverMeta.approverRoleTitle}</strong> — auto-approved and goes straight to <strong>Store Manager</strong>.
+                      Submitted by <strong>{effectiveApproverMeta.approverRoleTitle}</strong> — approved and goes straight to <strong>Store</strong>.
                     </>
                   ) : (
                     <>
-                      Requisitions from <strong>{effectiveDepartment}</strong> strictly require{' '}
-                      <strong>{effectiveApproverMeta.approverRoleTitle} approval</strong> before reaching Store.
+                      Requires <strong>{effectiveApproverMeta.approverRoleTitle} approval</strong>, then goes straight to <strong>Store</strong>.
                     </>
                   )}
                 </span>
               ) : (
                 <span>
-                  <strong>Workflow:</strong> Each department&apos;s requisition is approved by its own{' '}
-                  <strong>Department Manager / Head</strong> (Bar -&gt; Bar Manager, Service -&gt; Service Manager, Kitchen -&gt; Chef).
+                  <strong>Workflow:</strong> Add Perishables, Provisions &amp; Other items together in one requisition. Each dept&apos;s Head / Chef approves individually, and <strong>Store</strong> gets ONE combined item-wise total (e.g. OIL: 4 + 6 + 10 = 20 LTR).
                 </span>
               )}
             </div>
@@ -1605,7 +1853,7 @@ export function StockRequisitionView({
                     ) : null}
                     {selectedNature === 'PERISHABLE' && isKitchenSubDept ? (
                       <span className="font-semibold text-emerald-800">
-                        Routes to Main Kitchen Chef for qty check &amp; Store consolidation.
+                        Can be mixed with Provisions in this same requisition — Chef approves &amp; Store gets combined total.
                       </span>
                     ) : null}
                   </div>
@@ -1704,27 +1952,19 @@ export function StockRequisitionView({
                   <span className="num">
                     {cart.length} item(s) ready for {effectiveDepartment || 'Department'}
                   </span>
-                  {isKitchenSubDept && cartNatureSummary.isMixedPerishable ? (
-                    <span className="ml-2 text-red-700 font-semibold">
-                      · Separate Perishables from Dry Grocery / Provisions before submitting!
-                    </span>
-                  ) : isKitchenSubDept && cartNatureSummary.hasPerishable ? (
-                    <span className="ml-2 text-emerald-800 font-semibold">
-                      · Sends to Main Kitchen (Sous Chef / Exec Chef) for consolidation
-                    </span>
-                  ) : canSelfApproveCurrentDept ? (
+                  {canSelfApproveCurrentDept ? (
                     <span className="ml-2 text-emerald-700 font-semibold">
                       · {effectiveApproverMeta.approvedLabel} on submit — goes straight to Store
                     </span>
                   ) : (
                     <span className="ml-2 text-amber-800 font-semibold">
-                      · Requires {effectiveApproverMeta.approverRoleTitle} approval
+                      · Requires {effectiveApproverMeta.approverRoleTitle} approval, then goes to Store
                     </span>
                   )}
                 </div>
                 <button
                   type="button"
-                  disabled={saving || (isKitchenSubDept && cartNatureSummary.isMixedPerishable)}
+                  disabled={saving}
                   onClick={() => void handleSubmitRequisition()}
                   className={btnPrimaryCls}
                 >
@@ -1736,8 +1976,270 @@ export function StockRequisitionView({
           ) : null}
         </div>
 
-        {/* Main Kitchen Chef Review & Consolidation Panel */}
-        {canSeeKitchenConsolidation ? (
+        {/* Store Combined Item-Wise Requisition Board (ALL Departments: 4 + 6 + 10 = 20 LTR) */}
+        {(canFulfillStore || canChefAct) ? (
+          <div className="bg-white border border-teal-200 rounded-lg p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-teal-100 pb-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-teal-700" />
+                  Store Consolidated Requisition (All Departments Combined · {storeConsolidatedItems.length} Items)
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  All department requisitions combined item-wise (e.g. <strong>OIL: INDIAN 4 + SOUTH INDIAN 6 + CHINESE 10 = 20 LTR</strong>). Pick a vendor to raise PO &amp; send Vegetables, Chicken, Sea Food, Mutton, Fruits, Lemon &amp; Ginger on WhatsApp.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {boardFreshCount > 0 && canFulfillStore ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fresh = storeConsolidatedItems
+                        .filter((e) => e.isFreshVendorItem)
+                        .map(toPoCandidate);
+                      setVendorPoCandidates(fresh);
+                      setVendorPoOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 rounded-md hover:bg-emerald-700 cursor-pointer"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    PO &amp; WhatsApp Fresh ({boardFreshCount})
+                  </button>
+                ) : null}
+                {selectedBoardEntries.length > 0 && canFulfillStore ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVendorPoCandidates(selectedBoardEntries.map(toPoCandidate));
+                      setVendorPoOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 rounded-md hover:bg-indigo-800 cursor-pointer"
+                  >
+                    <Store className="w-3.5 h-3.5" />
+                    PO Selected ({selectedBoardEntries.length})
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setPrintConsolidated(true)}
+                  className={`${btnSecondaryCls} text-xs py-1.5 px-3`}
+                >
+                  <Printer className="w-3.5 h-3.5" /> Print Combined Sheet
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setBoardScope('STORE_PENDING')}
+                  className={`px-2.5 py-1 rounded border font-medium cursor-pointer ${
+                    boardScope === 'STORE_PENDING'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Approved / Pending Store
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBoardScope('DATE')}
+                  className={`px-2.5 py-1 rounded border font-medium cursor-pointer ${
+                    boardScope === 'DATE'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  By Date
+                </button>
+                {boardScope === 'DATE' ? (
+                  <input
+                    type="date"
+                    value={boardDate}
+                    onChange={(e) => setBoardDate(e.target.value)}
+                    className="px-2 py-1 border border-slate-300 rounded bg-white text-slate-800 text-xs"
+                  />
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setBoardScope('ALL_OPEN')}
+                  className={`px-2.5 py-1 rounded border font-medium cursor-pointer ${
+                    boardScope === 'ALL_OPEN'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  All Open (incl. Awaiting Approval)
+                </button>
+              </div>
+              <div className="relative w-full sm:w-56">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={boardSearch}
+                  onChange={(e) => setBoardSearch(e.target.value)}
+                  placeholder="Filter item or dept..."
+                  className="w-full pl-8 pr-2.5 py-1 text-xs border border-slate-300 rounded bg-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {(
+                [
+                  ['ALL', 'All Items'],
+                  ['FRESH_PO', 'Fresh / PO (Veg, Chicken, Sea Food, Mutton, Fruits, Lemon, Ginger)'],
+                  ['SHORTAGE', 'Shortage Only'],
+                  ['PERISHABLE', 'Perishable'],
+                  ['PROVISION', 'Provision'],
+                ] as const
+              ).map(([fk, flabel]) => (
+                <button
+                  key={fk}
+                  type="button"
+                  onClick={() => setBoardFilter(fk)}
+                  className={`px-2.5 py-1 rounded border font-medium cursor-pointer ${
+                    boardFilter === fk
+                      ? 'bg-teal-700 text-white border-teal-700'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {flabel}
+                </button>
+              ))}
+            </div>
+
+            {storeConsolidatedItems.length === 0 ? (
+              <div className="text-xs text-slate-500 py-4 text-center bg-slate-50 rounded-md border border-slate-200">
+                No approved / open requisition items found for this filter.
+              </div>
+            ) : (
+              <div className="border border-slate-200 rounded-md overflow-x-auto max-h-96">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+                    <tr>
+                      <th className="px-3 py-2 w-8">
+                        <input
+                          type="checkbox"
+                          checked={
+                            storeConsolidatedItems.length > 0 &&
+                            storeConsolidatedItems.every((e) => Boolean(boardSelectedKeys[e.key]))
+                          }
+                          onChange={(e) => {
+                            const next: Record<string, boolean> = {};
+                            if (e.target.checked) {
+                              storeConsolidatedItems.forEach((it) => {
+                                next[it.key] = true;
+                              });
+                            }
+                            setBoardSelectedKeys(next);
+                          }}
+                        />
+                      </th>
+                      <th className="px-3 py-2 font-semibold">Item</th>
+                      <th className="px-3 py-2 font-semibold">Department Split</th>
+                      <th className="px-3 py-2 font-semibold text-right">Total Required</th>
+                      {canViewStoreStock ? (
+                        <th className="px-3 py-2 font-semibold text-right">Store Stock</th>
+                      ) : null}
+                      {canViewStoreStock ? (
+                        <th className="px-3 py-2 font-semibold text-right">Shortage</th>
+                      ) : null}
+                      {canFulfillStore ? (
+                        <th className="px-3 py-2 font-semibold text-right">Vendor PO</th>
+                      ) : null}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {storeConsolidatedItems.map((entry) => (
+                      <tr
+                        key={entry.key}
+                        className={entry.shortageBase > 0 ? 'bg-amber-50/35 hover:bg-amber-50/60' : 'hover:bg-slate-50/70'}
+                      >
+                        <td className="px-3 py-2">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(boardSelectedKeys[entry.key])}
+                            onChange={(e) =>
+                              setBoardSelectedKeys((prev) => ({
+                                ...prev,
+                                [entry.key]: e.target.checked,
+                              }))
+                            }
+                          />
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-900">{entry.item}</span>
+                            {entry.isFreshVendorItem ? (
+                              <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                Fresh / Vendor PO
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            {entry.category}
+                            {entry.subCategory ? ` · ${entry.subCategory}` : ''} · {entry.sourceReqNos.join(', ')}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="text-slate-800 font-medium">{entry.deptSplitFormula}</div>
+                          {entry.parts.length > 1 ? (
+                            <div className="text-[11px] font-bold text-teal-800 num mt-0.5">
+                              {entry.numbersFormula} = {formatQty(entry.totalBase)} {entry.baseUom}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="px-3 py-2 text-right num font-bold text-teal-900 text-sm whitespace-nowrap">
+                          {formatQty(entry.totalBase)} {entry.baseUom}
+                        </td>
+                        {canViewStoreStock ? (
+                          <td
+                            className={`px-3 py-2 text-right num whitespace-nowrap ${
+                              entry.storeStock <= 0 ? 'text-red-700 font-semibold' : 'text-slate-700'
+                            }`}
+                          >
+                            {formatQty(entry.storeStock)} {entry.baseUom}
+                          </td>
+                        ) : null}
+                        {canViewStoreStock ? (
+                          <td
+                            className={`px-3 py-2 text-right num font-bold whitespace-nowrap ${
+                              entry.shortageBase > 0 ? 'text-red-700' : 'text-emerald-700'
+                            }`}
+                          >
+                            {entry.shortageBase > 0
+                              ? `${formatQty(entry.shortageBase)} ${entry.baseUom}`
+                              : 'In Stock'}
+                          </td>
+                        ) : null}
+                        {canFulfillStore ? (
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVendorPoCandidates([toPoCandidate(entry)]);
+                                setVendorPoOpen(true);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 cursor-pointer"
+                            >
+                              <MessageCircle className="w-3 h-3" />
+                              PO &amp; WhatsApp
+                            </button>
+                          </td>
+                        ) : null}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {/* Legacy Pending Kitchen Indents (only shown if any older unapproved indents remain) */}
+        {canSeeKitchenConsolidation && (pendingPerishableIndents.length > 0 || mainKitchenDistQueue.length > 0) ? (
           <div className="bg-white border border-emerald-200 rounded-lg p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-100 pb-3">
               <div>
@@ -2067,17 +2569,15 @@ export function StockRequisitionView({
                     const reqGroup = getDepartmentGroup(r.department);
                     const reqApproverMeta = getDepartmentApproverMeta(r.department);
                     const pendingApproval =
-                      !isKitchenIndent &&
                       r.status === 'PENDING' &&
-                      hasPendingMandatoryApprovals(r);
+                      (hasPendingMandatoryApprovals(r) || isKitchenIndent);
                     const canApproveThis =
                       pendingApproval &&
                       canUserApproveDepartmentReq(staffSession, r.department);
                     const canIssue =
                       canFulfillStore &&
-                      !isKitchenIndent &&
                       !isConsolidatedChild &&
-                      !hasPendingMandatoryApprovals(r) &&
+                      !pendingApproval &&
                       (r.status === 'APPROVED' || r.status === 'PARTIAL');
                     const canStoreApproveGeneral =
                       canFulfillStore &&
@@ -2208,22 +2708,17 @@ export function StockRequisitionView({
                             r.workflowStage === 'DEPT_REVIEW' ||
                             hasPendingMandatoryApprovals(r)) ? (
                             <div className="text-[10px] font-semibold text-amber-700 mt-1">
-                              {isKitchenIndent
-                                ? 'Awaiting Main Kitchen Consolidation'
-                                : reqApproverMeta.awaitingLabel}
+                              {reqApproverMeta.awaitingLabel}
                             </div>
-                          ) : r.workflowStage === 'MAIN_KITCHEN_DIST' ? (
-                            <div className="text-[10px] font-semibold text-sky-700 mt-1">
-                              Main Kitchen Distribution
-                            </div>
-                          ) : r.workflowStage === 'COMPLETED' && r.kitchenHandedOverBy ? (
-                            <div className="text-[10px] font-semibold text-emerald-700 mt-1">
-                              Handed Over ({r.kitchenHandedOverBy})
+                          ) : r.workflowStage === 'MAIN_KITCHEN_DIST' && r.consolidatedIntoReqNo ? (
+                            <div className="text-[10px] font-semibold text-teal-700 mt-1">
+                              Included in Store Req {r.consolidatedIntoReqNo}
                             </div>
                           ) : null}
-                          {approverPerson && !isKitchenIndent ? (
+                          {approverPerson ? (
                             <div className="text-[10px] font-semibold text-emerald-700 mt-0.5">
                               {reqApproverMeta.approvedLabel}: {approverPerson}
+                              {r.status === 'APPROVED' && !r.consolidatedIntoReqNo ? ' · Sent to Store' : ''}
                             </div>
                           ) : null}
                           {r.storeReceivedBy ? (
@@ -2299,23 +2794,20 @@ export function StockRequisitionView({
                               >
                                 Issue Stock <ArrowRight className="w-3.5 h-3.5" />
                               </button>
-                              {onRaisePoFromRequisition ? (
-                                <button
-                                  type="button"
-                                  disabled={updatingId === r.id}
-                                  onClick={() => {
-                                    if (!r.storeReceivedBy) {
-                                      void handleStoreReceive(r, true);
-                                    } else {
-                                      onRaisePoFromRequisition(r);
-                                    }
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-300 rounded hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
-                                >
-                                  <Send className="w-3 h-3" />{' '}
-                                  {r.storeReceivedBy ? 'Raise PO' : 'Receive & PO'}
-                                </button>
-                              ) : null}
+                              <button
+                                type="button"
+                                disabled={updatingId === r.id}
+                                onClick={() => {
+                                  if (!r.storeReceivedBy) {
+                                    void handleStoreReceive(r, false);
+                                  }
+                                  openPoModalForSingleReq(r);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-300 rounded hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
+                              >
+                                <MessageCircle className="w-3 h-3" />{' '}
+                                PO &amp; WhatsApp
+                              </button>
                             </span>
                           ) : canFulfillStore && isKitchenIndent && !r.consolidatedIntoReqNo ? (
                             <span className="inline-block text-[10px] font-semibold text-amber-700">

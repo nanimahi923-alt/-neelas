@@ -1778,3 +1778,150 @@ export function detectDuplicateCategories(
 
   return groups.sort((a, b) => a.suggestedTarget.localeCompare(b.suggestedTarget));
 }
+
+const FRESH_DRY_EXCLUSION_TOKENS = [
+  'POWDER',
+  'MASALA',
+  'SEASONING',
+  'BROTH',
+  'STOCK CUBE',
+  'SOUP MIX',
+  'PICKLE',
+  'SAUCE',
+  'ESSENCE',
+  'SYRUP',
+  'SQUASH',
+  'DRY GINGER',
+  'SONTH',
+  'DEHYDRATED',
+  'CANNED',
+  'TINNED',
+  'FROZEN',
+  'DRY FRUIT',
+  'RAISIN',
+  'CASHEW',
+  'ALMOND',
+  'JUICE',
+  'BOTTLE',
+  'BTL',
+  'CORDIAL',
+  'CRUSH',
+  'PUREE',
+  'JAM',
+  'DRINK',
+  'SODA',
+  'TEA',
+  'CANDY',
+  'WAFER',
+  'SOAP',
+  'SHAMPOO',
+  'SHOWER',
+];
+
+const FRESH_NAME_TOKENS = [
+  'VEGETABLE',
+  'CHICKEN',
+  'BROILER',
+  'BOILER',
+  'DRUMSTICK',
+  'TANGDI',
+  'MUTTON',
+  'LAMB',
+  'GOAT',
+  'PORK',
+  'KEEMA',
+  'KHEEMA',
+  'FISH',
+  'PRAWN',
+  'SHRIMP',
+  'LOBSTER',
+  'CRAB',
+  'SQUID',
+  'CALAMARI',
+  'POMFRET',
+  'BASA',
+  'SALMON',
+  'SEA FOOD',
+  'SEAFOOD',
+  'LEMON',
+  'LIME',
+  'GINGER',
+  'TOMATO',
+  'ONION',
+  'POTATO',
+  'CORIANDER',
+  'MINT',
+  'CURRY LEAF',
+  'CURRY LEAVES',
+  'GREEN CHILLI',
+  'GREEN CHILI',
+  'CAPSICUM',
+  'CABBAGE',
+  'CAULIFLOWER',
+  'CARROT',
+  'BEETROOT',
+  'BEANS',
+  'PALAK',
+  'SPINACH',
+  'MUSHROOM',
+  'CUCUMBER',
+  'BRINJAL',
+  'APPLE',
+  'BANANA',
+  'ORANGE',
+  'MANGO',
+  'WATERMELON',
+  'PAPAYA',
+  'PINEAPPLE',
+  'POMEGRANATE',
+  'GRAPES',
+  'SWEET LIME',
+  'MOSAMBI',
+];
+
+/**
+ * Flags daily fresh / vendor-direct items (Vegetables, Chicken, Sea Foods, Mutton, Fruits,
+ * Lemon, Ginger & Perishables) so Store can pick a vendor and dispatch requisition on WhatsApp.
+ */
+export function isFreshVendorOrderItem(
+  itemName: string,
+  item?: Pick<ItemDoc, 'category' | 'subCategory' | 'itemNature'> | null,
+  fallbackCategory?: string,
+  categoriesMaster?: CategoryDoc[]
+): boolean {
+  const nameUp = (itemName || '').trim().toUpperCase();
+  const catUp = (item?.category || fallbackCategory || '').trim().toUpperCase();
+  const subUp = (item?.subCategory || '').trim().toUpperCase();
+  const combinedCat = `${catUp} ${subUp}`;
+
+  if (
+    subUp === 'VEGETABLES' ||
+    subUp === 'FRUITS' ||
+    subUp === 'POULTRY' ||
+    subUp === 'MEAT' ||
+    subUp === 'SEA FOOD' ||
+    catUp === 'PERISHABLE' ||
+    combinedCat.includes('SEAFOOD') ||
+    combinedCat.includes('SEA FOOD') ||
+    combinedCat.includes('POULTRY') ||
+    combinedCat.includes('MUTTON') ||
+    combinedCat.includes('VEGETABLE')
+  ) {
+    if (!nameUp.includes('DRY FRUIT') && !combinedCat.includes('DRY FRUIT')) {
+      return true;
+    }
+  }
+
+  if (FRESH_DRY_EXCLUSION_TOKENS.some((tk) => nameUp.includes(tk))) {
+    return false;
+  }
+
+  const nat = classifyItemNature(item, fallbackCategory, categoriesMaster);
+  if (nat === 'PERISHABLE') return true;
+
+  if (FRESH_NAME_TOKENS.some((tk) => nameUp.includes(tk))) {
+    return true;
+  }
+  return false;
+}
+
