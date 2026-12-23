@@ -94,6 +94,7 @@ import { AuthGate } from './components/AuthGate';
 import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { QuickItemLookupModal } from './components/QuickItemLookupModal';
 import { SidebarLayout } from './components/SidebarLayout';
 import { StaffSwitchModal } from './components/StaffSwitchModal';
 import { ToastStack, type ToastMessage } from './components/UiPrimitives';
@@ -325,6 +326,7 @@ function InventoryAppInner() {
   const [soundMuted, setSoundMuted] = useState<boolean>(() => isRequisitionSoundMuted());
   const [nonMovingModalOpen, setNonMovingModalOpen] = useState(false);
   const [nonMovingCopied, setNonMovingCopied] = useState(false);
+  const [itemSearchOpen, setItemSearchOpen] = useState(false);
   const lastNonMovingTriggerRef = useRef<string>('');
   const seenReqStateRef = useRef<Map<string, string>>(new Map());
   const initialReqSyncDoneRef = useRef<boolean>(false);
@@ -1139,6 +1141,30 @@ function InventoryAppInner() {
       setActiveTab(first);
     }
   }, [allowedTabs, activeTab]);
+
+  const canUseItemLookup = useMemo(
+    () =>
+      staffSession.role === 'ADMIN' ||
+      allowedTabs.has('current_stock') ||
+      allowedTabs.has('reports') ||
+      allowedTabs.has('purchase_entry') ||
+      allowedTabs.has('purchase_orders') ||
+      allowedTabs.has('masters_items') ||
+      allowedTabs.has('stock_out'),
+    [staffSession.role, allowedTabs]
+  );
+
+  useEffect(() => {
+    if (!wsData || !canUseItemLookup) return;
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setItemSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [wsData, canUseItemLookup]);
 
   const handleNavigateTab = useCallback(
     (tab: TabKey) => {
@@ -2064,6 +2090,14 @@ function InventoryAppInner() {
         onClose={() => setStaffSwitchOpen(false)}
       />
 
+      <QuickItemLookupModal
+        open={itemSearchOpen}
+        data={wsData}
+        canOpenReports={allowedTabs.has('reports')}
+        onNavigate={handleNavigateTab}
+        onClose={() => setItemSearchOpen(false)}
+      />
+
       <SidebarLayout
         workspace={wsData.workspace}
         activeTab={activeTab}
@@ -2074,6 +2108,7 @@ function InventoryAppInner() {
         soundMuted={soundMuted}
         nonMovingCount={nonMovingItems.length}
         onOpenNonMovingAlert={() => setNonMovingModalOpen(true)}
+        onOpenItemSearch={canUseItemLookup ? () => setItemSearchOpen(true) : undefined}
         onToggleSoundMute={toggleSoundMute}
         onToggleTheme={(nextTheme) =>
           void handleUpdateWorkspaceTheme(wsData.workspace.workspaceId, nextTheme)

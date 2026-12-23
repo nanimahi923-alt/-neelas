@@ -22,6 +22,7 @@ import {
   Receipt,
   RefreshCw,
   Scale,
+  Search,
   ShoppingCart,
   Sparkles,
   Trash2,
@@ -106,6 +107,7 @@ export function SidebarLayout({
   soundMuted = false,
   nonMovingCount = 0,
   onOpenNonMovingAlert,
+  onOpenItemSearch,
   onToggleSoundMute,
   onToggleTheme,
   canSwitchWorkspace = true,
@@ -126,6 +128,7 @@ export function SidebarLayout({
   soundMuted?: boolean;
   nonMovingCount?: number;
   onOpenNonMovingAlert?: () => void;
+  onOpenItemSearch?: () => void;
   onToggleSoundMute?: () => void;
   onToggleTheme?: (nextTheme: WorkspaceTheme) => void;
   canSwitchWorkspace?: boolean;
@@ -342,6 +345,20 @@ export function SidebarLayout({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenItemSearch ? (
+              <button
+                type="button"
+                onClick={onOpenItemSearch}
+                title="Instant Item Search: view Opening, Purchase, Vendor & Stock Variation (Ctrl+K)"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md border border-teal-300 bg-teal-50/90 text-teal-900 hover:bg-teal-100 cursor-pointer"
+              >
+                <Search className="w-3.5 h-3.5 text-teal-700" />
+                <span className="hidden sm:inline">Search Item</span>
+                <span className="hidden lg:inline text-[10px] font-medium text-teal-700/80 border border-teal-200 bg-white/80 rounded px-1 py-0.5 leading-none">
+                  Ctrl+K
+                </span>
+              </button>
+            ) : null}
             {canHearAlerts && nonMovingCount > 0 && onOpenNonMovingAlert ? (
               <button
                 type="button"
