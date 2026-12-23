@@ -536,7 +536,9 @@ export function ReportsView({
         'Opening Balance (₹)',
         'Cash GRNs (₹)',
         'Credit GRNs (₹)',
+        'Total Purchase (₹)',
         'Settled / Paid (₹)',
+        'Total Paid (₹)',
         'Closing Balance (₹)',
       ];
 
@@ -565,7 +567,9 @@ export function ReportsView({
         Number(summary.opening.toFixed(2)),
         Number(summary.cashGrns.toFixed(2)),
         Number(summary.creditGrns.toFixed(2)),
+        Number((summary.cashGrns + summary.creditGrns).toFixed(2)),
         Number(summary.settlements.toFixed(2)),
+        Number((summary.cashGrns + summary.settlements).toFixed(2)),
         Number(summary.netOutstanding.toFixed(2)),
       ]);
       return { columns: cols, rows };
@@ -875,10 +879,19 @@ export function ReportsView({
         col2 += Number(r[2] || 0);
         cash += Number(r[3] || 0);
         credit += Number(r[4] || 0);
-        paid += Number(r[5] || 0);
-        outstanding += Number(r[6] || 0);
+        paid += Number(r[6] || 0);
+        outstanding += Number(r[8] || 0);
       }
-      return { kind: 'VENDOR' as const, col2, cash, credit, paid, outstanding, totalPurchase: cash + credit };
+      return {
+        kind: 'VENDOR' as const,
+        col2,
+        cash,
+        credit,
+        paid,
+        outstanding,
+        totalPurchase: cash + credit,
+        totalPaid: cash + paid,
+      };
     }
     if (reportType === 'PURCHASE_REGISTER' || reportType === 'PURCHASE_ITEM_WISE') {
       const totalIdx = report.columns.length - 1;
@@ -1111,6 +1124,28 @@ export function ReportsView({
                 <span className="text-sky-700">
                   Credit: <strong className="num">{formatINR(cashCreditSummary.credit)}</strong>
                 </span>
+                <span className="text-slate-800">
+                  Total Purchase:{' '}
+                  <strong className="num">
+                    {formatINR(
+                      cashCreditSummary.kind === 'VENDOR'
+                        ? cashCreditSummary.totalPurchase
+                        : cashCreditSummary.total
+                    )}
+                  </strong>
+                </span>
+                {cashCreditSummary.kind === 'VENDOR' ? (
+                  <>
+                    <span className="text-teal-700">
+                      Settled / Paid:{' '}
+                      <strong className="num">{formatINR(cashCreditSummary.paid)}</strong>
+                    </span>
+                    <span className="text-emerald-800">
+                      Total Paid:{' '}
+                      <strong className="num">{formatINR(cashCreditSummary.totalPaid)}</strong>
+                    </span>
+                  </>
+                ) : null}
               </>
             ) : null}
             {reportType === 'VENDOR_OUTSTANDING' ? (
@@ -1130,42 +1165,77 @@ export function ReportsView({
           </div>
         </div>
         {cashCreditSummary ? (
-          <div className="px-4 py-2.5 bg-slate-50/90 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2.5 text-xs">
-            <div className="bg-white border border-emerald-200 rounded-md px-3 py-2">
-              <div className="text-[11px] font-medium text-emerald-700">Cash Purchases (GRNs)</div>
-              <div className="text-sm font-bold text-emerald-900 num mt-0.5">
-                {formatINR(cashCreditSummary.cash)}
-              </div>
-            </div>
-            <div className="bg-white border border-sky-200 rounded-md px-3 py-2">
-              <div className="text-[11px] font-medium text-sky-700">Credit Purchases (GRNs)</div>
-              <div className="text-sm font-bold text-sky-900 num mt-0.5">
-                {formatINR(cashCreditSummary.credit)}
-              </div>
-            </div>
+          <div
+            className={`px-4 py-2.5 bg-slate-50/90 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs ${
+              cashCreditSummary.kind === 'VENDOR' ? 'xl:grid-cols-7' : 'lg:grid-cols-5'
+            }`}
+          >
             {cashCreditSummary.kind === 'VENDOR' ? (
               <>
-                <div className="bg-white border border-teal-200 rounded-md px-3 py-2">
-                  <div className="text-[11px] font-medium text-teal-700">Settled / Paid</div>
-                  <div className="text-sm font-bold text-teal-900 num mt-0.5">
-                    {formatINR(cashCreditSummary.paid)}
-                  </div>
-                </div>
                 <div className="bg-white border border-slate-200 rounded-md px-3 py-2">
                   <div className="text-[11px] font-medium text-slate-600">Opening Balance</div>
                   <div className="text-sm font-bold text-slate-900 num mt-0.5">
                     {formatINR(cashCreditSummary.col2)}
                   </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">Previous due</div>
+                </div>
+                <div className="bg-white border border-emerald-200 rounded-md px-3 py-2">
+                  <div className="text-[11px] font-medium text-emerald-700">Cash Purchases (GRNs)</div>
+                  <div className="text-sm font-bold text-emerald-900 num mt-0.5">
+                    {formatINR(cashCreditSummary.cash)}
+                  </div>
+                  <div className="text-[10px] text-emerald-600 mt-0.5">Paid on bill</div>
+                </div>
+                <div className="bg-white border border-sky-200 rounded-md px-3 py-2">
+                  <div className="text-[11px] font-medium text-sky-700">Credit Purchases (GRNs)</div>
+                  <div className="text-sm font-bold text-sky-900 num mt-0.5">
+                    {formatINR(cashCreditSummary.credit)}
+                  </div>
+                  <div className="text-[10px] text-sky-600 mt-0.5">Added to balance</div>
+                </div>
+                <div className="bg-slate-900 border border-slate-900 rounded-md px-3 py-2 text-white">
+                  <div className="text-[11px] font-medium text-slate-300">Total Purchase</div>
+                  <div className="text-sm font-bold text-white num mt-0.5">
+                    {formatINR(cashCreditSummary.totalPurchase)}
+                  </div>
+                  <div className="text-[10px] text-slate-300 mt-0.5">Cash + Credit GRNs</div>
+                </div>
+                <div className="bg-white border border-teal-200 rounded-md px-3 py-2">
+                  <div className="text-[11px] font-medium text-teal-700">Settled / Paid</div>
+                  <div className="text-sm font-bold text-teal-900 num mt-0.5">
+                    {formatINR(cashCreditSummary.paid)}
+                  </div>
+                  <div className="text-[10px] text-teal-600 mt-0.5">Paid vs Credit/Open</div>
+                </div>
+                <div className="bg-emerald-50 border border-emerald-300 rounded-md px-3 py-2">
+                  <div className="text-[11px] font-semibold text-emerald-800">Total Paid Out</div>
+                  <div className="text-sm font-bold text-emerald-950 num mt-0.5">
+                    {formatINR(cashCreditSummary.totalPaid)}
+                  </div>
+                  <div className="text-[10px] text-emerald-700 mt-0.5">Cash GRN + Settled</div>
                 </div>
                 <div className="bg-white border border-amber-300 rounded-md px-3 py-2">
                   <div className="text-[11px] font-medium text-amber-700">Closing Balance</div>
                   <div className="text-sm font-bold text-amber-900 num mt-0.5">
                     {formatINR(cashCreditSummary.outstanding)}
                   </div>
+                  <div className="text-[10px] text-amber-600 mt-0.5">Open + Credit − Settled</div>
                 </div>
               </>
             ) : (
               <>
+                <div className="bg-white border border-emerald-200 rounded-md px-3 py-2">
+                  <div className="text-[11px] font-medium text-emerald-700">Cash Purchases (GRNs)</div>
+                  <div className="text-sm font-bold text-emerald-900 num mt-0.5">
+                    {formatINR(cashCreditSummary.cash)}
+                  </div>
+                </div>
+                <div className="bg-white border border-sky-200 rounded-md px-3 py-2">
+                  <div className="text-[11px] font-medium text-sky-700">Credit Purchases (GRNs)</div>
+                  <div className="text-sm font-bold text-sky-900 num mt-0.5">
+                    {formatINR(cashCreditSummary.credit)}
+                  </div>
+                </div>
                 <div className="bg-white border border-slate-200 rounded-md px-3 py-2">
                   <div className="text-[11px] font-medium text-slate-600">Total (Cash + Credit)</div>
                   <div className="text-sm font-bold text-slate-900 num mt-0.5">
