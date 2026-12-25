@@ -25,6 +25,7 @@ import type {
   AuditLogDoc,
   CategoryDoc,
   DepartmentDoc,
+  DepartmentOpeningStockDoc,
   DepartmentSaleDoc,
   DispatchDoc,
   EmployeeDoc,
@@ -92,6 +93,7 @@ export const COLLECTION_KEYS = [
   'attendanceLogs',
   'salaryPayments',
   'departmentSales',
+  'departmentOpeningStock',
 ] as const;
 
 export type SubcollectionName = (typeof COLLECTION_KEYS)[number];
@@ -579,6 +581,7 @@ export async function loadWorkspaceFromFirestoreCacheOnly(
       attendanceLogs,
       salaryPayments,
       departmentSales,
+      departmentOpeningStock,
     ] = await Promise.all([
       fetchSubcollectionCacheOnly<DepartmentDoc>(workspaceId, 'departments'),
       fetchSubcollectionCacheOnly<CategoryDoc>(workspaceId, 'categories'),
@@ -606,6 +609,7 @@ export async function loadWorkspaceFromFirestoreCacheOnly(
       fetchSubcollectionCacheOnly<AttendanceLogDoc>(workspaceId, 'attendanceLogs'),
       fetchSubcollectionCacheOnly<SalaryPaymentDoc>(workspaceId, 'salaryPayments'),
       fetchSubcollectionCacheOnly<DepartmentSaleDoc>(workspaceId, 'departmentSales'),
+      fetchSubcollectionCacheOnly<DepartmentOpeningStockDoc>(workspaceId, 'departmentOpeningStock'),
     ]);
 
     const hasMeaningfulCache =
@@ -644,6 +648,7 @@ export async function loadWorkspaceFromFirestoreCacheOnly(
       attendanceLogs,
       salaryPayments,
       departmentSales,
+      departmentOpeningStock,
     };
   } catch {
     return null;
@@ -753,6 +758,7 @@ export async function loadWorkspaceData(
         attendanceLogs,
         salaryPayments,
         departmentSales,
+        departmentOpeningStock,
       ] = (await runWithConcurrency<unknown[]>(
         [
           () => fetchSubcollection<DepartmentDoc>(workspaceId, 'departments', listOpts),
@@ -781,6 +787,7 @@ export async function loadWorkspaceData(
           () => fetchSubcollection<AttendanceLogDoc>(workspaceId, 'attendanceLogs', { ...listOpts, optional: true }),
           () => fetchSubcollection<SalaryPaymentDoc>(workspaceId, 'salaryPayments', { ...listOpts, optional: true }),
           () => fetchSubcollection<DepartmentSaleDoc>(workspaceId, 'departmentSales', { ...listOpts, optional: true }),
+          () => fetchSubcollection<DepartmentOpeningStockDoc>(workspaceId, 'departmentOpeningStock', { ...listOpts, optional: true }),
         ],
         14
       )) as unknown as [
@@ -810,6 +817,7 @@ export async function loadWorkspaceData(
         AttendanceLogDoc[],
         SalaryPaymentDoc[],
         DepartmentSaleDoc[],
+        DepartmentOpeningStockDoc[],
       ];
 
       const result: WorkspaceData = {
@@ -840,6 +848,7 @@ export async function loadWorkspaceData(
         attendanceLogs,
         salaryPayments,
         departmentSales,
+        departmentOpeningStock,
       };
       clearWorkspaceDirty(workspaceId);
       scheduleIdbSave(workspaceId, result);
@@ -980,6 +989,7 @@ const OPTIONAL_SUBS = new Set<SubcollectionName>([
   'attendanceLogs',
   'salaryPayments',
   'departmentSales',
+  'departmentOpeningStock',
 ]);
 
 export async function reloadDirtyWorkspaceData(

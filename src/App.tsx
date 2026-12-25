@@ -2254,6 +2254,7 @@ function InventoryAppInner() {
               <OpeningWastageExpensesView
                 activeTab={activeTab}
                 data={wsData}
+                staffSession={staffSession}
                 requireAdminApproval={requireAdminApproval}
                 notify={notify}
                 onReload={reloadWorkspaceData}

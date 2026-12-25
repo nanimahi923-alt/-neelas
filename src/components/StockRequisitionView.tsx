@@ -334,6 +334,20 @@ export function StockRequisitionView({
     [item, data]
   );
 
+  const selectedDeptOpening = useMemo(() => {
+    if (!item || !effectiveDepartment) return null;
+    const ik = normKey(item);
+    const dk = normKey(effectiveDepartment);
+    const rows = (data.departmentOpeningStock || []).filter(
+      (r) => normKey(r.department) === dk && normKey(r.item) === ik
+    );
+    if (!rows.length) return null;
+    const total = rows.reduce((acc, r) => acc + Number(r.qty || 0), 0);
+    const uomLabel = rows[0].uom || rows[0].unit || selectedMaster?.uom || '';
+    const lastDt = rows.reduce((mx, r) => (r.dt > mx ? r.dt : mx), '');
+    return { total: Number(total.toFixed(3)), uom: uomLabel, dt: lastDt };
+  }, [item, effectiveDepartment, data.departmentOpeningStock, selectedMaster]);
+
   const cartNatureSummary = useMemo(() => {
     let perishableCount = 0;
     let nonPerishableCount = 0;
@@ -2243,6 +2257,12 @@ export function StockRequisitionView({
                             ? ` (≈ ${formatQty(approxPackAvail)} ${uom})`
                             : ''}
                         </strong>
+                      </span>
+                    ) : null}
+                    {selectedDeptOpening ? (
+                      <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-900 font-semibold num">
+                        {effectiveDepartment} Opening: {formatQty(selectedDeptOpening.total)} {selectedDeptOpening.uom}
+                        {selectedDeptOpening.dt ? ` (${selectedDeptOpening.dt})` : ''}
                       </span>
                     ) : null}
                     {selectedNature === 'PERISHABLE' && isKitchenSubDept ? (

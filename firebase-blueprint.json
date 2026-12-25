@@ -627,6 +627,33 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workspaceId", "dt", "department", "salesNet", "gstAmount", "updatedAt"]
+    },
+    "DepartmentOpeningStock": {
+      "title": "DepartmentOpeningStock",
+      "description": "Department-level opening stock lots kept separate from Central Store FIFO stock.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "legacyId": { "type": "number" },
+        "dt": { "type": "string", "minLength": 8, "maxLength": 25 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "item": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 120 },
+        "packSize": { "type": "string", "maxLength": 40 },
+        "packQty": { "type": "number" },
+        "packCapacityUom": { "type": "string", "maxLength": 40 },
+        "uom": { "type": "string", "maxLength": 40 },
+        "unit": { "type": "string", "maxLength": 40 },
+        "qty": { "type": "number" },
+        "rate": { "type": "number" },
+        "gst": { "type": "number" },
+        "expiryDate": { "type": "string", "maxLength": 25 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "dt", "department", "item", "qty", "rate", "updatedAt"]
     }
   },
   "firestore": {
@@ -741,6 +768,10 @@
     "/workspaces/{workspaceId}/departmentSales/{docId}": {
       "schema": { "$ref": "#/entities/DepartmentSale" },
       "description": "Daily department counter sales and revenue logs."
+    },
+    "/workspaces/{workspaceId}/departmentOpeningStock/{docId}": {
+      "schema": { "$ref": "#/entities/DepartmentOpeningStock" },
+      "description": "Department-wise opening stock lots isolated from Central Store stock."
     }
   }
 }

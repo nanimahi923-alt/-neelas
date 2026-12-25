@@ -794,6 +794,29 @@ export interface DepartmentSaleDoc {
   updatedAt?: unknown;
 }
 
+export interface DepartmentOpeningStockDoc {
+  id: string;
+  workspaceId: string;
+  legacyId?: number;
+  dt: string;
+  department: string;
+  item: string;
+  brand?: string;
+  category?: string;
+  packSize?: string;
+  packQty?: number;
+  packCapacityUom?: string;
+  uom?: string;
+  unit?: string;
+  qty: number;
+  rate: number;
+  gst?: number;
+  expiryDate?: string;
+  notes?: string;
+  createdBy?: string;
+  updatedAt?: unknown;
+}
+
 export interface WorkspaceData {
   workspace: WorkspaceDoc;
   departments: DepartmentDoc[];
@@ -822,6 +845,7 @@ export interface WorkspaceData {
   attendanceLogs: AttendanceLogDoc[];
   salaryPayments: SalaryPaymentDoc[];
   departmentSales: DepartmentSaleDoc[];
+  departmentOpeningStock: DepartmentOpeningStockDoc[];
 }
 
 export interface StaffSession {

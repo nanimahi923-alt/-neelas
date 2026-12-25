@@ -1,8 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
-import type { TabKey, WorkspaceData } from '../types/inventory';
-import { PACK_TYPES, UOM_OPTIONS } from '../types/inventory';
+import { Building2, CheckCircle2, Download, Pencil, Plus, Search, Store, Trash2, X } from 'lucide-react';
+import {
+  getStaffDisplayName,
+  PACK_TYPES,
+  UOM_OPTIONS,
+  type StaffSession,
+  type TabKey,
+  type WorkspaceData,
+} from '../types/inventory';
 import { clampStr, removeSubdoc, saveSubdoc } from '../services/firestoreService';
+import { exportRowsToExcel } from '../utils/sqliteBridge';
 import {
   collectItemBrands,
   computeAllStockSummaries,
@@ -35,12 +42,14 @@ import { SearchableItemSelect } from './SearchableItemSelect';
 export function OpeningWastageExpensesView({
   activeTab,
   data,
+  staffSession,
   requireAdminApproval,
   notify,
   onReload,
 }: {
   activeTab: TabKey;
   data: WorkspaceData;
+  staffSession?: StaffSession;
   requireAdminApproval: (action: string, detail?: string) => Promise<boolean>;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
   onReload: () => Promise<void>;
@@ -61,7 +70,8 @@ export function OpeningWastageExpensesView({
     [data.departments]
   );
 
-  // Opening Stock
+  // Opening Stock mode switch (Store FIFO Opening vs Department Opening Stock)
+  const [opMode, setOpMode] = useState<'STORE' | 'DEPARTMENT'>('STORE');
   const [opDt, setOpDt] = useState(today);
   const [opItem, setOpItem] = useState('');
   const [opBrand, setOpBrand] = useState('');
@@ -73,6 +83,23 @@ export function OpeningWastageExpensesView({
   const [opExpiry, setOpExpiry] = useState('');
   const [editingOpId, setEditingOpId] = useState<string | null>(null);
   const [opSearch, setOpSearch] = useState('');
+
+  // Department Opening Stock (physically isolated from Central Store FIFO stock)
+  const [dopDt, setDopDt] = useState(today);
+  const [dopDept, setDopDept] = useState('');
+  const [dopItem, setDopItem] = useState('');
+  const [dopBrand, setDopBrand] = useState('');
+  const [dopPack, setDopPack] = useState('LOOSE');
+  const [dopPackQty, setDopPackQty] = useState('1');
+  const [dopUom, setDopUom] = useState('KG');
+  const [dopQty, setDopQty] = useState('');
+  const [dopRate, setDopRate] = useState('0');
+  const [dopExpiry, setDopExpiry] = useState('');
+  const [dopNotes, setDopNotes] = useState('');
+  const [editingDopId, setEditingDopId] = useState<string | null>(null);
+  const [dopDeptFilter, setDopDeptFilter] = useState('ALL');
+  const [dopSearch, setDopSearch] = useState('');
+  const [dopLimit, setDopLimit] = useState(100);
 
   // Wastage
   const [wDt, setWDt] = useState(today);
@@ -213,13 +240,500 @@ export function OpeningWastageExpensesView({
       await onReload();
     };
 
+    const deptOpeningRows = data.departmentOpeningStock || [];
+    const deptChoices = (() => {
+      const m = new Map<string, string>();
+      for (const d of sortedDepts) {
+        if (d.name) m.set(normKey(d.name), d.name);
+      }
+      if (!m.has('MAIN KITCHEN')) m.set('MAIN KITCHEN', 'MAIN KITCHEN');
+      return Array.from(m.values()).sort((a, b) => a.localeCompare(b));
+    })();
+
+    const resetDopForm = () => {
+      setEditingDopId(null);
+      setDopItem('');
+      setDopBrand('');
+      setDopPack('LOOSE');
+      setDopPackQty('1');
+      setDopUom('KG');
+      setDopQty('');
+      setDopRate('0');
+      setDopExpiry('');
+      setDopNotes('');
+    };
+
+    const handleSaveDeptOpening = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const qty = Number(dopQty || 0);
+      const rate = Number(dopRate || 0);
+      const packQty = Number(dopPackQty || 1) || 1;
+      if (!dopDept) {
+        notify('error', 'Select a Department first.');
+        return;
+      }
+      if (!dopItem || !Number.isFinite(qty) || qty <= 0) {
+        notify('error', 'Select Item and enter positive Qty.');
+        return;
+      }
+      const it = sortedItems.find((i) => normKey(i.name) === normKey(dopItem));
+      const docId = editingDopId || generateId('dop');
+      const payload: Record<string, unknown> = {
+        dt: dopDt || today,
+        department: clampStr(dopDept, 120),
+        item: clampStr(dopItem, 180),
+        brand: clampStr(dopBrand, 120),
+        category: clampStr(it?.category || 'GENERAL', 120),
+        packSize: clampStr(dopPack || 'LOOSE', 40),
+        packQty: packQty > 0 ? packQty : 1,
+        packCapacityUom: clampStr(it?.packCapacityUom || dopUom, 40),
+        uom: clampStr(dopUom, 40),
+        unit: clampStr(dopUom, 40),
+        qty,
+        rate: Math.max(0, Number.isFinite(rate) ? rate : 0),
+        gst: it?.gst || 0,
+        expiryDate: clampStr(dopExpiry, 25),
+        notes: clampStr(dopNotes, 300),
+        createdBy: clampStr(getStaffDisplayName(staffSession) || 'STAFF', 120),
+      };
+      if (editingDopId) {
+        const ok = await requireAdminApproval('Edit Dept Opening Stock', `${dopDept} - ${dopItem}`);
+        if (!ok) return;
+      } else {
+        payload.legacyId = nextLegacyId(deptOpeningRows);
+      }
+      await saveSubdoc(wsId, 'departmentOpeningStock', docId, payload, Boolean(editingDopId));
+      notify(
+        'success',
+        editingDopId
+          ? `Updated opening stock for ${dopDept} (${dopItem}).`
+          : `Saved opening stock for ${dopDept} (${dopItem}).`
+      );
+      resetDopForm();
+      await onReload();
+    };
+
+    const deptSummaryMap = new Map<string, { name: string; count: number; value: number }>();
+    for (const row of deptOpeningRows) {
+      const k = normKey(row.department);
+      const val = Number(row.qty || 0) * Number(row.rate || 0);
+      const cur = deptSummaryMap.get(k);
+      if (cur) {
+        cur.count += 1;
+        cur.value += val;
+      } else {
+        deptSummaryMap.set(k, { name: row.department, count: 1, value: val });
+      }
+    }
+    const deptSummaryList = Array.from(deptSummaryMap.values()).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
+    const totalDeptOpeningValue = deptSummaryList.reduce((acc, s) => acc + s.value, 0);
+
     return (
       <div className="space-y-6">
         {confirmDialog}
         <SectionHeader
           title="Opening Stock Lots"
-          subtitle="Record initial store stock or fix missing opening lot rates for accurate FIFO valuation."
+          subtitle={
+            opMode === 'STORE'
+              ? 'Record initial Central Store stock or fix missing opening lot rates for accurate FIFO valuation.'
+              : 'Record department-wise opening stock (Indian, South Indian, Chinese, Main Kitchen, Bar, etc.). Kept separate so Central Store stock is never double-counted.'
+          }
+          actions={
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setOpMode('STORE')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                  opMode === 'STORE'
+                    ? 'bg-white text-teal-800 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Store className="w-3.5 h-3.5" />
+                Store Opening ({data.openingStock.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpMode('DEPARTMENT')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                  opMode === 'DEPARTMENT'
+                    ? 'bg-white text-teal-800 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                Department Opening ({deptOpeningRows.length})
+              </button>
+            </div>
+          }
         />
+
+        {opMode === 'DEPARTMENT' ? (() => {
+          const q = dopSearch.trim().toLowerCase();
+          const filteredDop = [...deptOpeningRows]
+            .filter((row) => {
+              if (dopDeptFilter !== 'ALL' && normKey(row.department) !== normKey(dopDeptFilter)) {
+                return false;
+              }
+              if (!q) return true;
+              return (
+                row.item.toLowerCase().includes(q) ||
+                row.department.toLowerCase().includes(q) ||
+                row.dt.toLowerCase().includes(q) ||
+                (row.brand || '').toLowerCase().includes(q) ||
+                (row.notes || '').toLowerCase().includes(q)
+              );
+            })
+            .sort((a, b) => (a.dt > b.dt ? -1 : a.dt < b.dt ? 1 : (b.legacyId || 0) - (a.legacyId || 0)));
+
+          return (
+            <div className="space-y-5">
+              <div className="bg-teal-50/60 border border-teal-200 rounded-lg px-4 py-2.5 text-xs text-teal-950 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong>Separate Department Inventory:</strong> Stock entered here belongs to the individual department (e.g. Indian Kitchen, Bar, Main Kitchen) and does <strong>not</strong> inflate Central Store closing stock.
+                </span>
+                <span className="font-bold num text-teal-900">
+                  Total Dept Opening Value: {formatINR(totalDeptOpeningValue)}
+                </span>
+              </div>
+
+              {deptSummaryList.length > 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setDopDeptFilter('ALL')}
+                    className={`text-left rounded-lg border p-3 cursor-pointer transition-colors ${
+                      dopDeptFilter === 'ALL'
+                        ? 'bg-teal-700 text-white border-teal-700'
+                        : 'bg-white text-slate-900 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className={`text-[11px] font-semibold ${dopDeptFilter === 'ALL' ? 'text-teal-100' : 'text-slate-500'}`}>
+                      ALL DEPARTMENTS
+                    </div>
+                    <div className="text-sm font-bold num mt-0.5">{formatINR(totalDeptOpeningValue)}</div>
+                    <div className={`text-[11px] num ${dopDeptFilter === 'ALL' ? 'text-teal-100' : 'text-slate-500'}`}>
+                      {deptOpeningRows.length} lot(s)
+                    </div>
+                  </button>
+                  {deptSummaryList.map((s) => {
+                    const active = normKey(dopDeptFilter) === normKey(s.name);
+                    return (
+                      <button
+                        key={s.name}
+                        type="button"
+                        onClick={() => setDopDeptFilter(active ? 'ALL' : s.name)}
+                        className={`text-left rounded-lg border p-3 cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-teal-700 text-white border-teal-700'
+                            : 'bg-white text-slate-900 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className={`text-[11px] font-semibold truncate ${active ? 'text-teal-100' : 'text-slate-500'}`} title={s.name}>
+                          {s.name}
+                        </div>
+                        <div className="text-sm font-bold num mt-0.5">{formatINR(s.value)}</div>
+                        <div className={`text-[11px] num ${active ? 'text-teal-100' : 'text-slate-500'}`}>
+                          {s.count} lot(s)
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <form onSubmit={handleSaveDeptOpening} className="bg-white border border-slate-200 rounded-lg p-5 h-fit space-y-3">
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    {editingDopId ? 'Edit Dept Opening Stock' : 'Add Dept Opening Stock'}
+                  </h2>
+                  <div>
+                    <label className={labelCls}>Department *</label>
+                    <select className={selectCls} value={dopDept} onChange={(e) => setDopDept(e.target.value)}>
+                      <option value="">Select Department</option>
+                      {deptChoices.map((d) => (
+                        <option key={d} value={d}>{d}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={labelCls}>Date</label>
+                    <input type="date" className={inputCls} value={dopDt} onChange={(e) => setDopDt(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Item *</label>
+                    <SearchableItemSelect
+                      items={sortedItems}
+                      value={dopItem}
+                      placeholder="Search & select item..."
+                      onSelect={(nm) => {
+                        setDopItem(nm);
+                        const it = sortedItems.find((i) => normKey(i.name) === normKey(nm));
+                        if (it) {
+                          setDopPack(it.packSize || 'LOOSE');
+                          setDopPackQty(String(it.packQty || 1));
+                          setDopUom(it.packSize !== 'LOOSE' ? it.packSize : it.uom);
+                        }
+                        const latest = getLatestItemBaseRate(nm, data);
+                        if (latest.ratePerBase > 0) {
+                          const pq = it && it.packSize !== 'LOOSE' ? Math.max(1, Number(it.packQty || 1)) : 1;
+                          setDopRate(String(Number((latest.ratePerBase * pq).toFixed(2))));
+                        }
+                        const choices = collectItemBrands(nm, data);
+                        setDopBrand(choices.length === 1 ? choices[0] : it?.brand || '');
+                      }}
+                    />
+                  </div>
+                  {(() => {
+                    const brandChoices = dopItem ? collectItemBrands(dopItem, data) : [];
+                    return (
+                      <div>
+                        <label className={labelCls}>Brand (Optional)</label>
+                        <input
+                          type="text"
+                          list="dop-brand-list"
+                          className={inputCls}
+                          value={dopBrand}
+                          onChange={(e) => setDopBrand(e.target.value)}
+                          placeholder="e.g. AMUL, FORTUNE"
+                          maxLength={120}
+                        />
+                        <datalist id="dop-brand-list">
+                          {brandChoices.map((b) => (
+                            <option key={b} value={b} />
+                          ))}
+                        </datalist>
+                      </div>
+                    );
+                  })()}
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className={labelCls}>Pack</label>
+                      <select className={selectCls} value={dopPack} onChange={(e) => setDopPack(e.target.value)}>
+                        {PACK_TYPES.map((p) => <option key={p} value={p}>{p}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={labelCls}>Conv Qty</label>
+                      <input type="number" step="any" className={`${inputCls} num`} value={dopPackQty} onChange={(e) => setDopPackQty(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className={labelCls}>UOM</label>
+                      <select className={selectCls} value={dopUom} onChange={(e) => setDopUom(e.target.value)}>
+                        {UOM_OPTIONS.map((u) => <option key={u} value={u}>{u}</option>)}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className={labelCls}>Quantity *</label>
+                      <input type="number" step="any" className={`${inputCls} num`} value={dopQty} onChange={(e) => setDopQty(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className={labelCls}>Rate per Unit (₹)</label>
+                      <input type="number" step="0.01" className={`${inputCls} num`} value={dopRate} onChange={(e) => setDopRate(e.target.value)} />
+                    </div>
+                  </div>
+                  <div>
+                    <label className={labelCls}>Expiry Date (Optional)</label>
+                    <input type="date" className={inputCls} value={dopExpiry} onChange={(e) => setDopExpiry(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Note (Optional)</label>
+                    <input
+                      type="text"
+                      className={inputCls}
+                      value={dopNotes}
+                      onChange={(e) => setDopNotes(e.target.value)}
+                      placeholder="e.g. Shift handover / fridge count"
+                      maxLength={300}
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <button type="submit" className={btnPrimaryCls}>
+                      <Plus className="w-4 h-4" /> {editingDopId ? 'Update' : 'Save Dept Opening'}
+                    </button>
+                    {editingDopId ? (
+                      <button type="button" onClick={resetDopForm} className={btnSecondaryCls}>
+                        Cancel
+                      </button>
+                    ) : null}
+                  </div>
+                </form>
+
+                <div className="lg:col-span-2 bg-white border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="text-sm font-semibold text-slate-900">
+                      Department Opening Stock ({filteredDop.length})
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        className={`${selectCls} w-44 py-1.5 text-xs`}
+                        value={dopDeptFilter}
+                        onChange={(e) => setDopDeptFilter(e.target.value)}
+                      >
+                        <option value="ALL">All Departments</option>
+                        {deptChoices.map((d) => (
+                          <option key={d} value={d}>{d}</option>
+                        ))}
+                      </select>
+                      <div className="relative sm:w-52">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+                        <input
+                          type="text"
+                          className={`${inputCls} pl-8 pr-7 py-1.5 text-xs`}
+                          value={dopSearch}
+                          onChange={(e) => setDopSearch(e.target.value)}
+                          placeholder="Search item, dept..."
+                        />
+                        {dopSearch ? (
+                          <button
+                            type="button"
+                            onClick={() => setDopSearch('')}
+                            className="absolute right-2 top-2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                            title="Clear search"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        ) : null}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          exportRowsToExcel(
+                            `dept_opening_stock_${today}.xlsx`,
+                            ['Date', 'Department', 'Item', 'Brand', 'Pack', 'Qty', 'UOM', 'Rate (₹)', 'Value (₹)', 'Expiry', 'Note'],
+                            filteredDop.map((r) => [
+                              r.dt,
+                              r.department,
+                              r.item,
+                              r.brand || '',
+                              r.packSize || 'LOOSE',
+                              r.qty,
+                              r.uom || r.unit || '',
+                              r.rate,
+                              Number((r.qty * r.rate).toFixed(2)),
+                              r.expiryDate || '',
+                              r.notes || '',
+                            ])
+                          );
+                        }}
+                        className={`${btnSecondaryCls} py-1.5 px-2.5 text-xs`}
+                      >
+                        <Download className="w-3.5 h-3.5" /> Excel
+                      </button>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto max-h-[540px]">
+                    <table className="w-full text-sm text-left">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 sticky top-0">
+                        <tr>
+                          <th className="px-3 py-2">Date</th>
+                          <th className="px-3 py-2">Department</th>
+                          <th className="px-3 py-2">Item</th>
+                          <th className="px-3 py-2 text-right">Qty</th>
+                          <th className="px-3 py-2 text-right">Rate / Value</th>
+                          <th className="px-3 py-2 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredDop.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-500">
+                              No department opening stock entries yet. Use the form on the left to record initial stock inside any department.
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredDop.slice(0, dopLimit).map((row) => (
+                            <tr key={row.id} className="hover:bg-slate-50/70">
+                              <td className="px-3 py-2 num text-slate-600 whitespace-nowrap">{row.dt}</td>
+                              <td className="px-3 py-2 font-semibold text-teal-800 whitespace-nowrap">{row.department}</td>
+                              <td className="px-3 py-2 font-medium text-slate-900">
+                                <div>{row.item}</div>
+                                {row.brand || row.notes ? (
+                                  <div className="text-[11px] font-normal text-slate-500">
+                                    {[row.brand, row.notes].filter(Boolean).join(' · ')}
+                                  </div>
+                                ) : null}
+                              </td>
+                              <td className="px-3 py-2 text-right num whitespace-nowrap">
+                                {formatQty(row.qty)} {row.uom || row.unit}
+                              </td>
+                              <td className="px-3 py-2 text-right num whitespace-nowrap">
+                                <div>{formatINR(row.rate)}</div>
+                                <div className="text-[11px] text-slate-500">
+                                  Val: {formatINR(row.qty * row.rate)}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 text-right whitespace-nowrap space-x-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingDopId(row.id);
+                                    setDopDt(row.dt);
+                                    setDopDept(row.department);
+                                    setDopItem(row.item);
+                                    setDopBrand(row.brand || '');
+                                    setDopPack(row.packSize || 'LOOSE');
+                                    setDopPackQty(String(row.packQty || 1));
+                                    setDopUom(row.uom || row.unit || 'NOS');
+                                    setDopQty(String(row.qty));
+                                    setDopRate(String(row.rate));
+                                    setDopExpiry(row.expiryDate || '');
+                                    setDopNotes(row.notes || '');
+                                  }}
+                                  className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setConfirmState({
+                                      open: true,
+                                      title: 'Delete Dept Opening Stock',
+                                      message: `Delete opening stock entry for ${row.item} (${row.department})?`,
+                                      onConfirm: async () => {
+                                        setConfirmState((s) => ({ ...s, open: false }));
+                                        const ok = await requireAdminApproval(
+                                          'Delete Dept Opening Stock',
+                                          `${row.department} - ${row.item}`
+                                        );
+                                        if (!ok) return;
+                                        await removeSubdoc(wsId, 'departmentOpeningStock', row.id);
+                                        notify('success', 'Department opening stock deleted.');
+                                        await onReload();
+                                      },
+                                    })
+                                  }
+                                  className="text-xs font-medium text-red-600 hover:underline cursor-pointer"
+                                >
+                                  Delete
+                                </button>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  {filteredDop.length > dopLimit ? (
+                    <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+                      <span>Showing {Math.min(dopLimit, filteredDop.length)} of {filteredDop.length} records</span>
+                      <div className="flex gap-2">
+                        <button type="button" onClick={() => setDopLimit((n) => n + 100)} className="font-semibold text-teal-700 hover:underline cursor-pointer">Show More (+100)</button>
+                        <button type="button" onClick={() => setDopLimit(filteredDop.length)} className="font-medium text-slate-600 hover:underline cursor-pointer">Show All</button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          );
+        })() : (
+        <>
         {deficitItems.length > 0 ? (
           <div className="bg-red-50 border border-red-200 rounded-lg p-4 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -531,6 +1045,8 @@ export function OpeningWastageExpensesView({
             );
           })()}
         </div>
+        </>
+        )}
       </div>
     );
   }

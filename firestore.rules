@@ -348,6 +348,30 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidDepartmentOpeningStock(data, workspaceId) {
+      return data.keys().hasAll(['workspaceId', 'dt', 'department', 'item', 'qty', 'rate', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'legacyId', 'dt', 'department', 'item', 'brand', 'category', 'packSize', 'packQty', 'packCapacityUom', 'uom', 'unit', 'qty', 'rate', 'gst', 'expiryDate', 'notes', 'createdBy', 'updatedAt'])
+        && data.workspaceId == workspaceId
+        && isOptNum(data, 'legacyId')
+        && isReqStr(data, 'dt', 8, 25)
+        && isReqStr(data, 'department', 1, 120)
+        && isReqStr(data, 'item', 1, 180)
+        && isOptStr(data, 'brand', 120)
+        && isOptStr(data, 'category', 120)
+        && isOptStr(data, 'packSize', 40)
+        && isOptNum(data, 'packQty')
+        && isOptStr(data, 'packCapacityUom', 40)
+        && isOptStr(data, 'uom', 40)
+        && isOptStr(data, 'unit', 40)
+        && data.qty is number && data.qty > 0
+        && data.rate is number && data.rate >= 0
+        && isOptNum(data, 'gst')
+        && isOptStr(data, 'expiryDate', 25)
+        && isOptStr(data, 'notes', 300)
+        && isOptStr(data, 'createdBy', 120)
+        && data.updatedAt == request.time;
+    }
+
     function isValidStockBaseline(data, workspaceId) {
       return data.keys().hasAll(['workspaceId', 'item', 'baselineDt', 'updatedAt'])
         && data.keys().hasOnly(['workspaceId', 'item', 'baselineDt', 'openingCutoffId', 'purchaseCutoffId', 'issueCutoffId', 'wastageCutoffId', 'updatedAt'])
@@ -947,6 +971,17 @@ service cloud.firestore {
         allow update: if isValidId(workspaceId) && isValidId(docId) && isValidDepartmentSale(incoming(), workspaceId) && isWorkspaceMember(workspaceId) && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly(['dt', 'department', 'salesNet', 'gstAmount', 'cashAmount', 'upiAmount', 'cardAmount', 'dueAmount', 'notes', 'createdBy', 'updatedAt'])
+        );
+        allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /departmentOpeningStock/{docId} {
+        allow get: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && resource.data.workspaceId == workspaceId && isWorkspaceMember(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(docId) && isValidDepartmentOpeningStock(incoming(), workspaceId) && isWorkspaceMember(workspaceId);
+        allow update: if isValidId(workspaceId) && isValidId(docId) && isValidDepartmentOpeningStock(incoming(), workspaceId) && isWorkspaceMember(workspaceId) && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['dt', 'department', 'item', 'brand', 'category', 'packSize', 'packQty', 'packCapacityUom', 'uom', 'unit', 'qty', 'rate', 'gst', 'expiryDate', 'notes', 'createdBy', 'updatedAt'])
         );
         allow delete: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
       }
