@@ -673,6 +673,7 @@ export interface ConsolidatedRequisitionBreakdown {
   reqNo: string;
   item: string;
   qty: number;
+  issuedQty?: number;
   uom: string;
   packSize?: string;
   packQty?: number;

@@ -743,7 +743,8 @@ export function DispatchView({
           : activeRequisition.status;
         const isConsolidatedMainKitchen =
           activeRequisition.requisitionKind === 'PERISHABLE_MAIN_KITCHEN' &&
-          (activeRequisition.sourceReqNos?.length || 0) > 0;
+          ((activeRequisition.sourceReqNos?.length || 0) > 0 ||
+            (activeRequisition.consolidatedBreakdown?.length || 0) > 0);
         const nextWorkflowStage = isConsolidatedMainKitchen
           ? anyIssued
             ? 'MAIN_KITCHEN_DIST'

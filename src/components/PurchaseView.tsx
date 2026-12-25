@@ -2949,7 +2949,8 @@ export function PurchaseView({
             : reqDoc.status;
           const isConsolidatedMainKitchen =
             reqDoc.requisitionKind === 'PERISHABLE_MAIN_KITCHEN' &&
-            (reqDoc.sourceReqNos?.length || 0) > 0;
+            ((reqDoc.sourceReqNos?.length || 0) > 0 ||
+              (reqDoc.consolidatedBreakdown?.length || 0) > 0);
           const nextWorkflowStage = isConsolidatedMainKitchen
             ? anyIssued
               ? 'MAIN_KITCHEN_DIST'

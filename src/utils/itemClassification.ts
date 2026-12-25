@@ -1919,9 +1919,215 @@ export function isFreshVendorOrderItem(
   const nat = classifyItemNature(item, fallbackCategory, categoriesMaster);
   if (nat === 'PERISHABLE') return true;
 
-  if (FRESH_NAME_TOKENS.some((tk) => nameUp.includes(tk))) {
+  if (FRESH_NAME_TOKENS.some((tk) => nameUp.includes(tk)) || nameUp.includes('GARLIC')) {
     return true;
   }
   return false;
 }
+
+const MK_PERISHABLE_EXCLUSION_TOKENS = [
+  'POWDER',
+  'MASALA',
+  'SEASONING',
+  'BROTH',
+  'STOCK CUBE',
+  'SOUP MIX',
+  'PICKLE',
+  'SAUCE',
+  'ESSENCE',
+  'SYRUP',
+  'SQUASH',
+  'DRY GINGER',
+  'SONTH',
+  'DEHYDRATED',
+  'CANNED',
+  'TINNED',
+  'DRY FRUIT',
+  'RAISIN',
+  'CASHEW',
+  'ALMOND',
+  'JUICE',
+  'BOTTLE',
+  'BTL',
+  'CORDIAL',
+  'CRUSH',
+  'PUREE',
+  'JAM',
+  'DRINK',
+  'SODA',
+  'TEA',
+  'CANDY',
+  'WAFER',
+  'BISCUIT',
+  'CHOCOLATE',
+  'SOAP',
+  'SHAMPOO',
+  'SHOWER',
+  'MILK POWDER',
+  'CONDENSED MILK',
+  'MILKMAID',
+  'DAIRY WHITENER',
+  'COCONUT MILK',
+  'MILK SHAKE',
+  'MILKSHAKE',
+  'GARLIC PASTE',
+  'GINGER PASTE',
+  'GINGER GARLIC PASTE',
+  'CHEESE POWDER',
+];
+
+const MK_PERISHABLE_NAME_TOKENS = [
+  ...FRESH_NAME_TOKENS,
+  'GARLIC',
+  'LEHSUN',
+  'GINGER',
+  'ADRAK',
+  'FROZEN',
+  'FRENCH FRIES',
+  'POTATO WEDGES',
+  'NUGGET',
+  'SMILEY',
+  'PARATHA',
+  'SPRING ROLL SHEET',
+  'CHEESE',
+  'MOZZARELLA',
+  'CHEDDAR',
+  'PARMESAN',
+  'GOUDA',
+  'FETA',
+  'RICOTTA',
+  'PANEER',
+  'MILK',
+  'CURD',
+  'DAHI',
+  'BUTTERMILK',
+  'LASSI',
+  'YOGURT',
+  'YOGHURT',
+  'EGG',
+  'MUSHROOM',
+  'BROCCOLI',
+  'ZUCCHINI',
+  'LETTUCE',
+  'CELERY',
+  'PARSLEY',
+  'BASIL',
+  'THYME',
+  'ROSEMARY',
+  'SPRING ONION',
+  'LEEK',
+  'BELL PEPPER',
+  'BABY CORN',
+  'SWEET CORN',
+  'GREEN PEAS',
+  'FRENCH BEAN',
+  'BHINDI',
+  'LADIES FINGER',
+  'DRUMSTICK',
+  'METHI',
+  'PUDINA',
+  'DHANIYA',
+  'CURRY LEAF',
+  'NEEMBU',
+  'NIMBU',
+  'BACON',
+  'HAM',
+  'SAUSAGE',
+  'SALAMI',
+  'MUTTON',
+  'ROHU',
+  'KATLA',
+  'SURMAI',
+  'TUNA',
+  'SQUIDS',
+  'CLAM',
+  'MUSSEL',
+  'OYSTER',
+  'AVOCADO',
+  'KIWI',
+  'STRAWBERRY',
+  'BLUEBERRY',
+  'MELON',
+  'GUAVA',
+  'PEAR',
+  'CHIKOO',
+];
+
+/**
+ * Main Kitchen Perishable Routing Rule:
+ * Vegetables, Sea Food, Meat/Poultry, Fruits, Lemon, Ginger, Garlic, Frozen, Cheese, Milk & Curd
+ * submitted by individual kitchen departments MUST route through Main Kitchen for Sous Chef /
+ * Kitchen Head consolidation into a single Store requisition (e.g. ONION 4+4+4+4 = 16 KG).
+ */
+export function isMainKitchenPerishableItem(
+  itemName: string,
+  item?: Pick<ItemDoc, 'category' | 'subCategory' | 'itemNature'> | null,
+  fallbackCategory?: string,
+  categoriesMaster?: CategoryDoc[]
+): boolean {
+  const nameUp = (itemName || '').trim().toUpperCase();
+  const catUp = (item?.category || fallbackCategory || '').trim().toUpperCase();
+  const subUp = (item?.subCategory || '').trim().toUpperCase();
+  const combinedCat = `${catUp} ${subUp}`;
+
+  if (MK_PERISHABLE_EXCLUSION_TOKENS.some((tk) => nameUp.includes(tk))) {
+    return false;
+  }
+
+  // Exact dairy/dry exclusions for milk powder, dry fruits, etc.
+  if (
+    combinedCat.includes('DRY FRUIT') ||
+    combinedCat.includes('EXPENSE') ||
+    combinedCat.includes('STATIONERY') ||
+    combinedCat.includes('PACKAG') ||
+    combinedCat.includes('HK MATERIAL') ||
+    combinedCat.includes('HOUSEKEEP') ||
+    combinedCat.includes('LIQUOR') ||
+    combinedCat.includes('ALCOHOL')
+  ) {
+    return false;
+  }
+
+  // Category / sub-category match
+  if (
+    catUp === 'PERISHABLE' ||
+    subUp === 'VEGETABLES' ||
+    subUp === 'FRUITS' ||
+    subUp === 'POULTRY' ||
+    subUp === 'MEAT' ||
+    subUp === 'SEA FOOD' ||
+    subUp === 'CHEESE & FROZEN ITEMS' ||
+    combinedCat.includes('VEGETABLE') ||
+    combinedCat.includes('FRUIT') ||
+    combinedCat.includes('POULTRY') ||
+    combinedCat.includes('MEAT') ||
+    combinedCat.includes('MUTTON') ||
+    combinedCat.includes('SEA FOOD') ||
+    combinedCat.includes('SEAFOOD') ||
+    combinedCat.includes('FROZEN') ||
+    combinedCat.includes('CHEESE') ||
+    combinedCat.includes('MILK') ||
+    combinedCat.includes('CURD')
+  ) {
+    return true;
+  }
+
+  // Explicit item name match (covers Milk, Curd, Garlic, Lemon, Ginger, Cheese, Frozen even if under GROCERY/DAIRY)
+  if (MK_PERISHABLE_NAME_TOKENS.some((tk) => nameUp.includes(tk))) {
+    return true;
+  }
+
+  // Fallback to existing nature classifier
+  const nat = classifyItemNature(item, fallbackCategory, categoriesMaster);
+  return nat === 'PERISHABLE';
+}
+
+/**
+ * Checks if a user role is permitted to approve & consolidate Main Kitchen Perishable requisitions.
+ * Strictly Sous Chef, Executive Chef / Kitchen Head, or Admin (system owner).
+ */
+export function canApproveMainKitchenPerishable(role: StaffRole): boolean {
+  return role === 'SOUS_CHEF' || role === 'KITCHEN_HEAD' || role === 'ADMIN';
+}
+
 
